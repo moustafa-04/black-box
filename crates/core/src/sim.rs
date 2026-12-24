@@ -35,6 +35,9 @@ pub enum Fault {
     Loss(Segment, f64),
     /// The same, but only for long packets, as on a weak cable.
     LargeLoss(Segment, f64),
+    /// So many packets in a row vanish on this link, then all of them get through until that number
+    /// in all has passed.
+    Hiccups(Segment, u32, u32),
     /// This link adds so many milliseconds, varying by up to a third.
     Delay(Segment, f64),
     /// The device forwards normally but never answers pings.
@@ -50,6 +53,8 @@ pub enum Fault {
     DnsDown,
     /// Pings are blocked on this network, everything else works.
     PingsBlocked,
+    /// The cable is out of the PC, and Windows knows it.
+    Unplugged,
 }
 
 /// A small, fast and repeatable random generator (SplitMix64).
@@ -83,8 +88,12 @@ impl Rng {
 pub struct Network {
     rng: Rng,
     pub faults: Vec<Fault>,
+    /// Packets that `Fault::Hiccups` has counted.
+    passed: u32,
     /// Stray loss that every real line has.
     pub stray_loss: f64,
+    /// How long it takes to look at one hop of the route.
+    pub hop_takes: Duration,
 }
 
 /// How far along the path a link or a target is.
@@ -114,7 +123,9 @@ impl Network {
         Network {
             rng: Rng::new(seed),
             faults: Vec::new(),
+            passed: 0,
             stray_loss: 0.0005,
+            hop_takes: Duration::ZERO,
         }
     }
 
@@ -137,6 +148,10 @@ impl Network {
                 Fault::LargeLoss(s, p) => {
                     lost |= large && crosses(role, s) && self.rng.unit() < p;
                 }
+                Fault::Hiccups(s, lost_ones, all) if crosses(role, s) => {
+                    lost |= self.passed % all < lost_ones;
+                    self.passed += 1;
+                }
                 Fault::Delay(s, extra) if crosses(role, s) => {
                     ms += extra * (1.0 + (self.rng.unit() - 0.5) * 0.66);
                 }
@@ -145,7 +160,7 @@ impl Network {
                 Fault::AnswersLate(r, extra) if r == role => ms += extra,
                 Fault::ServerDown(a) => lost |= a == address,
                 Fault::RefusesLarge(a) => lost |= large && a == address,
-                Fault::PingsBlocked => lost = true,
+                Fault::PingsBlocked | Fault::Unplugged => lost = true,
                 _ => {}
             }
         }
@@ -155,6 +170,7 @@ impl Network {
     fn line_is_cut(&self) -> bool {
         self.faults.iter().any(|f| match f {
             Fault::Cut(s) => depth(*s) <= 3,
+            Fault::Unplugged => true,
             _ => false,
         })
     }
@@ -166,6 +182,22 @@ impl Network {
 
     pub fn web_works(&self) -> bool {
         !self.line_is_cut()
+    }
+
+    /// What Windows says about the connection.
+    pub fn link(&self) -> LinkInfo {
+        if self.faults.contains(&Fault::Unplugged) {
+            return LinkInfo {
+                state: LinkState::Down,
+                ..LinkInfo::default()
+            };
+        }
+        LinkInfo {
+            state: LinkState::Up,
+            medium: Medium::Ethernet,
+            gateway: Some(ROUTER),
+            speed_mbps: Some(1_000),
+        }
     }
 }
 
@@ -406,15 +438,11 @@ impl Platform for Pretend {
     }
 
     fn link(&self) -> LinkInfo {
-        LinkInfo {
-            state: LinkState::Up,
-            medium: Medium::Ethernet,
-            gateway: Some(ROUTER),
-            speed_mbps: Some(1_000),
-        }
+        self.network().link()
     }
 
     fn echo(&self, address: Ipv4Addr, ttl: Option<u8>, _timeout_ms: u32) -> Echo {
+        std::thread::sleep(self.network().hop_takes);
         let mut net = self.network();
         let path = [ROUTER, PROVIDER, UPSTREAM];
         let hop = ttl.and_then(|ttl| path.get(usize::from(ttl) - 1));

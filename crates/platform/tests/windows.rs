@@ -52,7 +52,7 @@ fn start(folder: &Folder, targets: &[Target]) -> Monitor {
     store.set_targets(targets).unwrap();
     store.set_setting("route_confirmed", "1").unwrap();
     drop(store);
-    let monitor = Monitor::start(&folder.0, Windows::new);
+    let monitor = Monitor::start(Storage::Folder(folder.0.clone()), Windows::new);
     monitor.set_mode(Mode::Match);
     monitor
 }
@@ -74,7 +74,7 @@ fn wait_for(monitor: &Monitor, seconds: u64, what: impl Fn(&Status) -> bool) -> 
 fn with_platform<T: Send + 'static>(ask: impl FnOnce(&Windows) -> T + Send + 'static) -> T {
     let folder = Folder::new(&format!("platform-{:?}", std::thread::current().id()));
     let (send, receive) = std::sync::mpsc::channel();
-    let _monitor = Monitor::start(&folder.0, |events| {
+    let _monitor = Monitor::start(Storage::Folder(folder.0.clone()), |events| {
         let windows = Windows::new(events);
         send.send(ask(&windows)).unwrap();
         windows

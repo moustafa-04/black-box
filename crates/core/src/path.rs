@@ -1,0 +1,429 @@
+//! The way from the PC to the game server, link by link, as the window draws it.
+//!
+//! It repeats what the headline says and adds nothing to it: the link that is marked is the one
+//! that the sentence blames.
+
+use crate::diagnosis::{links_before, FaultKind, Level, Segment};
+use crate::engine::{FindingView, Snapshot, State, StationView};
+use crate::model::Role;
+use crate::text_ar::{self, Quantity};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Condition {
+    Good,
+    /// The fault is here.
+    Bad,
+    /// The fault may be here.
+    Doubt,
+    /// It suffers from the fault before it.
+    Behind,
+    /// There is nothing to say about it, or not yet.
+    Unknown,
+}
+
+/// The kind of damage. Each one is drawn differently, so that nobody has to tell colors apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Harm {
+    Cut,
+    Loss,
+    Delay,
+}
+
+/// One link and the device at its far end.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Leg {
+    pub role: Role,
+    pub name: String,
+    pub condition: Condition,
+    pub harm: Option<Harm>,
+    pub says: String,
+    /// How long the device takes to answer, or how bad the damage is.
+    pub value: Option<Quantity>,
+    /// Something about the device itself.
+    pub remark: Option<String>,
+    /// The remark is about a fault.
+    pub trouble: bool,
+}
+
+pub fn legs(snapshot: &Snapshot) -> Vec<Leg> {
+    let chain: Vec<&StationView> = stations(snapshot, Role::is_chain);
+    let roles: Vec<Role> = chain.iter().map(|s| s.target.role).collect();
+    let servers = stations(snapshot, |r| r == Role::Internet);
+    let game = stations(snapshot, |r| r == Role::Game);
+
+    let mut links: Vec<(Vec<Segment>, Leg)> = chain
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (links_before(&roles, i), leg(s.target.role, &[*s])))
+        .collect();
+    links.push((
+        links_before(&roles, chain.len()),
+        leg(Role::Internet, &servers),
+    ));
+    links.push((vec![Segment::Game], leg(Role::Game, &game)));
+
+    // A failing name service is no fault of any link.
+    let fault = snapshot
+        .finding
+        .as_ref()
+        .filter(|f| f.kind != FaultKind::Dns);
+    match (snapshot.state, fault) {
+        (State::Disconnected, _) => mark(&mut links, &[Segment::PcRouter], |leg| {
+            leg.condition = Condition::Bad;
+            leg.harm = Some(Harm::Cut);
+            leg.says = text_ar::unlinked(snapshot.link.state).to_owned();
+        }),
+        (State::Problem | State::Uncertain, Some(finding)) => {
+            let certain = snapshot.state == State::Problem
+                && finding.level >= Level::Medium
+                && finding.segments.len() == 1;
+            mark(&mut links, &finding.segments, |leg| {
+                leg.condition = if certain {
+                    Condition::Bad
+                } else {
+                    Condition::Doubt
+                };
+                leg.harm = Some(harm(finding.kind));
+                leg.says = text_ar::damage(finding.kind, certain).to_owned();
+                leg.value = text_ar::extent(finding);
+            });
+        }
+        (State::Healthy | State::Problem, _) => {}
+        (state, _) => {
+            for (_, leg) in &mut links {
+                leg.condition = Condition::Unknown;
+                leg.says = text_ar::unjudged(state).to_owned();
+                if state != State::Collecting {
+                    leg.value = None;
+                }
+            }
+        }
+    }
+
+    let mut legs: Vec<Leg> = links.into_iter().map(|(_, leg)| leg).collect();
+    if snapshot
+        .finding
+        .as_ref()
+        .is_some_and(|f| f.kind == FaultKind::Dns)
+    {
+        if let Some(internet) = legs.iter_mut().find(|l| l.role == Role::Internet) {
+            internet.remark = Some(text_ar::NAMES_FAIL.to_owned());
+            internet.trouble = true;
+        }
+    }
+    legs
+}
+
+fn stations(snapshot: &Snapshot, wanted: impl Fn(Role) -> bool) -> Vec<&StationView> {
+    let all = snapshot.stations.iter();
+    all.filter(|s| wanted(s.target.role)).collect()
+}
+
+/// A link as it looks while nothing is wrong with it.
+fn leg(role: Role, ends: &[&StationView]) -> Leg {
+    let name = match ends {
+        [one] if role != Role::Internet => one.target.name.clone(),
+        _ => text_ar::role(role).to_owned(),
+    };
+    let silent = ends.iter().all(|s| s.silent);
+    // Of several servers the fastest one shows best what the line can do.
+    let answer = ends.iter().filter_map(|s| s.recent_us).min();
+    // Nobody can say anything about the game server before there is a game. The link to a device
+    // that ignores pings is known to work, because those behind it answer.
+    let measured = !ends.is_empty() && (role != Role::Game || !silent);
+    Leg {
+        role,
+        name,
+        condition: if measured {
+            Condition::Good
+        } else {
+            Condition::Unknown
+        },
+        harm: None,
+        says: if measured {
+            text_ar::LINK_FINE.to_owned()
+        } else {
+            text_ar::NOT_MEASURED.to_owned()
+        },
+        value: answer.map(text_ar::reply_time),
+        remark: (silent && !ends.is_empty()).then(|| text_ar::IGNORES_PING.to_owned()),
+        trouble: false,
+    }
+}
+
+/// Marks the links where the fault is, and everything behind them.
+fn mark(links: &mut [(Vec<Segment>, Leg)], places: &[Segment], damage: impl Fn(&mut Leg)) {
+    let hit = |link: &(Vec<Segment>, Leg)| link.0.iter().any(|s| places.contains(s));
+    let hits = links.iter().filter(|l| hit(l)).count();
+    let mut passed = false;
+    for link in links {
+        if hit(link) {
+            passed = true;
+            damage(&mut link.1);
+            if hits > 1 {
+                link.1.value = None;
+            }
+        } else if passed && link.1.condition == Condition::Good {
+            link.1.condition = Condition::Behind;
+            link.1.says = text_ar::BEHIND.to_owned();
+            link.1.value = None;
+        }
+    }
+}
+
+fn harm(kind: FaultKind) -> Harm {
+    match kind {
+        FaultKind::Outage => Harm::Cut,
+        FaultKind::Loss | FaultKind::LargeLoss | FaultKind::Dns => Harm::Loss,
+        FaultKind::Delay => Harm::Delay,
+    }
+}
+
+/// The number that goes with a fault.
+pub(crate) fn size(finding: &FindingView) -> Option<f64> {
+    match finding.kind {
+        FaultKind::Loss | FaultKind::LargeLoss => Some(finding.loss_pct),
+        FaultKind::Delay => finding.added_ms,
+        FaultKind::Outage | FaultKind::Dns => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{LinkInfo, LinkState};
+    use crate::sim::{targets, Fault, World, SERVER_A};
+    use crate::text_ar::{blame, headline};
+    use Condition::*;
+
+    fn after(targets: Vec<crate::model::Target>, faults: &[Fault], seconds: f64) -> Snapshot {
+        let mut world = World::new(7, targets);
+        world.run(90.0);
+        world.net.faults.extend(faults);
+        world.run(seconds);
+        world.engine.snapshot()
+    }
+
+    fn conditions(legs: &[Leg]) -> Vec<Condition> {
+        legs.iter().map(|l| l.condition).collect()
+    }
+
+    #[test]
+    fn a_healthy_path_shows_how_fast_every_device_answers() {
+        let legs = legs(&after(targets(true, true), &[], 10.0));
+        assert_eq!(
+            legs.iter().map(|l| l.role).collect::<Vec<_>>(),
+            [
+                Role::Router,
+                Role::Middle,
+                Role::Provider,
+                Role::Internet,
+                Role::Game
+            ]
+        );
+        assert!(legs.iter().all(|l| l.condition == Good), "{legs:#?}");
+        assert!(legs.iter().all(|l| l.says == "سليم" && l.remark.is_none()));
+        let shown = |i: usize| legs[i].value.as_ref().unwrap().amount.parse::<f64>();
+        assert!(shown(0).unwrap() < 2.0);
+        // The faster of the two public servers answers after 40 ms.
+        assert!((40.0..46.0).contains(&shown(3).unwrap()), "{legs:#?}");
+        assert!((65.0..75.0).contains(&shown(4).unwrap()));
+    }
+
+    #[test]
+    fn the_fault_is_marked_and_what_follows_only_suffers() {
+        use Segment::*;
+        for (fault, expected, says, unit) in [
+            (
+                Fault::Cut(RouterProvider),
+                [Good, Bad, Behind, Behind],
+                "مقطوع",
+                None,
+            ),
+            (
+                Fault::Loss(PcRouter, 0.3),
+                [Bad, Behind, Behind, Behind],
+                "تضيع حزم",
+                Some("%"),
+            ),
+            (
+                Fault::Delay(Provider, 90.0),
+                [Good, Good, Bad, Behind],
+                "بطيء",
+                Some("ms"),
+            ),
+            (
+                Fault::Delay(Game, 90.0),
+                [Good, Good, Good, Bad],
+                "بطيء",
+                Some("ms"),
+            ),
+        ] {
+            let legs = legs(&after(targets(false, true), &[fault], 30.0));
+            assert_eq!(conditions(&legs), expected, "{fault:?} {legs:#?}");
+            let bad = legs.iter().find(|l| l.condition == Bad).unwrap();
+            assert_eq!(bad.says, says, "{fault:?}");
+            assert_eq!(bad.value.as_ref().map(|v| v.unit), unit, "{bad:?}");
+            for leg in &legs {
+                match leg.condition {
+                    Good => assert!(leg.value.is_some() && leg.harm.is_none(), "{leg:?}"),
+                    Behind => assert!(leg.value.is_none() && leg.harm.is_none(), "{leg:?}"),
+                    _ => assert!(leg.harm.is_some()),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_place_is_not_drawn_as_a_certain_one() {
+        let mut known = targets(false, true);
+        known[1].answers_ping = false;
+        let faults = [
+            Fault::IgnoresPing(Role::Provider),
+            Fault::Loss(Segment::Provider, 0.3),
+        ];
+        let legs = legs(&after(known, &faults, 40.0));
+        assert_eq!(conditions(&legs), [Good, Doubt, Doubt, Behind]);
+        assert!(legs[1..3].iter().all(|l| l.says == "ربما هنا"));
+        assert!(legs[1..3].iter().all(|l| l.value.is_none()));
+    }
+
+    #[test]
+    fn a_quiet_device_does_not_break_the_path() {
+        let legs = legs(&after(
+            targets(false, true),
+            &[Fault::IgnoresPing(Role::Provider)],
+            60.0,
+        ));
+        assert_eq!(conditions(&legs), [Good; 4]);
+        assert_eq!(legs[1].value, None);
+        assert_eq!(legs[1].remark.as_deref(), Some("لا يرد على البنق"));
+        assert!(!legs[1].trouble);
+    }
+
+    #[test]
+    fn one_public_server_in_trouble_is_not_the_internet() {
+        let legs = legs(&after(
+            targets(false, true),
+            &[Fault::ServerDown(SERVER_A)],
+            40.0,
+        ));
+        assert_eq!(conditions(&legs), [Good; 4]);
+        assert!(legs[2].value.is_some() && legs[2].remark.is_none());
+    }
+
+    #[test]
+    fn a_failing_name_service_leaves_every_link_whole() {
+        let legs = legs(&after(targets(false, true), &[Fault::DnsDown], 60.0));
+        assert_eq!(conditions(&legs), [Good; 4]);
+        let internet = &legs[2];
+        assert_eq!(internet.remark.as_deref(), Some("أسماء المواقع لا تُفتح"));
+        assert!(internet.trouble);
+    }
+
+    #[test]
+    fn nothing_is_claimed_without_data() {
+        let world = World::new(1, targets(false, true));
+        let waking = legs(&world.engine.snapshot());
+        assert_eq!(conditions(&waking), [Unknown; 4]);
+        assert!(waking.iter().all(|l| l.value.is_none()));
+
+        let blocked = legs(&after(targets(false, true), &[Fault::PingsBlocked], 30.0));
+        assert_eq!(conditions(&blocked), [Unknown; 4]);
+        assert!(blocked.iter().all(|l| l.says == "محجوب"));
+    }
+
+    #[test]
+    fn a_game_server_that_is_not_known_or_never_answered_is_not_judged() {
+        let without = legs(&after(targets(false, false), &[], 10.0));
+        assert_eq!(conditions(&without), [Good, Good, Good, Unknown]);
+        assert_eq!(without[3].name, "سيرفر اللعبة");
+        assert_eq!(without[3].remark, None);
+
+        let mut world = World::new(3, targets(false, true));
+        world.net.faults.push(Fault::IgnoresPing(Role::Game));
+        world.run(60.0);
+        let silent = legs(&world.engine.snapshot());
+        assert_eq!(conditions(&silent), [Good, Good, Good, Unknown]);
+        assert!(silent[3].remark.is_some());
+    }
+
+    #[test]
+    fn a_pulled_cable_is_drawn_at_the_pc() {
+        for (state, says) in [
+            (LinkState::Down, "مفصول"),
+            (LinkState::NoGateway, "بلا عنوان"),
+        ] {
+            let mut world = World::new(2, targets(false, true));
+            world.run(30.0);
+            let link = LinkInfo {
+                state,
+                ..LinkInfo::default()
+            };
+            world.engine.on_link(world.now, link);
+            world.net.faults.push(Fault::Unplugged);
+            world.run(10.0);
+            let legs = legs(&world.engine.snapshot());
+            assert_eq!(conditions(&legs), [Bad, Behind, Behind, Behind]);
+            assert_eq!(legs[0].says, says);
+        }
+    }
+
+    /// The picture and the sentence come from the same verdict, whatever happens.
+    #[test]
+    fn the_marked_link_is_always_the_one_that_the_sentence_blames() {
+        use Segment::*;
+        let mut seen = 0;
+        for middle in [false, true] {
+            let cable = if middle {
+                MiddleProvider
+            } else {
+                RouterProvider
+            };
+            for place in [PcRouter, cable, Provider, Game] {
+                for fault in [
+                    Fault::Cut(place),
+                    Fault::Loss(place, 0.25),
+                    Fault::Delay(place, 80.0),
+                ] {
+                    let mut world = World::new(11, targets(middle, true));
+                    world.run(30.0);
+                    world.net.faults.push(fault);
+                    for second in 0..60 {
+                        if second == 40 {
+                            world.net.faults.clear();
+                        }
+                        world.run(1.0);
+                        let snapshot = world.engine.snapshot();
+                        let title = headline(&snapshot).title;
+                        let legs = legs(&snapshot);
+                        let bad: Vec<_> = legs.iter().filter(|l| l.condition == Bad).collect();
+                        let named = [PcRouter, RouterMiddle, RouterProvider, MiddleProvider]
+                            .into_iter()
+                            .chain([Provider, Game])
+                            .find(|s| title.ends_with(blame(*s)));
+                        assert_eq!(bad.len(), usize::from(named.is_some()), "{title}");
+                        if let (Some(place), [leg]) = (named, &bad[..]) {
+                            let role = match place {
+                                PcRouter => Role::Router,
+                                RouterMiddle => Role::Middle,
+                                RouterProvider | MiddleProvider => Role::Provider,
+                                Provider => Role::Internet,
+                                Game | Dns => Role::Game,
+                            };
+                            assert_eq!(leg.role, role, "{title}");
+                            seen += 1;
+                        }
+                        if title == "ممتاز" {
+                            assert!(legs.iter().all(|l| l.condition == Good), "{legs:#?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 500, "{seen}");
+    }
+}

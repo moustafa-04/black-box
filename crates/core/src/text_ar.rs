@@ -4,6 +4,8 @@ use crate::diagnosis::{FaultKind, Hint, Level, Note, Segment};
 use crate::engine::{FindingView, Snapshot, State};
 use crate::incident::Incident;
 use crate::model::{GapReason, LinkState, Role, TargetId};
+use crate::path;
+use crate::simulation::Scenario;
 use crate::store::{self, Store};
 use serde::Serialize;
 
@@ -24,6 +26,13 @@ pub struct Headline {
     pub tone: Tone,
 }
 
+/// A number with its unit, which the window sets in different sizes.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Quantity {
+    pub amount: String,
+    pub unit: &'static str,
+}
+
 /// Keeps a Latin name or a number with its unit from changing its order inside Arabic text.
 pub fn isolate(text: &str) -> String {
     // A number alone has no direction of its own, so it is told: left to right.
@@ -38,9 +47,9 @@ pub fn isolate(text: &str) -> String {
 pub fn headline(snapshot: &Snapshot) -> Headline {
     let (title, tone, mut details) = match (&snapshot.state, &snapshot.finding) {
         (State::Waking, _) => (
-            "في انتظار الشبكة".to_owned(),
+            "لا توجد بيانات بعد".to_owned(),
             Tone::Waiting,
-            vec!["ننتظر أول رد بعد التشغيل.".to_owned()],
+            vec!["ننتظر أول رد من الشبكة. هذا لا يعني أن النت مقطوع.".to_owned()],
         ),
         (State::Disconnected, _) => (
             "جهازك غير متصل بالشبكة".to_owned(),
@@ -187,11 +196,7 @@ fn slow(finding: &FindingView) -> String {
 }
 
 fn percent(value: f64) -> String {
-    isolate(&if value < 9.95 {
-        format!("{value:.1}%")
-    } else {
-        format!("{value:.0}%")
-    })
+    isolate(&format!("{}%", amount(value)))
 }
 
 fn ms(value: f64) -> String {
@@ -223,6 +228,119 @@ fn packets(count: u32) -> String {
         2 => "حزمتان".to_owned(),
         3..=10 => format!("{count} حزم"),
         _ => format!("{count} حزمة"),
+    }
+}
+
+// ---- the path ---------------------------------------------------------------------------------
+
+pub const LINK_FINE: &str = "سليم";
+pub const BEHIND: &str = "متأثر";
+pub const NOT_MEASURED: &str = "لا يُقاس بعد";
+pub const IGNORES_PING: &str = "لا يرد على البنق";
+pub const NAMES_FAIL: &str = "أسماء المواقع لا تُفتح";
+
+/// What is wrong with a link, in a word or two.
+pub fn damage(kind: FaultKind, certain: bool) -> &'static str {
+    match kind {
+        _ if !certain => "ربما هنا",
+        FaultKind::Outage => "مقطوع",
+        FaultKind::Delay => "بطيء",
+        FaultKind::Loss | FaultKind::LargeLoss | FaultKind::Dns => "تضيع حزم",
+    }
+}
+
+/// What is wrong between the PC and the router when Windows itself reports it.
+pub fn unlinked(state: LinkState) -> &'static str {
+    match state {
+        LinkState::NoGateway => "بلا عنوان",
+        _ => "مفصول",
+    }
+}
+
+/// Why nothing is said about any link.
+pub fn unjudged(state: State) -> &'static str {
+    match state {
+        State::PingBlocked => "محجوب",
+        State::Waking => "لا بيانات",
+        _ => "جارٍ القياس",
+    }
+}
+
+/// How bad a fault is.
+pub fn extent(finding: &FindingView) -> Option<Quantity> {
+    let size = path::size(finding)?;
+    Some(match finding.kind {
+        FaultKind::Delay => Quantity {
+            amount: format!("+{}", amount(size)),
+            unit: "ms",
+        },
+        _ => Quantity {
+            amount: amount(size),
+            unit: "%",
+        },
+    })
+}
+
+pub fn reply_time(rtt_us: u32) -> Quantity {
+    Quantity {
+        amount: amount(f64::from(rtt_us) / 1000.0),
+        unit: "ms",
+    }
+}
+
+/// Decimals only where they matter.
+fn amount(value: f64) -> String {
+    if value < 9.95 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.0}")
+    }
+}
+
+// ---- the simulation ---------------------------------------------------------------------------
+
+pub fn scenario(scenario: Scenario) -> &'static str {
+    match scenario {
+        Scenario::Fine => "النت سليم",
+        Scenario::RouterLoss => "ضعف قبل الراوتر",
+        Scenario::CableWeak => "كبل ضعيف",
+        Scenario::CableBusy => "ضغط على الخط",
+        Scenario::CableCut => "كبل مقطوع",
+        Scenario::ProviderSlow => "بطء عند المزوّد",
+        Scenario::ProviderCut => "انقطاع عند المزوّد",
+        Scenario::GameSlow => "بطء سيرفر اللعبة",
+        Scenario::Unplugged => "كبل الجهاز مفصول",
+        Scenario::NamesFail => "تعطّل الـDNS",
+        Scenario::PingsBlocked => "البنق محجوب",
+        Scenario::SilentDevice => "جهاز لا يرد على البنق",
+        Scenario::UnclearPlace => "عطل ومكانه غير واضح",
+        Scenario::WeakEvidence => "دليل ضعيف",
+        Scenario::Sleep => "سكون الجهاز",
+        Scenario::FirstRun => "أول تشغيل",
+    }
+}
+
+/// What the pretend network does, so that it can be compared with what the app makes of it.
+pub fn pretends(scenario: Scenario) -> &'static str {
+    match scenario {
+        Scenario::Fine => "كل الوصلات سليمة.",
+        Scenario::RouterLoss => "يضيع نحو 40% من الحزم بين جهازك والراوتر.",
+        Scenario::CableWeak => "يضيع نحو 40% من الحزم بين الراوتر وجهاز المزوّد.",
+        Scenario::CableBusy => "يتأخر كل رد نحو 90 ms بعد الراوتر، كأن أحدًا يحمّل ملفات.",
+        Scenario::CableCut => "لا يمر شيء بين الراوتر وجهاز المزوّد.",
+        Scenario::ProviderSlow => "يتأخر كل رد نحو 120 ms بعد جهاز المزوّد.",
+        Scenario::ProviderCut => "لا يمر شيء بعد جهاز المزوّد.",
+        Scenario::GameSlow => "يتأخر سيرفر اللعبة وحده نحو 110 ms.",
+        Scenario::Unplugged => "كبل الشبكة مفصول من جهازك.",
+        Scenario::NamesFail => "الخط سليم، لكن خادم الأسماء لا يرد.",
+        Scenario::PingsBlocked => "البنق محجوب، وكل ما عداه يعمل.",
+        Scenario::SilentDevice => "جهاز المزوّد يمرّر الحزم ولا يرد على البنق.",
+        Scenario::UnclearPlace => {
+            "يضيع نحو 40% من الحزم بعد الراوتر، وجهاز المزوّد لا يرد على البنق."
+        }
+        Scenario::WeakEvidence => "تضيع حزمة من كل 14 بعد جهاز المزوّد، وهذا قليل على حكم سريع.",
+        Scenario::Sleep => "الجهاز نائم لثوانٍ. الفترة تُسجَّل بلا بيانات، لا انقطاعًا.",
+        Scenario::FirstRun => "البرنامج يعمل لأول مرة ولا يعرف المسار بعد.",
     }
 }
 

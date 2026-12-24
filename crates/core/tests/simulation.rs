@@ -1,0 +1,151 @@
+//! Simulation mode in real time, as the window and the tray use it.
+
+use blackbox_core::model::{GapReason, Role, Target};
+use blackbox_core::route;
+use blackbox_core::runner::Status;
+use blackbox_core::sim::targets;
+use blackbox_core::simulation::{Scenario, Simulation};
+use blackbox_core::text_ar;
+use std::time::{Duration, Instant};
+
+fn route_with_names() -> Vec<Target> {
+    let mut route = targets(false, false);
+    route[0].name = "راوتر الصالة".into();
+    route
+}
+
+/// Keeps the show going until something is true, as the shell does.
+#[track_caller]
+fn wait_for(simulation: &Simulation, seconds: u64, what: impl Fn(&Status) -> bool) -> Status {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        simulation.tick(Instant::now());
+        let status = simulation.monitor().status().expect("it answers");
+        if what(&status) {
+            return status;
+        }
+        assert!(Instant::now() < end, "it never happened: {status:#?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn says(title: &str) -> impl Fn(&Status) -> bool + '_ {
+    move |status| status.headline.title == title
+}
+
+#[test]
+fn a_fault_shows_up_under_the_real_names_and_goes_away() {
+    let simulation = Simulation::start(&route_with_names());
+    let status = wait_for(&simulation, 5, says("ممتاز"));
+    assert!(status.route_confirmed);
+    assert_eq!(status.legs[0].name, "راوتر الصالة");
+    assert_eq!(status.legs[3].role, Role::Game);
+
+    simulation.play(Scenario::CableCut);
+    assert_eq!(simulation.view().scenario, Scenario::CableCut);
+    wait_for(
+        &simulation,
+        10,
+        says("النت مقطوع، والمشكلة من الكبل أو الراوتر الوسيط"),
+    );
+    simulation.play(Scenario::Unplugged);
+    wait_for(&simulation, 6, says("جهازك غير متصل بالشبكة"));
+    simulation.play(Scenario::Fine);
+    wait_for(&simulation, 10, says("ممتاز"));
+
+    // The recorded events of the simulation are its own and can be looked at.
+    let events = simulation
+        .monitor()
+        .query(|store| text_ar::events(store, 10).unwrap())
+        .unwrap();
+    assert!(!events.is_empty());
+}
+
+#[test]
+fn a_failing_name_service_is_not_waited_for() {
+    let simulation = Simulation::start(&[]);
+    wait_for(&simulation, 5, says("ممتاز"));
+    simulation.play(Scenario::NamesFail);
+    let wanted = "النت يعمل، لكن أسماء المواقع لا تُفتح (DNS)";
+    wait_for(&simulation, 12, says(wanted));
+    simulation.play(Scenario::Fine);
+    wait_for(&simulation, 5, says("ممتاز"));
+}
+
+#[test]
+fn sleep_leaves_a_gap_and_no_outage() {
+    let simulation = Simulation::start(&[]);
+    wait_for(&simulation, 5, says("ممتاز"));
+    simulation.play(Scenario::Sleep);
+    wait_for(&simulation, 2, says("لا توجد بيانات بعد"));
+    // It wakes up by itself.
+    wait_for(&simulation, 12, says("ممتاز"));
+    assert_eq!(simulation.view().scenario, Scenario::Fine);
+    let (incidents, gaps) = simulation
+        .monitor()
+        .query(|store| (store.incidents(10).unwrap(), store.gaps(10).unwrap()))
+        .unwrap();
+    assert_eq!(incidents, []);
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].reason, GapReason::Sleep);
+    assert!(gaps[0].end - gaps[0].start >= 5_000);
+}
+
+#[test]
+fn the_first_run_can_be_seen_again() {
+    let simulation = Simulation::start(&route_with_names());
+    simulation.play(Scenario::FirstRun);
+    let status = wait_for(&simulation, 3, |s| s.tracing);
+    assert!(!status.route_confirmed && status.route.is_none());
+    let status = wait_for(&simulation, 20, |s| s.route.is_some());
+    let route = status.route.unwrap();
+    assert!(route.complete, "{route:#?}");
+    let roles: Vec<_> = route::suggest(&route).iter().map(|t| t.role).collect();
+    assert_eq!(roles[..2], [Role::Router, Role::Provider]);
+
+    // Afterwards everything is as before.
+    simulation.play(Scenario::Fine);
+    let status = wait_for(&simulation, 5, says("ممتاز"));
+    assert!(status.route_confirmed);
+}
+
+#[test]
+fn an_unclear_place_is_admitted() {
+    let simulation = Simulation::start(&[]);
+    simulation.play(Scenario::UnclearPlace);
+    wait_for(&simulation, 20, says("توجد مشكلة، ومكانها غير مؤكد"));
+}
+
+#[test]
+fn the_tour_goes_on_by_itself() {
+    let simulation = Simulation::start(&[]);
+    simulation.set_tour(true);
+    assert!(simulation.view().tour);
+    let mut now = Instant::now();
+    let mut seen = Vec::new();
+    for _ in 0..240 {
+        now += Duration::from_secs(1);
+        simulation.tick(now);
+        let scenario = simulation.view().scenario;
+        if seen.last() != Some(&scenario) {
+            seen.push(scenario);
+        }
+    }
+    assert_eq!(
+        seen[..4],
+        [
+            Scenario::Fine,
+            Scenario::CableWeak,
+            Scenario::Fine,
+            Scenario::CableCut
+        ]
+    );
+    assert!(seen.len() >= 18, "{seen:?}");
+
+    // Whoever picks a fault wants to see that one, and keep it.
+    simulation.play(Scenario::ProviderSlow);
+    simulation.tick(now + Duration::from_secs(100));
+    let view = simulation.view();
+    assert!(!view.tour);
+    assert_eq!(view.scenario, Scenario::ProviderSlow);
+}

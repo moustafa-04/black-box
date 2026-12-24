@@ -276,7 +276,7 @@ fn explain(chain: &[Counts], leaves: &[Counts], background: f64) -> Posterior {
 }
 
 /// The links covered by a fault right before chain device `index`.
-fn segments_before(chain: &[Role], index: usize) -> Vec<Segment> {
+pub(crate) fn links_before(chain: &[Role], index: usize) -> Vec<Segment> {
     use Segment::*;
     let from = index.checked_sub(1).map(|i| chain[i]);
     match (from, chain.get(index)) {
@@ -357,9 +357,7 @@ fn locate(posterior: &Posterior, chain: &[Role], leaves: &[Role]) -> Place {
             }
         }
     }
-    let mut segments: Vec<Segment> = (low..=high)
-        .flat_map(|i| segments_before(chain, i))
-        .collect();
+    let mut segments: Vec<Segment> = (low..=high).flat_map(|i| links_before(chain, i)).collect();
     segments.dedup();
     let only_some_leaves = best == uplink && best_mix > posterior.links[uplink];
     Place {

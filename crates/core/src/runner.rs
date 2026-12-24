@@ -1,16 +1,17 @@
 //! Runs the engine on a thread of its own and connects it to the network, the disk and the window.
 
 use crate::engine::{Effect, Engine, Snapshot};
-use crate::log;
 use crate::model::*;
+use crate::path::{self, Leg};
 use crate::route::{self, Echo, Route};
 use crate::schedule::Mode;
 use crate::store::{Store, DAY_MS, DNS_TARGET};
 use crate::text_ar::{self, Headline};
+use crate::{log, logfile};
 use serde::Serialize;
 use std::net::Ipv4Addr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{Builder, JoinHandle};
@@ -34,6 +35,16 @@ pub trait Platform: Send + Sync + 'static {
     fn web_works(&self) -> bool {
         crate::web::works()
     }
+}
+
+/// Where the measurements go.
+#[derive(Debug, Clone)]
+pub enum Storage {
+    /// The database in this folder.
+    Folder(PathBuf),
+    /// Nowhere: gone at the end of the run. Starts with this route as if the user had confirmed it,
+    /// or without any when it is empty.
+    Memory(Vec<Target>),
 }
 
 /// How the platform reports back.
@@ -70,6 +81,7 @@ enum Event {
     SetMode(Mode),
     SaveRoute(Vec<Target>),
     Trace,
+    CheckNames,
     Status(SyncSender<Status>),
     Query(Query),
     Quit,
@@ -87,6 +99,7 @@ pub struct Status {
     #[serde(flatten)]
     pub snapshot: Snapshot,
     pub headline: Headline,
+    pub legs: Vec<Leg>,
     /// The latest look at the route, if there was one during this run.
     pub route: Option<Route>,
     pub tracing: bool,
@@ -102,14 +115,13 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    pub fn start<P: Platform>(folder: &Path, platform: impl FnOnce(Events) -> P) -> Monitor {
+    pub fn start<P: Platform>(storage: Storage, platform: impl FnOnce(Events) -> P) -> Monitor {
         let (events, inbox) = channel();
         let platform = Arc::new(platform(Events(events.clone())));
-        let folder = folder.to_owned();
         let (own_platform, own_events) = (platform.clone(), events.clone());
         let thread = Builder::new()
             .name("monitor".into())
-            .spawn(move || supervise(&own_platform, &own_events, &inbox, &folder))
+            .spawn(move || supervise(&own_platform, &own_events, &inbox, &storage))
             .expect("the system can start a thread");
         Monitor {
             events,
@@ -136,6 +148,11 @@ impl Monitor {
     /// Looks at the route again. The result shows up in the status.
     pub fn trace(&self) {
         let _ = self.events.send(Event::Trace);
+    }
+
+    /// Looks up a name at once instead of waiting for the next turn.
+    pub fn check_names(&self) {
+        let _ = self.events.send(Event::CheckNames);
     }
 
     /// Runs a question against the storage, with everything measured so far included.
@@ -176,11 +193,14 @@ fn supervise<P: Platform>(
     platform: &Arc<P>,
     events: &Sender<Event>,
     inbox: &Receiver<Event>,
-    folder: &Path,
+    storage: &Storage,
 ) {
+    if let Storage::Memory(_) = storage {
+        logfile::mark("simulation: ");
+    }
     let mut pause = Duration::from_secs(1);
     loop {
-        let run = AssertUnwindSafe(|| Runner::new(platform, events, folder).run(inbox));
+        let run = AssertUnwindSafe(|| Runner::new(platform, events, storage).run(inbox));
         match catch_unwind(run) {
             Ok(()) => return,
             Err(_) => {
@@ -225,11 +245,13 @@ struct Runner<P> {
 }
 
 impl<P: Platform> Runner<P> {
-    fn new(platform: &Arc<P>, events: &Sender<Event>, folder: &Path) -> Self {
+    fn new(platform: &Arc<P>, events: &Sender<Event>, storage: &Storage) -> Self {
         let clock = Clock(Instant::now());
         let now = clock.now();
-        let path = folder.join("blackbox.db");
-        let (store, memory_only) = open_store(&path, now.wall);
+        let (store, memory_only) = match storage {
+            Storage::Folder(folder) => open_store(&folder.join("blackbox.db"), now.wall),
+            Storage::Memory(route) => (store_in_memory(route), None),
+        };
 
         let link = platform.link();
         let last_seen = readable(store.last_seen()).flatten();
@@ -342,6 +364,10 @@ impl<P: Platform> Runner<P> {
                 self.trace();
                 Vec::new()
             }
+            Event::CheckNames => {
+                self.engine.check_names(now);
+                Vec::new()
+            }
             Event::Status(answer) => {
                 let _ = answer.send(self.status());
                 Vec::new()
@@ -360,6 +386,7 @@ impl<P: Platform> Runner<P> {
         let snapshot = self.engine.snapshot();
         Status {
             headline: text_ar::headline(&snapshot),
+            legs: path::legs(&snapshot),
             snapshot,
             route: self.route.clone(),
             tracing: self.tracing,
@@ -489,10 +516,20 @@ fn open_store(path: &Path, now: i64) -> (Store, Option<String>) {
         }
         Err(error) => {
             log!("no database, recording to memory only: {error}");
-            let store = Store::in_memory().expect("a database in memory always opens");
-            (store, Some(error.to_string()))
+            (store_in_memory(&[]), Some(error.to_string()))
         }
     }
+}
+
+fn store_in_memory(route: &[Target]) -> Store {
+    let mut store = Store::in_memory().expect("a database in memory always opens");
+    if !route.is_empty() {
+        let confirmed = store
+            .set_targets(route)
+            .and_then(|_| store.set_setting(ROUTE_CONFIRMED, "1"));
+        readable(confirmed);
+    }
+    store
 }
 
 fn readable<T>(result: crate::store::Result<T>) -> Option<T> {

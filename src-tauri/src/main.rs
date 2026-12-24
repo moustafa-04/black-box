@@ -3,7 +3,7 @@
 
 use blackbox_core::model::{Role, Target};
 use blackbox_core::route::{self, Hop};
-use blackbox_core::runner::{Monitor, Status};
+use blackbox_core::runner::{Monitor, Status, Storage};
 use blackbox_core::schedule::Mode;
 use blackbox_core::text_ar::{self, EventRow};
 use blackbox_core::{log, logfile, report};
@@ -146,13 +146,18 @@ fn show(handle: &AppHandle) {
 
 #[cfg(windows)]
 fn monitor(folder: &std::path::Path) -> Monitor {
-    Monitor::start(folder, blackbox_platform::Windows::new)
+    Monitor::start(
+        Storage::Folder(folder.to_owned()),
+        blackbox_platform::Windows::new,
+    )
 }
 
 /// Elsewhere there is nothing to measure with, so the pretend network stands in.
 #[cfg(not(windows))]
 fn monitor(folder: &std::path::Path) -> Monitor {
-    Monitor::start(folder, |events| blackbox_core::sim::Pretend::new(1, events))
+    Monitor::start(Storage::Folder(folder.to_owned()), |events| {
+        blackbox_core::sim::Pretend::new(1, events)
+    })
 }
 
 fn main() {

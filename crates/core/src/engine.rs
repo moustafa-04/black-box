@@ -31,6 +31,8 @@ const WEB_AGAIN_MS: i64 = 30_000;
 
 const SILENT_AFTER: u32 = 20;
 const FIGURES_MS: i64 = 60_000;
+/// Short enough to follow a change, long enough for a number that does not flicker.
+const RECENT_MS: i64 = 8_000;
 const LARGE_TRIES: u8 = 5;
 const LARGE_RETEST_MS: i64 = 3_600_000;
 
@@ -90,6 +92,8 @@ pub struct StationView {
     #[serde(flatten)]
     pub target: Target,
     pub figures: Figures,
+    /// Median reply time of the last seconds.
+    pub recent_us: Option<u32>,
     pub baseline_us: Option<u32>,
     pub silent: bool,
     /// Not answering right now.
@@ -389,6 +393,11 @@ impl Engine {
         self.link = link;
     }
 
+    /// The next name lookup is due now.
+    pub fn check_names(&mut self, now: Now) {
+        self.dns.next_due = now.mono;
+    }
+
     /// Windows is about to sleep. What is still on its way will never be answered.
     pub fn on_suspend(&mut self, now: Now) -> Vec<Effect> {
         let mut effects = Vec::new();
@@ -438,6 +447,7 @@ impl Engine {
                 .map(|s| StationView {
                     target: s.target.clone(),
                     figures: s.window.figures(now.mono - FIGURES_MS, now.mono),
+                    recent_us: s.window.figures(now.mono - RECENT_MS, now.mono).median_us,
                     baseline_us: s.baseline.value(),
                     silent: s.silent,
                     down: s.lost_in_row >= 3,

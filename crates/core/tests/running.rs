@@ -3,7 +3,7 @@
 use blackbox_core::diagnosis::Segment;
 use blackbox_core::engine::State;
 use blackbox_core::model::{GapReason, Role};
-use blackbox_core::runner::{Monitor, Status};
+use blackbox_core::runner::{Monitor, Status, Storage};
 use blackbox_core::schedule::Mode;
 use blackbox_core::sim::{Fault, Pretend, PROVIDER, ROUTER};
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ impl Drop for Folder {
 
 fn start(folder: &Folder) -> (Monitor, Pretend) {
     let mut network = None;
-    let monitor = Monitor::start(&folder.0, |events| {
+    let monitor = Monitor::start(Storage::Folder(folder.0.clone()), |events| {
         let pretend = Pretend::new(1, events);
         network = Some(pretend.clone());
         pretend

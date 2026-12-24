@@ -1,5 +1,6 @@
 //! A small log file for finding out later what went wrong. Nothing in it leaves the PC.
 
+use std::cell::Cell;
 use std::fmt::Arguments;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -10,6 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_BYTES: u64 = 512 * 1024;
 
 static LOG: Mutex<Option<File>> = Mutex::new(None);
+
+thread_local! {
+    static MARK: Cell<&'static str> = const { Cell::new("") };
+}
 
 /// Starts logging to `blackbox.log` in this folder, crashes included.
 pub fn open(folder: &Path) {
@@ -29,8 +34,14 @@ pub fn open(folder: &Path) {
 
 pub fn write(message: Arguments) {
     if let Some(file) = lock().as_mut() {
-        let _ = writeln!(file, "{} {message}", timestamp(SystemTime::now()));
+        let (now, mark) = (timestamp(SystemTime::now()), MARK.get());
+        let _ = writeln!(file, "{now} {mark}{message}");
     }
+}
+
+/// Puts this in front of everything that the current thread writes from now on.
+pub fn mark(text: &'static str) {
+    MARK.set(text);
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Option<File>> {
