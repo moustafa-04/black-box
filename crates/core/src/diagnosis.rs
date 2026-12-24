@@ -59,7 +59,9 @@ const MEDIUM: f64 = 0.94;
 
 /// All comparison servers silent for this long is an outage rather than packet loss.
 const OUTAGE_MS: i64 = 2_000;
-const OUTAGE_PACKETS: u32 = 3;
+const OUTAGE_PACKETS: usize = 3;
+/// A silence this long is a fault of its own, even if the line was weak before and is weak after it.
+pub(crate) const DEAD_MS: i64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -373,6 +375,24 @@ fn locate(posterior: &Posterior, chain: &[Role], leaves: &[Role]) -> Place {
 /// counts as over.
 const RUN_BY_CHANCE: f64 = 0.001;
 
+/// Whether so many good packets in a row do not happen on a line that loses `bad` out of `total`.
+fn is_no_chance(good_in_row: usize, bad: usize, total: usize) -> bool {
+    let rate = (bad as f64 / total as f64).min(0.7);
+    (1.0 - rate).powi(good_in_row as i32) < RUN_BY_CHANCE
+}
+
+/// When a fault began, given all results in the order they were sent, each with whether it was bad.
+/// A single packet that got lost long before the others is not a part of it.
+fn beginning(results: &[(i64, bool)]) -> Option<i64> {
+    let bad: Vec<usize> = (0..results.len()).filter(|i| results[*i].1).collect();
+    let last = *bad.last()?;
+    let begins = (1..bad.len()).rev().find(|n| {
+        let (before, here) = (bad[n - 1], bad[*n]);
+        is_no_chance(here - before - 1, bad.len() - n, last + 1 - here)
+    });
+    Some(results[bad[begins.unwrap_or(0)]].0)
+}
+
 /// What `Search::find` comes back with.
 struct Found {
     finding: Finding,
@@ -380,6 +400,16 @@ struct Found {
     from: i64,
     /// Whether it has stopped since.
     over: bool,
+}
+
+/// A spell without a single answer from outside.
+#[derive(Debug, Clone, Copy)]
+struct Silence {
+    /// When the first and the last unanswered packets were sent.
+    first: i64,
+    last: i64,
+    /// Whether an answer has come since.
+    ended: bool,
 }
 
 struct Search<'a> {
@@ -415,6 +445,15 @@ impl Search<'_> {
     fn settle(&self, kind: Kind, mut floor: i64, over: &mut Vec<Finding>) -> Option<Finding> {
         loop {
             let found = self.find(kind, floor, self.horizon)?;
+            if kind == Kind::Loss && !found.over {
+                if let Some(at) = self.edge_of_silence(floor) {
+                    let old = self.find(kind, floor, at).map(|f| f.finding);
+                    let sure = old.filter(Finding::is_sure);
+                    over.extend(sure.map(|f| Finding { moved: true, ..f }));
+                    floor = at;
+                    continue;
+                }
+            }
             let old = if found.over {
                 found.finding
             } else {
@@ -470,6 +509,22 @@ impl Search<'_> {
             })
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(at, _)| at)
+    }
+
+    /// A line that is weak, dies and comes back weak has three faults in a row, all in one place.
+    /// Returns the end of the first one that is still in the results after `floor`.
+    fn edge_of_silence(&self, floor: i64) -> Option<i64> {
+        let dead = self.silence(floor, DEAD_MS)?;
+        if dead.first - 1 > floor {
+            return Some(dead.first - 1);
+        }
+        // A single answer does not make the line alive again.
+        let explained = |from, to| self.explain(Kind::Loss, from, to).ln_fault;
+        let apart = explained(floor, dead.last) + explained(dead.last, self.horizon);
+        let weak = dead.ended
+            && apart - explained(floor, self.horizon) >= MOVE_MARGIN
+            && self.find(Kind::Loss, dead.last, self.horizon).is_some();
+        weak.then_some(dead.last)
     }
 
     /// Looks for one kind of trouble at several time scales and keeps the clearest picture:
@@ -551,8 +606,7 @@ impl Search<'_> {
             .filter(|r| (first_bad..=last_bad).contains(&r.0))
             .count();
         let after = results.iter().filter(|r| r.0 > last_bad).count();
-        let rate_active = (bad.len() as f64 / while_active as f64).min(0.7);
-        let over = (1.0 - rate_active).powi(after as i32) < RUN_BY_CHANCE;
+        let over = is_no_chance(after, bad.len(), while_active);
 
         let fault = match kind {
             Kind::Loss => FaultKind::Loss,
@@ -578,7 +632,7 @@ impl Search<'_> {
             rate: bad.len() as f64 / results.len() as f64,
             added_us: self.added_latency(&affected, from, to),
             hint: None,
-            first_bad,
+            first_bad: beginning(&results).unwrap_or(first_bad),
             last_bad,
             moved: false,
         };
@@ -634,19 +688,47 @@ impl Search<'_> {
         crate::stats::median(&mut added)
     }
 
-    /// Since when no comparison server has answered at all, if that has lasted long enough.
-    fn outage_since(&self) -> Option<i64> {
-        let mut since = i64::MAX;
-        let mut any = false;
-        for leaf in self.leaves.iter().filter(|s| !s.silent) {
-            let (count, first) = leaf.window.losing_since(self.horizon)?;
-            if count < OUTAGE_PACKETS || self.horizon - first < OUTAGE_MS {
-                return None;
+    /// The latest spell of at least `length` since `from` in which no comparison server answered.
+    fn silence(&self, from: i64, length: i64) -> Option<Silence> {
+        let leaves: Vec<&Window> = self
+            .leaves
+            .iter()
+            .filter(|s| !s.silent)
+            .map(|s| s.window)
+            .collect();
+        let mut answers: Vec<i64> = leaves
+            .iter()
+            .flat_map(|w| w.between(from, self.horizon))
+            .filter(|e| e.rtt_us.is_some())
+            .map(|e| e.at)
+            .collect();
+        answers.sort_unstable();
+        // Nothing sent between two answers in a row was answered, so all of it was lost.
+        let mut until = self.horizon;
+        let mut ended = false;
+        for answer in answers.into_iter().rev().chain([from]) {
+            if until - answer >= length {
+                let lost: Vec<(i64, i64)> = leaves
+                    .iter()
+                    .map(|w| w.between(answer, until))
+                    .filter(|sent| sent.clone().count() >= OUTAGE_PACKETS)
+                    .filter_map(|mut sent| {
+                        let first = sent.next()?.at;
+                        Some((first, sent.next_back()?.at))
+                    })
+                    .collect();
+                let first = lost.iter().map(|l| l.0).min();
+                let last = lost.iter().map(|l| l.1).max();
+                if let (Some(first), Some(last)) = (first, last) {
+                    if lost.len() == leaves.len() && until - first >= length {
+                        return Some(Silence { first, last, ended });
+                    }
+                }
             }
-            since = since.min(first);
-            any = true;
+            until = answer - 1;
+            ended = true;
         }
-        any.then_some(since)
+        None
     }
 
     /// Remarks on what is left after `floor`, which no fault explains.
@@ -773,11 +855,12 @@ pub fn judge(stations: &[Station], horizon: i64, floor: i64) -> Verdict {
             }
         }
         if finding.kind == FaultKind::Loss {
-            if let Some(since) = search.outage_since() {
+            // The silence may have begun with a fault somewhere else, so it counts from the floor.
+            let silence = search.silence(verdict.floor, OUTAGE_MS);
+            if let Some(silence) = silence.filter(|s| !s.ended) {
                 finding.kind = FaultKind::Outage;
                 finding.hint = Some(Hint::Cut);
-                // The silence may have begun with a fault somewhere else.
-                finding.first_bad = since.max(verdict.floor);
+                finding.first_bad = silence.first;
                 finding.rate = 1.0;
             }
         }

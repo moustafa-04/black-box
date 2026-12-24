@@ -1,8 +1,9 @@
 //! Turns the second-by-second verdicts into incidents with a start, an end and one location.
 
-use crate::diagnosis::{FaultKind, Finding, Hint, Level, Segment};
+use crate::diagnosis::{FaultKind, Finding, Hint, Level, Segment, DEAD_MS};
 use crate::model::Now;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 /// Quiet for this long means the incident is finished. Shorter pauses are the same incident.
 const CLOSE_AFTER_MS: i64 = 10_000;
@@ -46,19 +47,56 @@ pub enum Change {
     Discard(u64),
 }
 
-#[derive(Debug)]
+/// Packets sent at about the same time as the last lost one may already belong to what follows.
+const TURN_MS: i64 = 1_000;
+/// How far back the log can take what it said. A dead line is only recognized after a moment, and
+/// until then it looks as if the weak line that it was had become worse.
+const RECALL_MS: i64 = 8_000;
+/// What is known about the place of a fault counts for this much evidence when the line goes on
+/// being bad in another way.
+const KNOWN_PLACE: f64 = 30.0;
+
+/// A spell between a first and a last bad packet, in monotonic milliseconds.
+#[derive(Debug, Clone, Copy)]
+struct Spell {
+    first: i64,
+    last: i64,
+}
+
+impl Spell {
+    fn of(finding: &Finding) -> Spell {
+        Spell {
+            first: finding.first_bad,
+            last: finding.last_bad,
+        }
+    }
+
+    fn length(self) -> i64 {
+        self.last - self.first
+    }
+}
+
+#[derive(Debug, Clone)]
 struct Open {
     incident: Incident,
     /// Strength of the verdict that the place was taken from, and where its data begins.
     evidence: f64,
     judged_from: i64,
-    /// Everything before this belongs to the incident that it followed.
-    not_before: i64,
     /// Whether it was ever certain that there is a fault at all.
     certain: bool,
     /// The fault that it began with has stopped. What is measured now may belong to another one.
     passed: bool,
-    last_bad: i64,
+    noticed: i64,
+    lasted: Spell,
+    /// Nothing before this counts.
+    earliest: i64,
+    /// The latest spell without any answer, and how long the ones before it were together.
+    silence: Option<Spell>,
+    silent_before: i64,
+    /// What was wrong while answers still came.
+    weakness: Option<FaultKind>,
+    /// What may become the next incident, or may turn out to be the end of this one.
+    aside: Option<Spell>,
     quiet_since: Option<i64>,
     written: i64,
 }
@@ -74,6 +112,127 @@ impl Open {
             && finding.level == Level::High
             && finding.segments.iter().all(elsewhere)
     }
+
+    /// Whether the line is dead now after it was only weak, or the other way round. Each of the two
+    /// is an incident of its own once it has lasted a while. Otherwise a weak evening with one short
+    /// outage would be written down as an outage that lasted all evening.
+    fn is_apart_from(&self, finding: &Finding) -> bool {
+        let later = finding.first_bad > self.lasted.last - TURN_MS;
+        match (self.incident.kind, finding.kind) {
+            (FaultKind::Outage, FaultKind::Outage) => {
+                later && Spell::of(finding).length() < DEAD_MS
+            }
+            (FaultKind::Outage, _) => later,
+            (_, FaultKind::Outage) => {
+                self.noticed < finding.first_bad && finding.first_bad - self.lasted.first >= DEAD_MS
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether what is known about the place says more than `finding` does, and does not contradict.
+    fn knows_better_than(&self, finding: &Finding) -> bool {
+        let place = &self.incident.segments;
+        self.incident.level > finding.level && place.iter().all(|s| finding.segments.contains(s))
+    }
+
+    /// It is an outage if nothing got through for at least half of the time.
+    fn kind(&self) -> FaultKind {
+        let silent = self.silent_before + self.silence.map_or(0, Spell::length);
+        match self.weakness {
+            Some(kind) if silent == 0 || silent * 2 < self.lasted.length() => kind,
+            _ => FaultKind::Outage,
+        }
+    }
+
+    /// The incident as it looks when its last bad packet stays the last one.
+    fn finished(&self, now: Now) -> Incident {
+        let last = self
+            .lasted
+            .last
+            .max(self.aside.map_or(i64::MIN, |s| s.last));
+        Incident {
+            end: Some(now.wall_at(last).max(self.incident.start)),
+            ..self.incident.clone()
+        }
+    }
+
+    /// The spell that `finding` belongs to if it may become an incident of its own.
+    fn aside_with(&self, finding: &Finding) -> Spell {
+        let spell = Spell::of(finding);
+        self.aside.map_or(spell, |aside| Spell {
+            first: aside.first.min(spell.first),
+            last: aside.last.max(spell.last),
+        })
+    }
+
+    /// Since when it is a different fault, if it has been one for long enough.
+    fn has_changed(&self, finding: &Finding) -> Option<i64> {
+        let dead = |kind| kind == FaultKind::Outage;
+        let aside = self.aside_with(finding);
+        (self.is_apart_from(finding)
+            && dead(finding.kind) != dead(self.incident.kind)
+            && aside.length() >= DEAD_MS)
+            .then_some(aside.first)
+    }
+
+    fn absorb(&mut self, finding: &Finding, now: Now) {
+        self.aside = None;
+        let incident = &mut self.incident;
+        self.certain |= finding.is_sure();
+        // The same trouble has come back.
+        self.passed &= finding.level < Level::High || finding.segments != incident.segments;
+        // The place comes from the verdict that rests on the most data, not from the one that
+        // happened to sound the most confident. Once a fault has moved, the verdicts on both places
+        // together are void.
+        let mixed = finding.moved && self.judged_from >= finding.first_bad;
+        if finding.evidence >= self.evidence || mixed {
+            self.evidence = finding.evidence;
+            self.judged_from = finding.first_bad;
+            incident.segments.clone_from(&finding.segments);
+            incident.confidence = finding.confidence;
+            incident.level = finding.level;
+        }
+        if finding.kind >= incident.kind {
+            incident.hint = finding.hint;
+        }
+        if finding.kind != FaultKind::Delay && finding.kind != FaultKind::Dns {
+            incident.loss_pct = incident.loss_pct.max(finding.rate * 100.0);
+        }
+        if let Some(added) = finding.added_us {
+            incident.added_ms = incident.added_ms.max(f64::from(added) / 1000.0);
+        }
+
+        if finding.kind == FaultKind::Outage {
+            // Single packets that were lost earlier have nothing to do with it.
+            if self.silence.is_none() && self.noticed >= finding.first_bad {
+                self.earliest = self.earliest.max(finding.first_bad);
+                self.lasted.first = self.lasted.first.max(finding.first_bad);
+            }
+            let spell = Spell::of(finding);
+            self.silence = Some(match self.silence {
+                Some(before) if spell.first <= before.last => Spell {
+                    last: spell.last,
+                    ..before
+                },
+                before => {
+                    self.silent_before += before.map_or(0, Spell::length);
+                    spell
+                }
+            });
+        } else {
+            self.weakness = self.weakness.max(Some(finding.kind));
+        }
+        let first = finding.first_bad.max(self.earliest);
+        self.lasted.first = self.lasted.first.min(first);
+        // Before it is known that a fault has given way to another one, the two look like one.
+        self.lasted.last = match finding.moved {
+            true => finding.last_bad,
+            false => self.lasted.last.max(finding.last_bad),
+        };
+        self.incident.start = now.wall_at(self.lasted.first);
+        self.incident.kind = self.kind();
+    }
 }
 
 #[derive(Debug, Default)]
@@ -81,6 +240,10 @@ pub struct Tracker {
     first_key: u64,
     count: u64,
     open: Option<Open>,
+    /// Faults that began before this belong to an incident that is closed.
+    not_before: i64,
+    /// What was known about the running incident lately, oldest first.
+    past: VecDeque<(i64, Open)>,
     doubt_since: Option<i64>,
 }
 
@@ -102,13 +265,25 @@ impl Tracker {
         self.open.as_ref().is_some_and(|o| o.certain)
     }
 
+    /// Since when the line has been as bad as `finding` says, in wall-clock milliseconds, and the
+    /// incident that knows its place better, if there is one.
+    pub fn background(&self, now: Now, finding: &Finding) -> (i64, Option<&Incident>) {
+        match &self.open {
+            Some(open) if !open.is_apart_from(finding) => (open.incident.start, self.current()),
+            Some(open) if open.knows_better_than(finding) => {
+                (now.wall_at(finding.first_bad), self.current())
+            }
+            _ => (now.wall_at(finding.first_bad), None),
+        }
+    }
+
     pub fn update(&mut self, now: Now, active: Option<&Finding>, over: &[Finding]) -> Vec<Change> {
         let mut changes = Vec::new();
         let said = self.open.as_ref().map(|o| o.incident.statement());
         for finding in over {
-            match &mut self.open {
-                Some(open) if finding.first_bad < open.not_before => continue,
-                Some(open) => absorb(open, finding, now),
+            match &self.open {
+                Some(_) if finding.first_bad < self.not_before => continue,
+                Some(_) => self.take(now, finding),
                 // It came and went between two evaluations.
                 None if finding.is_sure() => self.open = Some(self.begin(now, finding)),
                 None => {}
@@ -121,22 +296,23 @@ impl Tracker {
         match active {
             Some(finding) => {
                 if let Some(open) = &mut self.open {
-                    if open.is_followed_by(finding) {
-                        let lasted = now.wall_at(finding.first_bad) - open.incident.start;
-                        if open.incident.level == Level::High || lasted >= FIRST_GUESS_MS {
-                            open.last_bad = open.last_bad.min(finding.first_bad);
-                            changes.extend(self.close(now));
-                            let mut next = self.begin(now, finding);
-                            next.not_before = finding.first_bad;
-                            changes.push(Change::Write(next.incident.clone()));
-                            self.open = Some(next);
-                            return changes;
-                        }
+                    let moved = open.is_followed_by(finding);
+                    let guess = open.incident.level < Level::High
+                        && finding.first_bad - open.lasted.first < FIRST_GUESS_MS;
+                    let since = match moved && !guess {
+                        true => Some(finding.first_bad),
+                        false => open.has_changed(finding),
+                    };
+                    if let Some(since) = since {
+                        changes.extend(self.go_on(now, finding, since));
+                        return changes;
+                    }
+                    if moved {
                         open.evidence = f64::NEG_INFINITY;
                     }
+                    self.take(now, finding);
                 }
                 if let Some(open) = &mut self.open {
-                    absorb(open, finding, now);
                     let resumed = open.quiet_since.take().is_some();
                     let changed = said != Some(open.incident.statement());
                     if resumed || changed || now.mono - open.written >= REFRESH_MS {
@@ -160,7 +336,7 @@ impl Tracker {
                         // Written as finished at once, and taken back if it returns soon.
                         None => {
                             open.quiet_since = Some(now.mono);
-                            changes.push(Change::Write(finished(open, now)));
+                            changes.push(Change::Write(open.finished(now)));
                         }
                         Some(quiet) if now.mono - quiet >= CLOSE_AFTER_MS => {
                             changes.extend(self.close(now));
@@ -175,14 +351,74 @@ impl Tracker {
 
     /// Ends the running incident.
     pub fn close(&mut self, now: Now) -> Option<Change> {
+        self.past.clear();
+        self.not_before = i64::MIN;
         let open = self.open.take()?;
-        Some(Change::Write(finished(&open, now)))
+        Some(Change::Write(open.finished(now)))
     }
 
     /// Drops the running incident, because it was a false alarm.
     pub fn discard(&mut self) -> Option<Change> {
         self.doubt_since = None;
+        self.past.clear();
+        self.not_before = i64::MIN;
         self.open.take().map(|o| Change::Discard(o.incident.key))
+    }
+
+    /// Adds a finding to the running incident.
+    fn take(&mut self, now: Now, finding: &Finding) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if !open.is_apart_from(finding) {
+            open.absorb(finding, now);
+            self.past.push_back((now.mono, open.clone()));
+            let recent = now.mono - RECALL_MS;
+            while self.past.get(1).is_some_and(|p| p.0 < recent) {
+                self.past.pop_front();
+            }
+            return;
+        }
+        if finding.kind == FaultKind::Outage && open.aside.is_none() {
+            while self.past.back().is_some_and(|p| p.0 > finding.first_bad) {
+                self.past.pop_back();
+            }
+            if let Some((_, before)) = self.past.back() {
+                *open = Open {
+                    certain: open.certain,
+                    passed: open.passed,
+                    quiet_since: open.quiet_since,
+                    written: open.written,
+                    ..before.clone()
+                };
+            }
+        }
+        open.aside = Some(open.aside_with(finding));
+    }
+
+    /// Ends the running incident, and begins another one with what followed without a pause.
+    fn go_on(&mut self, now: Now, finding: &Finding, since: i64) -> Vec<Change> {
+        let mut next = self.begin(now, finding);
+        next.noticed = since;
+        next.earliest = since;
+        next.lasted.first = since;
+        next.incident.start = now.wall_at(since);
+        let mut changes = Vec::new();
+        if let Some(open) = &mut self.open {
+            if open.knows_better_than(finding) {
+                next.incident.segments.clone_from(&open.incident.segments);
+                next.incident.level = open.incident.level;
+                next.incident.confidence = open.incident.confidence;
+                next.evidence += KNOWN_PLACE;
+            }
+            open.aside = None;
+            open.lasted.last = open.lasted.last.min(since);
+            changes.extend(self.close(now));
+        }
+        changes.push(Change::Write(next.incident.clone()));
+        self.not_before = since;
+        self.open = Some(next);
+        changes
     }
 
     fn begin(&mut self, now: Now, finding: &Finding) -> Open {
@@ -203,55 +439,21 @@ impl Tracker {
             },
             evidence: finding.evidence,
             judged_from: finding.first_bad,
-            not_before: i64::MIN,
             certain: false,
             passed: false,
-            last_bad: finding.last_bad,
+            noticed: now.mono,
+            lasted: Spell::of(finding),
+            earliest: i64::MIN,
+            silence: None,
+            silent_before: 0,
+            weakness: None,
+            aside: None,
             quiet_since: None,
             written: now.mono,
         };
-        absorb(&mut open, finding, now);
+        open.absorb(finding, now);
         open
     }
-}
-
-/// The incident as it looks when its last bad packet stays the last one.
-fn finished(open: &Open, now: Now) -> Incident {
-    Incident {
-        end: Some(now.wall_at(open.last_bad).max(open.incident.start)),
-        ..open.incident.clone()
-    }
-}
-
-fn absorb(open: &mut Open, finding: &Finding, now: Now) {
-    let incident = &mut open.incident;
-    open.certain |= finding.is_sure();
-    // The same trouble has come back.
-    open.passed &= finding.level < Level::High || finding.segments != incident.segments;
-    // The place comes from the verdict that rests on the most data, not from the one that
-    // happened to sound the most confident. Once a fault has moved, the verdicts on both places
-    // together are void.
-    let mixed = finding.moved && open.judged_from >= finding.first_bad;
-    if finding.evidence >= open.evidence || mixed {
-        open.evidence = finding.evidence;
-        open.judged_from = finding.first_bad;
-        incident.segments.clone_from(&finding.segments);
-        incident.confidence = finding.confidence;
-        incident.level = finding.level;
-    }
-    if finding.kind >= incident.kind {
-        incident.kind = finding.kind;
-        incident.hint = finding.hint;
-    }
-    if finding.kind != FaultKind::Delay && finding.kind != FaultKind::Dns {
-        incident.loss_pct = incident.loss_pct.max(finding.rate * 100.0);
-    }
-    if let Some(added) = finding.added_us {
-        incident.added_ms = incident.added_ms.max(f64::from(added) / 1000.0);
-    }
-    let first_bad = finding.first_bad.max(open.not_before);
-    incident.start = incident.start.min(now.wall_at(first_bad));
-    open.last_bad = open.last_bad.max(finding.last_bad);
 }
 
 #[cfg(test)]

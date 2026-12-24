@@ -180,8 +180,19 @@ impl Network {
         (!dead).then(|| (18_000.0 + self.rng.exponential(6_000.0)) as u32)
     }
 
-    pub fn web_works(&self) -> bool {
-        !self.line_is_cut()
+    /// A page takes two round trips. What gets lost is sent again a few times before Windows gives
+    /// up, so it takes a really bad line to stop it.
+    pub fn web_works(&mut self) -> bool {
+        let mut passes = 1.0;
+        for fault in &self.faults {
+            if let Fault::Loss(s, p) = fault {
+                if crosses(Role::Internet, *s) {
+                    passes *= 1.0 - p;
+                }
+            }
+        }
+        let mut arrives = |tries| passes == 1.0 || (0..tries).any(|_| self.rng.unit() < passes);
+        arrives(3) && arrives(4) && !self.line_is_cut()
     }
 
     /// What Windows says about the connection.

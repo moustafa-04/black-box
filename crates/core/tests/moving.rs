@@ -126,6 +126,8 @@ fn a_pulled_cable_does_not_hide_what_comes_after_it() {
     world.net.faults = vec![Fault::Cut(Segment::RouterProvider)];
     world.engine.on_link(world.now, link(LinkState::Up));
     time_to_name(&mut world, Segment::RouterProvider, 5.0);
+    // The log waits until the new place is beyond doubt.
+    world.run(1.0);
     assert_eq!(
         places(&world),
         [vec![Segment::PcRouter], vec![Segment::RouterProvider]]

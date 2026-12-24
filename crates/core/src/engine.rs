@@ -146,6 +146,10 @@ struct StationState {
     silent: bool,
     replied: bool,
     lost_in_row: u32,
+    /// How many of those were lost while devices behind this one answered.
+    ignored: u32,
+    /// When the latest packet that got an answer was sent.
+    answered_at: i64,
     large: Large,
 }
 
@@ -276,6 +280,8 @@ impl Engine {
                     count: 0,
                     replied: false,
                     lost_in_row: 0,
+                    ignored: 0,
+                    answered_at: i64::MIN,
                     large: Large::Untested { tries: 0 },
                 },
             });
@@ -548,6 +554,7 @@ impl Engine {
         for s in &mut self.stations {
             s.window.clear();
             s.lost_in_row = 0;
+            s.ignored = 0;
         }
     }
 
@@ -639,13 +646,19 @@ impl Engine {
             return;
         }
         let margin = self.late_margin_us();
-        let Some(s) = self
+        let Some(i) = self
             .stations
-            .iter_mut()
-            .find(|s| s.target.id == probe.target)
+            .iter()
+            .position(|s| s.target.id == probe.target)
         else {
             return;
         };
+        let role = self.stations[i].target.role;
+        let passed_on = self
+            .stations
+            .iter()
+            .any(|s| s.target.role > role && s.answered_at >= probe.sent.mono);
+        let s = &mut self.stations[i];
 
         if probe.large {
             match (s.large, replied) {
@@ -679,8 +692,11 @@ impl Engine {
             s.replied = true;
             s.silent = false;
             s.lost_in_row = 0;
+            s.ignored = 0;
+            s.answered_at = s.answered_at.max(probe.sent.mono);
         } else if !probe.large {
             s.lost_in_row += 1;
+            s.ignored += u32::from(passed_on);
         }
         let usual = s.baseline.value();
         let late = matches!((rtt_us, usual), (Some(rtt), Some(b)) if rtt > b + margin);
@@ -898,31 +914,23 @@ impl Engine {
     /// about a weak fault. The running incident goes by the verdict that rests on the most data,
     /// so the place comes from there, and the window agrees with the log.
     fn settled(&self, now: Now, fault: &Finding) -> FindingView {
-        let of_the_moment = view(now, fault);
-        match self.path_faults.current() {
-            None => of_the_moment,
-            Some(incident) => FindingView {
-                segments: incident.segments.clone(),
-                level: incident.level,
-                confidence: incident.confidence,
-                since: incident.start,
-                ..of_the_moment
-            },
+        let (since, incident) = self.path_faults.background(now, fault);
+        let mut settled = FindingView {
+            since,
+            ..view(now, fault)
+        };
+        if let Some(incident) = incident {
+            settled.segments.clone_from(&incident.segments);
+            settled.level = incident.level;
+            settled.confidence = incident.confidence;
         }
+        settled
     }
 
     /// A device that never answers while later ones do is ignoring pings.
     fn notice_silent(&mut self) {
-        for i in 0..self.stations.len() {
-            let s = &self.stations[i];
-            let role = s.target.role;
-            let later_answers = self
-                .stations
-                .iter()
-                .any(|o| o.target.role > role && o.replied && o.lost_in_row == 0);
-            if role.is_chain() && s.lost_in_row >= SILENT_AFTER && later_answers {
-                self.stations[i].silent = true;
-            }
+        for s in &mut self.stations {
+            s.silent |= s.target.role.is_chain() && s.ignored >= SILENT_AFTER;
         }
     }
 

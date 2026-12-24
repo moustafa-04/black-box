@@ -79,7 +79,7 @@ impl Window {
     }
 
     /// Entries sent after `from` and no later than `to`, oldest first.
-    pub fn between(&self, from: i64, to: i64) -> impl DoubleEndedIterator<Item = &Entry> {
+    pub fn between(&self, from: i64, to: i64) -> impl DoubleEndedIterator<Item = &Entry> + Clone {
         let start = self.entries.partition_point(|e| e.at <= from);
         let end = self.entries.partition_point(|e| e.at <= to).max(start);
         self.entries.range(start..end)
@@ -112,19 +112,6 @@ impl Window {
         }
         result[filled..].fill(running);
         result
-    }
-
-    /// Losses in a row up to `to`: how many, and when the first of them was sent.
-    pub fn losing_since(&self, to: i64) -> Option<(u32, i64)> {
-        let mut run = None;
-        for entry in self.between(i64::MIN, to).rev() {
-            if entry.rtt_us.is_some() {
-                break;
-            }
-            let count = run.map_or(0, |(n, _)| n);
-            run = Some((count + 1, entry.at));
-        }
-        run
     }
 
     pub fn figures(&self, from: i64, to: i64) -> Figures {
@@ -205,17 +192,6 @@ mod tests {
         for (start, counts) in starts.into_iter().zip(tally) {
             assert_eq!(counts, w.counts(Kind::Loss, start, 9_800), "{start}");
         }
-    }
-
-    #[test]
-    fn a_reply_ends_the_losing_run() {
-        let mut w = Window::default();
-        w.push(lost(1_000));
-        w.push(reply(2_000, 5));
-        w.push(lost(3_000));
-        w.push(lost(4_000));
-        assert_eq!(w.losing_since(4_000), Some((2, 3_000)));
-        assert_eq!(w.losing_since(2_500), None);
     }
 
     #[test]
