@@ -1,6 +1,6 @@
 // The few things about Windows that Node cannot do by itself.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -67,188 +67,28 @@ const asUser = (program, args, wait) => `
 
 export const run = (program, args = []) => powershell(asUser(program, args, true));
 
-/** What this machine is, and what it starts at logon instead of the usual desktop. */
-export const describe = () =>
-  powershell(`
-    $windows = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'
-    "$($windows.ProductName) $($windows.DisplayVersion), build $($windows.CurrentBuild).$($windows.UBR)"
-    foreach ($root in 'HKLM:', 'HKCU:') {
-      $key = "$root\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"
-      "$root shell: $((Get-ItemProperty $key -ErrorAction SilentlyContinue).Shell)"
-    }
-    $policy = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'
-    "asks before giving more rights: $((Get-ItemProperty $policy).EnableLUA)"
-    $session = (Get-Process -Id $PID).SessionId
-    $all = Get-Process | Where-Object SessionId -eq $session
-    "session $($session): $(($all.Name | Sort-Object -Unique) -join ', ')"`);
-
-const RIGHTS = `
-  Add-Type -Namespace Native -Name Rights -MemberDefinition @'
-    [DllImport("kernel32.dll")]
-    public static extern IntPtr OpenProcess(uint access, bool inherit, int id);
-    [DllImport("advapi32.dll")]
-    public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-    [DllImport("advapi32.dll")]
-    public static extern bool GetTokenInformation(
-      IntPtr token, int what, IntPtr result, int size, out int needed);
-'@
-  function Rights($id) {
-    $process = [Native.Rights]::OpenProcess(0x1000, $false, $id)
-    $token = [IntPtr]::Zero; $needed = 0
-    [Native.Rights]::OpenProcessToken($process, 8, [ref] $token) | Out-Null
-    $label = [Runtime.InteropServices.Marshal]::AllocHGlobal(256)
-    if (-not [Native.Rights]::GetTokenInformation($token, 25, $label, 256, [ref] $needed)) {
-      return 'secret'
-    }
-    $sid = [Runtime.InteropServices.Marshal]::ReadIntPtr($label)
-    $level = (New-Object Security.Principal.SecurityIdentifier $sid).Value
-    switch ($level) {
-      'S-1-16-8192' { 'ordinary' }
-      'S-1-16-12288' { 'administrator' }
-      default { $level }
-    }
-  }`;
-
-/** Who runs the desktop with which rights, and whether there is a taskbar. */
-export const desktop = () =>
-  powershell(`${NATIVE} ${RIGHTS}
-    $taskbar = [Native.Api]::FindKind('Shell_TrayWnd', [IntPtr]::Zero)
-    $all = @(Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue | ForEach-Object {
-      "$($_.Id) of $($_.UserName) since $($_.StartTime.ToString('T')), rights: $(Rights $_.Id)" })
-    "$(Get-Date -Format T) taskbar: $([Native.Api]::IsWindowVisible($taskbar)), " +
-      "explorer: $(if ($all) { $all -join '; ' } else { 'none' })"`);
-
-const DESKTOP = 'C:\\Windows\\explorer.exe';
-/** Starts a program with the rights that an administrator's programs have before they ask for more. */
-const LOWERED = `
-  Add-Type -TypeDefinition @'
-    using System; using System.ComponentModel; using System.Runtime.InteropServices;
-    using System.Text;
-    public static class Lowered {
-      [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-      public struct Startup {
-        public int size; public string reserved, desktop, title;
-        public int x, y, width, height, columns, rows, fill, flags; public short show, none;
-        public IntPtr nothing, input, output, error;
-      }
-      [StructLayout(LayoutKind.Sequential)]
-      public struct Started { public IntPtr process, thread; public int processId, threadId; }
-      [StructLayout(LayoutKind.Sequential)]
-      public struct Label { public IntPtr sid; public int flags; }
-      [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-      [DllImport("advapi32.dll", SetLastError = true)]
-      static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-      [DllImport("advapi32.dll", SetLastError = true)]
-      static extern bool DuplicateTokenEx(
-        IntPtr token, uint access, IntPtr security, int level, int kind, out IntPtr copy);
-      [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-      static extern bool ConvertStringSidToSid(string text, out IntPtr sid);
-      [DllImport("advapi32.dll")] static extern int GetLengthSid(IntPtr sid);
-      [DllImport("advapi32.dll", SetLastError = true)]
-      static extern bool SetTokenInformation(IntPtr token, int what, ref Label label, int size);
-      [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-      static extern bool CreateProcessWithTokenW(
-        IntPtr token, int logon, string program, StringBuilder command, int flags,
-        IntPtr variables, string folder, ref Startup startup, out Started started);
-      static void Must(bool done) { if (!done) throw new Win32Exception(); }
-      public static void Start(string program) {
-        IntPtr mine, copy, sid; Started started;
-        Must(OpenProcessToken(GetCurrentProcess(), 0xF01FF, out mine));
-        Must(DuplicateTokenEx(mine, 0xF01FF, IntPtr.Zero, 2, 1, out copy));
-        Must(ConvertStringSidToSid("S-1-16-8192", out sid));
-        var label = new Label { sid = sid, flags = 0x20 };
-        Must(SetTokenInformation(copy, 25, ref label, Marshal.SizeOf(label) + GetLengthSid(sid)));
-        var startup = new Startup();
-        startup.size = Marshal.SizeOf(startup);
-        Must(CreateProcessWithTokenW(copy, 0, program, null, 0, IntPtr.Zero, "C:\\\\Windows",
-          ref startup, out started));
-      }
-    }
-'@
-`;
 /**
  * The desktop of these machines runs as administrator, and Windows lets no ordinary program talk to
- * such a one, not even to show an icon.
+ * such a one, not even to show an icon. So the ordinary user gets a desktop too, a new one each time.
  */
-const WAYS = {
-  'with fewer rights': `${LOWERED}
-    [Lowered]::Start('${DESKTOP}')`,
-  'as the ordinary user': asUser(DESKTOP, [], false),
-};
-let ways = Object.keys(WAYS);
-
-/** Starts the desktop anew, so that it takes the icons of the ordinary user. */
-export function startDesktop(report) {
-  for (const way of ways) {
-    let seen;
-    try {
-      seen = takesIcons(way);
-    } catch (error) {
-      seen = error;
-    }
-    report(way, `${desktop()}\n${seen}`);
-    if (seen === 'a small icon') {
-      ways = [way];
-      return;
-    }
-  }
-  throw new Error('there is no taskbar for the icons of the ordinary user');
-}
-
-/** Returns what is beside the clock after an ordinary program has shown its icon. */
-function takesIcons(way) {
-  const log = join(tmpdir(), 'desktop.txt');
-  // What it starts inherits the output, and reading a pipe would last until that ends.
+export function startDesktop() {
+  // The desktop inherits the output, and reading a pipe would last until it ends.
   powershell(
     `$logon = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
     Set-ItemProperty $logon AutoRestartShell 0
     Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep 2
-    try { ${WAYS[way]}
-      'started' | Set-Content '${log}' } catch { "$_" | Set-Content '${log}' }`,
+    ${asUser('C:\\Windows\\explorer.exe', [], false)}`,
     'ignore',
   );
-  console.log(way, readFileSync(log, 'utf8').trim());
-  powershell(`${NATIVE}
+  return powershell(`${EYES}
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    do {
-      Start-Sleep -Milliseconds 200
-      $taskbar = [Native.Api]::FindKind('Shell_TrayWnd', [IntPtr]::Zero)
-    } until ([Native.Api]::IsWindowVisible($taskbar) -or $clock.Elapsed.TotalSeconds -gt 20)
-    Start-Sleep 3`);
-  const icon = join(process.env.PUBLIC, 'icon.ps1');
-  writeFileSync(icon, SMALL_ICON);
-  const args = [
-    '-NoProfile',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-WindowStyle',
-    'Hidden',
-    '-File',
-    icon,
-  ];
-  powershell(asUser('powershell.exe', args, false), 'ignore');
-  let seen;
-  for (let i = 0; i < 8; i++) {
-    seen = powershell(`Start-Sleep 3; ${seek('^a small icon$')}
-      if ($none) { $none } else { $icon.Current.Name }`);
-    if (seen === 'a small icon') break;
-  }
-  return seen;
+    while (-not (Named 'Shell_TrayWnd' '^Clock')) {
+      if ($clock.Elapsed.TotalSeconds -gt 80) { throw 'there is no taskbar' }
+      Start-Sleep -Milliseconds 500
+    }
+    'the taskbar is there after {0:n0} s' -f $clock.Elapsed.TotalSeconds`);
 }
-
-/** A program that shows an icon for a while, to tell a bad taskbar from a bad app. */
-const SMALL_ICON = `
-  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-  $icon = New-Object Windows.Forms.NotifyIcon
-  $icon.Icon = [Drawing.SystemIcons]::Information
-  $icon.Text = 'a small icon'
-  $icon.Visible = $true
-  $end = New-Object Windows.Forms.Timer
-  $end.Interval = 50000
-  $end.add_Tick({ $icon.Dispose(); [Windows.Forms.Application]::Exit() })
-  $end.Start()
-  [Windows.Forms.Application]::Run()`;
 
 /** The command with which Windows starts this program for the ordinary user, if it does. */
 export function startsWithWindows(name) {
@@ -374,16 +214,15 @@ const EYES = `${NATIVE}
   function RightClick($thing) { Click $thing 8 16 }`;
 
 /** The icon beside the clock, or behind the arrow there, where Windows puts new ones. */
-const seek = (pattern) => `${EYES}
+const SEEK_ICON = `${EYES}
   $places = 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'
-  $mine = '${pattern}'
+  $mine = '^(الصندوق الأسود|محاكاة):'
   $icon = Named $places $mine
   if (-not $icon) {
     $arrow = Named 'Shell_TrayWnd' 'hidden icons|chevron'
     if ($arrow) { LeftClick $arrow; Start-Sleep 1; $icon = Named $places $mine }
   }
   $none = if (-not $icon) { "no icon among: $((Look $places).Current.Name -join '; ')" }`;
-const SEEK_ICON = seek('^(الصندوق الأسود|محاكاة):');
 const ICON = `${SEEK_ICON}
   if ($none) { throw $none }`;
 

@@ -210,17 +210,10 @@ async function kill() {
   await until('it is gone', 5, isGone);
 }
 
-const startDesktop = () =>
-  windows.startDesktop((way, how) => {
-    console.log(`-- ${way}: ${how}`);
-    windows.photograph(join(pictures, `desktop-${count}-${way.replaceAll(' ', '-')}.png`));
-  });
 await step('an ordinary desktop', () => {
-  console.log(windows.describe());
-  console.log(windows.desktop());
-  startDesktop();
+  console.log(windows.startDesktop());
+  windows.photograph(join(pictures, 'desktop.png'));
 });
-if (failed.length) process.exit(1);
 
 let known = 0;
 if (older) {
@@ -310,7 +303,7 @@ await step('killed, and started on a route that answers', async () => {
 
 await checkIcon(`${NAME}: ممتاز`, 'icon.png');
 
-await step('the desktop starts anew', startDesktop);
+await step('the desktop starts anew', () => console.log(windows.startDesktop()));
 await checkIcon(`${NAME}: ممتاز`);
 
 await step('use of the machine', async () => {
