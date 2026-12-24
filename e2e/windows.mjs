@@ -1,11 +1,14 @@
 // The few things about Windows that Node cannot do by itself.
 import { execFileSync } from 'node:child_process';
 
+// Inherited from PowerShell 7, this would keep the older one from finding its own modules.
+const { PSModulePath: _, ...env } = process.env;
+
 export function powershell(script) {
   const quiet = '$ProgressPreference = "SilentlyContinue"; $ErrorActionPreference = "Stop";';
   const utf8 = '[Console]::OutputEncoding = [Text.Encoding]::UTF8;';
   const args = ['-NoProfile', '-NonInteractive', '-Command', `${quiet}${utf8}${script}`];
-  return execFileSync('powershell.exe', args, { encoding: 'utf8' }).trim();
+  return execFileSync('powershell.exe', args, { encoding: 'utf8', env }).trim();
 }
 
 const USER = 'tester';
