@@ -1,0 +1,162 @@
+//! Checks the diagnosis against hundreds of random faults instead of a few hand-picked ones.
+//! What matters most: when the app sounds sure, it must be right.
+
+use blackbox_core::diagnosis::{Level, Segment};
+use blackbox_core::schedule::Mode;
+use blackbox_core::sim::{targets, Fault, World};
+use std::collections::BTreeMap;
+
+const PLACES: [Segment; 3] = [
+    Segment::PcRouter,
+    Segment::RouterProvider,
+    Segment::Provider,
+];
+
+/// Name, fault, seconds, and the share of runs that must name the right place. The rest may stay
+/// open: a few stray losses do not always tell where they happen.
+fn faults(place: Segment) -> [(&'static str, Fault, f64, f64); 8] {
+    [
+        ("cut 5 s", Fault::Cut(place), 5.0, 0.99),
+        ("cut 30 s", Fault::Cut(place), 30.0, 0.99),
+        ("loss 30% 60 s", Fault::Loss(place, 0.30), 60.0, 0.98),
+        ("loss 10% 120 s", Fault::Loss(place, 0.10), 120.0, 0.90),
+        ("loss 5% 180 s", Fault::Loss(place, 0.05), 180.0, 0.75),
+        ("loss 2% 600 s", Fault::Loss(place, 0.02), 600.0, 0.60),
+        ("delay 100 ms 30 s", Fault::Delay(place, 100.0), 30.0, 0.99),
+        ("delay 40 ms 60 s", Fault::Delay(place, 40.0), 60.0, 0.99),
+    ]
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Score {
+    wanted: f64,
+    runs: u32,
+    /// Runs that named the right place and no wrong one.
+    right: u32,
+    /// Runs that reported a fault without naming a place.
+    open: u32,
+    /// Runs that reported nothing.
+    missed: u32,
+    /// Incidents per level, and how many of them point to a wrong place.
+    medium: (u32, u32),
+    high: (u32, u32),
+}
+
+impl Score {
+    fn add(&mut self, o: &Score) {
+        self.wanted = o.wanted;
+        self.runs += o.runs;
+        self.right += o.right;
+        self.open += o.open;
+        self.missed += o.missed;
+        self.medium = (self.medium.0 + o.medium.0, self.medium.1 + o.medium.1);
+        self.high = (self.high.0 + o.high.0, self.high.1 + o.high.1);
+    }
+}
+
+type Table = BTreeMap<&'static str, Score>;
+
+fn score(mode: Mode, seeds: std::ops::Range<u64>) -> Table {
+    let mut table = Table::new();
+    for seed in seeds {
+        for place in PLACES {
+            for (name, fault, seconds, wanted) in faults(place) {
+                let mut world = World::new(seed, targets(false, seed % 2 == 0));
+                let now = world.now;
+                world.engine.set_mode(now, mode);
+                world.run(90.0);
+                world.run_with(fault, seconds);
+                world.run(20.0);
+
+                let mut run = Score {
+                    wanted,
+                    runs: 1,
+                    ..Score::default()
+                };
+                for incident in world.incidents.values() {
+                    let wrong = u32::from(incident.segments != [place]);
+                    let level = match incident.level {
+                        Level::Low => continue,
+                        Level::Medium => &mut run.medium,
+                        Level::High => &mut run.high,
+                    };
+                    *level = (level.0 + 1, level.1 + wrong);
+                }
+                let named = run.medium.0 + run.high.0;
+                let wrong = run.medium.1 + run.high.1;
+                run.right = u32::from(named > 0 && wrong == 0);
+                run.open = u32::from(named == 0 && !world.incidents.is_empty());
+                run.missed = u32::from(world.incidents.is_empty());
+                table.entry(name).or_default().add(&run);
+            }
+        }
+    }
+    table
+}
+
+fn check(mode: Mode) {
+    const THREADS: u64 = 4;
+    const SEEDS_EACH: u64 = 12;
+    let mut table = Table::new();
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..THREADS)
+            .map(|t| scope.spawn(move || score(mode, t * SEEDS_EACH..(t + 1) * SEEDS_EACH)))
+            .collect();
+        for part in parts {
+            for (name, s) in part.join().unwrap() {
+                table.entry(name).or_default().add(&s);
+            }
+        }
+    });
+
+    let mut all = Score::default();
+    let mut text = format!(
+        "{mode:?} mode\n{:<20}{:>6}{:>7}{:>6}{:>8}{:>16}{:>14}\n",
+        "fault", "runs", "right", "open", "missed", "medium (wrong)", "high (wrong)"
+    );
+    for (name, s) in &table {
+        all.add(s);
+        text += &format!(
+            "{name:<20}{:>6}{:>7}{:>6}{:>8}{:>10} ({:>3}){:>8} ({:>3})\n",
+            s.runs, s.right, s.open, s.missed, s.medium.0, s.medium.1, s.high.0, s.high.1
+        );
+    }
+    println!("{text}");
+
+    let share = |(total, wrong): (u32, u32)| f64::from(wrong) / f64::from(total.max(1));
+    assert!(share(all.high) <= 0.01, "too often sure and wrong\n{text}");
+    assert!(share(all.medium) <= 0.10, "too often wrong\n{text}");
+    for (name, s) in &table {
+        let right = f64::from(s.right) / f64::from(s.runs);
+        assert!(right >= s.wanted, "{name} is located too seldom\n{text}");
+    }
+}
+
+#[test]
+fn faults_are_located_in_normal_mode() {
+    check(Mode::Normal);
+}
+
+#[test]
+fn faults_are_located_in_match_mode() {
+    check(Mode::Match);
+}
+
+#[test]
+fn a_healthy_day_raises_no_alarm() {
+    std::thread::scope(|scope| {
+        for seed in 0..4 {
+            scope.spawn(move || {
+                let mut world = World::new(seed, targets(false, true));
+                // One packet in a thousand vanishes even on a good line.
+                world.net.stray_loss = 0.001;
+                world.run(24.0 * 3600.0);
+                assert!(
+                    world.incidents.is_empty(),
+                    "seed {seed}: {:#?}",
+                    world.incidents
+                );
+            });
+        }
+    });
+}

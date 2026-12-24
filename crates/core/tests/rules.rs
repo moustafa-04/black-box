@@ -1,0 +1,353 @@
+//! One test (or more) for every diagnosis rule in the brief. The names say which rule.
+
+use blackbox_core::diagnosis::{FaultKind, Hint, Level, Note, Segment};
+use blackbox_core::engine::{Snapshot, State};
+use blackbox_core::incident::Incident;
+use blackbox_core::model::Role;
+use blackbox_core::schedule::Mode;
+use blackbox_core::sim::{targets, Fault, World, SERVER_A, SERVER_B};
+
+/// Two healthy minutes, then `fault` for `seconds`.
+fn after(fault: Fault, seconds: f64) -> World {
+    let mut world = World::new(7, targets(false, true));
+    world.run(120.0);
+    assert_eq!(world.engine.snapshot().state, State::Healthy);
+    world.net.faults.push(fault);
+    world.run(seconds);
+    world
+}
+
+#[track_caller]
+fn expect(world: &World, segment: Segment, level: Level) -> Snapshot {
+    let snapshot = world.engine.snapshot();
+    assert_eq!(snapshot.state, State::Problem, "{snapshot:#?}");
+    let finding = snapshot.finding.as_ref().expect("a finding");
+    assert_eq!(finding.segments, vec![segment], "{finding:#?}");
+    assert!(finding.level >= level, "{finding:#?}");
+    snapshot
+}
+
+#[track_caller]
+fn only_incident(world: &World) -> &Incident {
+    assert_eq!(world.incidents.len(), 1, "{:#?}", world.incidents);
+    world.incidents.values().next().unwrap()
+}
+
+// ---- "Router bad: problem between the PC and the router." ---------------------------------
+
+#[test]
+fn router_bad_means_the_problem_is_between_pc_and_router() {
+    let world = after(Fault::Cut(Segment::PcRouter), 10.0);
+    let snapshot = expect(&world, Segment::PcRouter, Level::High);
+    assert_eq!(snapshot.finding.unwrap().kind, FaultKind::Outage);
+
+    let world = after(Fault::Loss(Segment::PcRouter, 0.2), 60.0);
+    let snapshot = expect(&world, Segment::PcRouter, Level::High);
+    assert_eq!(snapshot.finding.unwrap().kind, FaultKind::Loss);
+
+    let world = after(Fault::Delay(Segment::PcRouter, 60.0), 30.0);
+    let snapshot = expect(&world, Segment::PcRouter, Level::High);
+    assert_eq!(snapshot.finding.unwrap().kind, FaultKind::Delay);
+}
+
+// ---- "Router fine, MikroTik and beyond bad: cable or intermediate router." ------------------
+
+#[test]
+fn router_fine_and_the_rest_bad_means_cable_or_intermediate_router() {
+    let world = after(Fault::Cut(Segment::RouterProvider), 10.0);
+    let snapshot = expect(&world, Segment::RouterProvider, Level::High);
+    assert_eq!(snapshot.finding.unwrap().hint, Some(Hint::Cut));
+
+    let world = after(Fault::Loss(Segment::RouterProvider, 0.15), 60.0);
+    let snapshot = expect(&world, Segment::RouterProvider, Level::Medium);
+    let finding = snapshot.finding.unwrap();
+    assert_eq!(finding.kind, FaultKind::Loss);
+    assert_eq!(finding.hint, Some(Hint::WeakLink));
+}
+
+#[test]
+fn a_visible_intermediate_router_separates_it_from_the_cable() {
+    for (segment, seed) in [(Segment::RouterMiddle, 3), (Segment::MiddleProvider, 4)] {
+        let mut world = World::new(seed, targets(true, false));
+        world.run(120.0);
+        world.net.faults.push(Fault::Cut(segment));
+        world.run(10.0);
+        expect(&world, segment, Level::High);
+    }
+}
+
+// ---- "Router and MikroTik fine, internet bad: the provider." --------------------------------
+
+#[test]
+fn router_and_provider_fine_but_internet_bad_means_the_provider() {
+    let world = after(Fault::Cut(Segment::Provider), 10.0);
+    let snapshot = expect(&world, Segment::Provider, Level::High);
+    assert_eq!(snapshot.finding.unwrap().kind, FaultKind::Outage);
+
+    let world = after(Fault::Loss(Segment::Provider, 0.15), 60.0);
+    expect(&world, Segment::Provider, Level::Medium);
+
+    let world = after(Fault::Delay(Segment::Provider, 90.0), 30.0);
+    let snapshot = expect(&world, Segment::Provider, Level::High);
+    let finding = snapshot.finding.unwrap();
+    assert_eq!(finding.kind, FaultKind::Delay);
+    assert_eq!(finding.hint, Some(Hint::Congestion));
+}
+
+#[test]
+fn one_public_server_in_trouble_is_not_the_providers_fault() {
+    for server in [SERVER_A, SERVER_B] {
+        let world = after(Fault::ServerDown(server), 60.0);
+        let snapshot = world.engine.snapshot();
+        assert_eq!(snapshot.state, State::Healthy, "{snapshot:#?}");
+        assert!(matches!(snapshot.notes[..], [Note::DestinationOnly { .. }]));
+        assert!(world.incidents.is_empty());
+    }
+}
+
+// ---- "Everything fine except the game: game server or its route." ---------------------------
+
+#[test]
+fn everything_fine_except_the_game_means_the_game_server_or_its_route() {
+    let world = after(Fault::Cut(Segment::Game), 20.0);
+    expect(&world, Segment::Game, Level::High);
+
+    let world = after(Fault::Loss(Segment::Game, 0.25), 60.0);
+    expect(&world, Segment::Game, Level::Medium);
+}
+
+#[test]
+fn a_game_server_that_never_answers_pings_is_not_lag() {
+    let mut world = World::new(9, targets(false, true));
+    world.net.faults.push(Fault::IgnoresPing(Role::Game));
+    world.run(120.0);
+    let snapshot = world.engine.snapshot();
+    assert_eq!(snapshot.state, State::Healthy, "{snapshot:#?}");
+    assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+}
+
+// ---- "If a middle hop doesn't reply but later hops are healthy, it is ignoring ping." -------
+
+#[test]
+fn a_silent_hop_with_healthy_later_hops_is_ignoring_ping() {
+    for role in [Role::Router, Role::Middle, Role::Provider] {
+        let mut world = World::new(11, targets(true, true));
+        world.run(60.0);
+        world.net.faults.push(Fault::IgnoresPing(role));
+        world.run(120.0);
+        let snapshot = world.engine.snapshot();
+        assert_eq!(snapshot.state, State::Healthy, "{role:?} {snapshot:#?}");
+        assert!(
+            matches!(snapshot.notes[..], [Note::IgnoresPing { .. }]),
+            "{role:?} {:#?}",
+            snapshot.notes
+        );
+        assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+    }
+}
+
+#[test]
+fn a_hop_that_only_neglects_pings_is_not_a_fault_either() {
+    for fault in [
+        Fault::SkipsPings(Role::Router, 0.4),
+        Fault::AnswersLate(Role::Router, 80.0),
+        Fault::SkipsPings(Role::Provider, 0.6),
+    ] {
+        let world = after(fault, 120.0);
+        let snapshot = world.engine.snapshot();
+        assert_eq!(snapshot.state, State::Healthy, "{fault:?} {snapshot:#?}");
+        assert!(
+            matches!(snapshot.notes[..], [Note::NeglectsPing { .. }]),
+            "{fault:?} {:#?}",
+            snapshot.notes
+        );
+        assert!(
+            world.incidents.is_empty(),
+            "{fault:?} {:#?}",
+            world.incidents
+        );
+    }
+}
+
+#[test]
+fn a_fault_next_to_a_silent_hop_is_reported_without_guessing_the_side() {
+    let mut world = World::new(5, targets(false, false));
+    world.net.faults.push(Fault::IgnoresPing(Role::Provider));
+    world.run(120.0);
+    world.net.faults.push(Fault::Cut(Segment::Provider));
+    world.run(10.0);
+    let snapshot = world.engine.snapshot();
+    assert_eq!(snapshot.state, State::Problem);
+    let finding = snapshot.finding.unwrap();
+    assert_eq!(
+        finding.segments,
+        vec![Segment::RouterProvider, Segment::Provider]
+    );
+    assert_eq!(finding.level, Level::Low);
+}
+
+// ---- "Never conclude from a single packet." -------------------------------------------------
+
+#[test]
+fn a_single_lost_packet_never_leads_to_a_conclusion() {
+    let mut world = World::new(13, targets(false, true));
+    world.net.stray_loss = 0.0;
+    world.run(120.0);
+    for _ in 0..30 {
+        // Long enough for exactly one packet of one target, whichever comes next.
+        world.run_with(Fault::Cut(Segment::PcRouter), 0.15);
+        for _ in 0..40 {
+            world.run(0.5);
+            let state = world.engine.snapshot().state;
+            assert_eq!(state, State::Healthy);
+        }
+    }
+    assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+    let lost = world
+        .samples
+        .iter()
+        .filter(|s| matches!(s.outcome, blackbox_core::model::Outcome::Lost(_)))
+        .count();
+    assert!(lost >= 15, "the test must really lose packets, lost {lost}");
+}
+
+// ---- "Show a confidence level and say 'not sure' when evidence is weak." --------------------
+
+#[test]
+fn confidence_grows_with_the_evidence() {
+    let mut world = World::new(17, targets(false, false));
+    world.net.stray_loss = 0.0;
+    world.run(120.0);
+    world.net.faults.push(Fault::Cut(Segment::RouterProvider));
+    let mut seen = Vec::new();
+    for _ in 0..120 {
+        world.run(0.1);
+        let snapshot = world.engine.snapshot();
+        let step = (snapshot.state, snapshot.finding.map(|f| f.level));
+        if seen.last() != Some(&step) {
+            seen.push(step);
+        }
+    }
+    assert_eq!(seen.first(), Some(&(State::Healthy, None)));
+    assert_eq!(seen.last(), Some(&(State::Problem, Some(Level::High))));
+    let levels: Vec<Level> = seen.iter().filter_map(|s| s.1).collect();
+    assert!(levels.is_sorted(), "{seen:?}");
+    assert!(levels[0] < Level::High, "it jumped to certainty: {seen:?}");
+}
+
+#[test]
+fn weak_evidence_is_called_uncertain() {
+    // A trickle of loss: too much for a clean line, too little to be sure at once.
+    let mut noticed = 0;
+    for seed in 0..20 {
+        let mut world = World::new(seed, targets(false, false));
+        world.net.stray_loss = 0.0;
+        world.run(120.0);
+        world.net.faults.push(Fault::Loss(Segment::Provider, 0.08));
+        let first = (0..40).find_map(|_| {
+            world.run(1.0);
+            world.engine.snapshot().finding
+        });
+        if let Some(finding) = first {
+            noticed += 1;
+            assert_eq!(finding.level, Level::Low, "seed {seed}: {finding:#?}");
+        }
+    }
+    assert!(noticed >= 10, "only {noticed} of 20 runs noticed anything");
+}
+
+// ---- Additions agreed in the plan -----------------------------------------------------------
+
+#[test]
+fn a_weak_cable_shows_up_in_long_packets_only() {
+    let world = after(Fault::LargeLoss(Segment::RouterProvider, 0.3), 180.0);
+    let snapshot = expect(&world, Segment::RouterProvider, Level::Medium);
+    let finding = snapshot.finding.unwrap();
+    assert_eq!(finding.kind, FaultKind::LargeLoss);
+    assert_eq!(finding.hint, Some(Hint::WeakLink));
+}
+
+#[test]
+fn a_server_that_refuses_long_pings_is_not_a_weak_cable() {
+    let mut world = World::new(21, targets(false, false));
+    world.net.faults.push(Fault::RefusesLarge(SERVER_B));
+    world.net.faults.push(Fault::RefusesLarge(SERVER_A));
+    world.run(300.0);
+    assert_eq!(world.engine.snapshot().state, State::Healthy);
+    assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+}
+
+#[test]
+fn names_not_resolving_is_told_apart_from_the_line() {
+    let world = after(Fault::DnsDown, 60.0);
+    let snapshot = expect(&world, Segment::Dns, Level::High);
+    assert_eq!(snapshot.finding.unwrap().kind, FaultKind::Dns);
+    // When the whole line is down, failing names are only a symptom.
+    let world = after(Fault::Cut(Segment::Provider), 60.0);
+    assert_eq!(only_incident(&world).segments, vec![Segment::Provider]);
+}
+
+#[test]
+fn blocked_pings_are_not_called_an_outage() {
+    let mut world = World::new(23, targets(false, false));
+    world.net.faults.push(Fault::PingsBlocked);
+    world.run(90.0);
+    assert_eq!(world.engine.snapshot().state, State::PingBlocked);
+    assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+}
+
+// ---- Incidents ------------------------------------------------------------------------------
+
+#[test]
+fn an_outage_is_recorded_once_with_the_right_times_and_place() {
+    let mut world = World::new(29, targets(false, true));
+    world.run(120.0);
+    let start = world.now.wall;
+    world.run_with(Fault::Cut(Segment::RouterProvider), 45.0);
+    let end = world.now.wall;
+    world.run(60.0);
+
+    let incident = only_incident(&world);
+    assert_eq!(incident.kind, FaultKind::Outage);
+    assert_eq!(incident.segments, vec![Segment::RouterProvider]);
+    assert_eq!(incident.level, Level::High);
+    assert!((incident.start - start).abs() <= 1_100, "{incident:#?}");
+    let recorded_end = incident.end.expect("it ended");
+    assert!((recorded_end - end).abs() <= 1_100, "{incident:#?}");
+    assert_eq!(world.engine.snapshot().state, State::Healthy);
+}
+
+#[test]
+fn a_new_fault_is_not_confused_with_the_previous_one() {
+    let mut world = World::new(31, targets(false, false));
+    world.run(120.0);
+    world.run_with(Fault::Cut(Segment::Provider), 60.0);
+    world.run(30.0);
+    world.net.faults.push(Fault::Cut(Segment::PcRouter));
+    world.run(8.0);
+    expect(&world, Segment::PcRouter, Level::High);
+    let places: Vec<_> = world
+        .incidents
+        .values()
+        .map(|i| i.segments.clone())
+        .collect();
+    assert_eq!(
+        places,
+        vec![vec![Segment::Provider], vec![Segment::PcRouter]]
+    );
+}
+
+#[test]
+fn a_two_second_dropout_is_caught_in_match_mode() {
+    let mut world = World::new(37, targets(false, false));
+    world.net.stray_loss = 0.0;
+    let now = world.now;
+    world.engine.set_mode(now, Mode::Match);
+    world.run(120.0);
+    world.run_with(Fault::Cut(Segment::RouterProvider), 2.0);
+    world.run(30.0);
+    let incident = only_incident(&world);
+    assert_eq!(incident.segments, vec![Segment::RouterProvider]);
+    let length = incident.end.unwrap() - incident.start;
+    assert!((1_500..=2_100).contains(&length), "{length} ms");
+}

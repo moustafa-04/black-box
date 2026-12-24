@@ -1,0 +1,710 @@
+//! Decides whether something is wrong, and where.
+//!
+//! Every possible explanation ("all is well", "the fault is between the router and the
+//! provider", ...) predicts which targets lose packets and which do not. The explanations are
+//! compared by how well they predict what was measured (Bayes' rule), and the winner's
+//! probability is the confidence shown to the user. All the rules follow from that:
+//!
+//! * a fault on a link hits everything behind it, so a device that looks bad while later ones
+//!   are fine is only neglecting pings;
+//! * a handful of packets barely moves the odds, so the answer stays "not sure";
+//! * a silent device carries no information, so the fault can only be placed around it.
+
+use crate::model::{Role, TargetId};
+use crate::stats::{ln_add, ln_rare, ln_unknown};
+use crate::window::{Counts, Entry, Kind, Window};
+use serde::{Deserialize, Serialize};
+
+/// The most bad results, as a share, that a healthy line may have.
+fn background(kind: Kind) -> f64 {
+    match kind {
+        Kind::Loss => 0.005,
+        Kind::Late => 0.03,
+        Kind::LargeLoss => 0.01,
+    }
+}
+
+/// How often a device neglects pings, or ignores them, while forwarding traffic normally.
+const LAZY_DEVICE: f64 = 0.02;
+/// Prior odds of a fault at any one place, against a healthy line.
+const PRIOR_FAULT: f64 = 0.01;
+/// The same for unusual mixes, such as one public server and the game but not the other server.
+const PRIOR_PARTIAL: f64 = 0.003;
+
+/// Fewer bad packets than this never lead to a conclusion, whatever the odds say.
+const MIN_BAD: usize = 3;
+/// Packets lost closer together than this count as one event.
+const SAME_INSTANT_MS: i64 = 100;
+
+const WINDOWS_MS: [i64; 6] = [6_000, 15_000, 40_000, 100_000, 300_000, 900_000];
+
+const SURE_FAULT: f64 = 0.95;
+const MAYBE_FAULT: f64 = 0.5;
+/// Needed to name one place. Faults are watched continuously, and looking many times makes lucky
+/// streaks more likely, so these are strict. `tests/calibration.rs` measures what they deliver:
+/// medium is right nine times out of ten or better, high at least 99 times out of 100.
+const HIGH: f64 = 0.98;
+const MEDIUM: f64 = 0.94;
+
+/// All comparison servers silent for this long is an outage rather than packet loss.
+const OUTAGE_MS: i64 = 2_000;
+const OUTAGE_PACKETS: u32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Segment {
+    PcRouter,
+    /// Only when the intermediate router is visible.
+    RouterMiddle,
+    /// Only when the intermediate router is visible.
+    MiddleProvider,
+    /// The cable or the intermediate router, when the latter is not visible.
+    RouterProvider,
+    /// Beyond the provider's first device.
+    Provider,
+    Game,
+    Dns,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultKind {
+    Dns,
+    /// Replies come back, but much later than usual.
+    Delay,
+    /// Only long packets get lost.
+    LargeLoss,
+    Loss,
+    Outage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Shown as "غير مؤكد".
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hint {
+    /// Packets vanish without any rise in latency: typical of a bad cable or connector.
+    WeakLink,
+    /// Latency climbs: something is filling the line.
+    Congestion,
+    /// Nothing gets through at all: unplugged, cut or switched off.
+    Cut,
+    Wifi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+pub enum Note {
+    /// Never answers, while later targets are fine.
+    IgnoresPing { target: TargetId },
+    /// Answers late or skips pings, while later targets are fine.
+    NeglectsPing { target: TargetId },
+    /// One public server is bad while the others are fine.
+    DestinationOnly { target: TargetId },
+    /// Packets were lost, but too few to mean anything.
+    TooFewToJudge { lost: u32 },
+}
+
+pub struct Station<'a> {
+    pub id: TargetId,
+    pub role: Role,
+    pub window: &'a Window,
+    pub baseline_us: Option<u32>,
+    /// Known not to answer pings, so its losses say nothing.
+    pub silent: bool,
+}
+
+/// One fault, located.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finding {
+    pub kind: FaultKind,
+    pub segments: Vec<Segment>,
+    /// Probability that there is a fault at all.
+    pub p_fault: f64,
+    /// Probability that there is a fault and that it is where `segments` says.
+    pub confidence: f64,
+    pub level: Level,
+    /// How strongly the measurements speak for a fault. It grows as data comes in.
+    pub evidence: f64,
+    /// Share of bad results at the affected targets.
+    pub rate: f64,
+    pub added_us: Option<u32>,
+    pub hint: Option<Hint>,
+    /// Monotonic send times of the first and last bad packet.
+    pub first_bad: i64,
+    pub last_bad: i64,
+}
+
+impl Finding {
+    /// Strong enough to state, though perhaps not where it is.
+    pub fn is_sure(&self) -> bool {
+        self.p_fault >= SURE_FAULT
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Verdict {
+    /// The fault going on now, if any.
+    pub active: Option<Finding>,
+    /// Faults that have stopped since the last call. Each one is reported once.
+    pub over: Vec<Finding>,
+    pub notes: Vec<Note>,
+    /// Pass this to the next call: results up to here belong to faults that are over.
+    pub floor: i64,
+}
+
+/// Probability of each explanation.
+#[derive(Debug)]
+struct Posterior {
+    /// Entry `i` is a fault right before chain device `i`; the last one is the provider's uplink.
+    links: Vec<f64>,
+    /// Bit mask of affected far targets, never all of them.
+    partial: Vec<(u32, f64)>,
+    /// How much better a fault explains the data than a healthy line, as a logarithm.
+    evidence: f64,
+}
+
+fn explain(chain: &[Counts], leaves: &[Counts], background: f64) -> Posterior {
+    let rare = |c: &Counts| ln_rare(c.bad, c.total, background);
+    let unknown = |c: &Counts| ln_unknown(c.bad, c.total);
+
+    // A device that is fine, allowing for the few that neglect pings.
+    let device_fine: Vec<f64> = chain
+        .iter()
+        .map(|c| {
+            ln_add(
+                (1.0 - LAZY_DEVICE).ln() + rare(c),
+                LAZY_DEVICE.ln() + unknown(c),
+            )
+        })
+        .collect();
+    let leaf_fine: Vec<f64> = leaves.iter().map(rare).collect();
+    let healthy = device_fine.iter().sum::<f64>() + leaf_fine.iter().sum::<f64>();
+
+    // Everything behind the fault shares one unknown rate, unless a device also neglects pings.
+    let hit = |behind: &[Counts], far: &[Counts]| {
+        let mut sum = f64::NEG_INFINITY;
+        for lazy in 0u32..1 << behind.len() {
+            let mut pool = Counts::default();
+            let mut ln = 0.0;
+            for (i, c) in behind.iter().enumerate() {
+                if lazy >> i & 1 == 1 {
+                    ln += LAZY_DEVICE.ln() + unknown(c);
+                } else {
+                    ln += (1.0 - LAZY_DEVICE).ln();
+                    pool.total += c.total;
+                    pool.bad += c.bad;
+                }
+            }
+            for c in far {
+                pool.total += c.total;
+                pool.bad += c.bad;
+            }
+            sum = ln_add(sum, ln + unknown(&pool));
+        }
+        sum
+    };
+
+    let links: Vec<f64> = (0..=chain.len())
+        .map(|i| PRIOR_FAULT.ln() + device_fine[..i].iter().sum::<f64>() + hit(&chain[i..], leaves))
+        .collect();
+
+    let devices = device_fine.iter().sum::<f64>();
+    let all = (1u32 << leaves.len()) - 1;
+    let mut partial = Vec::new();
+    for mask in 1..=all {
+        // With a single far target, its own trouble looks exactly like the provider's.
+        if mask == all && leaves.len() > 1 {
+            continue;
+        }
+        let mut pool = Counts::default();
+        let mut ln = devices;
+        for (i, c) in leaves.iter().enumerate() {
+            if mask >> i & 1 == 1 {
+                pool.total += c.total;
+                pool.bad += c.bad;
+            } else {
+                ln += leaf_fine[i];
+            }
+        }
+        let prior = if mask.count_ones() == 1 {
+            PRIOR_FAULT
+        } else {
+            PRIOR_PARTIAL
+        };
+        partial.push((mask, prior.ln() + ln + unknown(&pool)));
+    }
+
+    let faults = links
+        .iter()
+        .copied()
+        .chain(partial.iter().map(|p| p.1))
+        .fold(f64::NEG_INFINITY, ln_add);
+    let total = ln_add(healthy, faults);
+    Posterior {
+        links: links.iter().map(|l| (l - total).exp()).collect(),
+        partial: partial
+            .iter()
+            .map(|(m, l)| (*m, (l - total).exp()))
+            .collect(),
+        evidence: faults - healthy,
+    }
+}
+
+/// The links covered by a fault right before chain device `index`.
+fn segments_before(chain: &[Role], index: usize) -> Vec<Segment> {
+    use Segment::*;
+    let from = index.checked_sub(1).map(|i| chain[i]);
+    match (from, chain.get(index)) {
+        (None, Some(Role::Router)) => vec![PcRouter],
+        (None, Some(Role::Middle)) => vec![PcRouter, RouterMiddle],
+        (None, Some(_)) => vec![PcRouter, RouterProvider],
+        (None, None) => vec![PcRouter, RouterProvider, Provider],
+        (Some(Role::Router), Some(Role::Middle)) => vec![RouterMiddle],
+        (Some(Role::Router), Some(_)) => vec![RouterProvider],
+        // The provider's device is not known, so the two cannot be told apart.
+        (Some(Role::Router), None) => vec![RouterProvider, Provider],
+        (Some(Role::Middle), Some(_)) => vec![MiddleProvider],
+        (Some(Role::Middle), None) => vec![MiddleProvider, Provider],
+        (Some(_), _) => vec![Provider],
+    }
+}
+
+struct Place {
+    segments: Vec<Segment>,
+    /// Probability of a real fault, wherever it is.
+    p_fault: f64,
+    p_here: f64,
+    /// Which stations the fault affects, as indices into chain and leaves.
+    chain_from: usize,
+    leaf_mask: u32,
+}
+
+/// Turns the probabilities into the narrowest place that deserves to be named.
+fn locate(posterior: &Posterior, chain: &[Role], leaves: &[Role]) -> Place {
+    let all = (1u32 << leaves.len()) - 1;
+    let mut links = posterior.links.clone();
+    let uplink = links.len() - 1;
+    let (mut p_game, mut game_mask) = (0.0, 0);
+    let (mut best_mix, mut mix_mask) = (0.0, all);
+    for (mask, p) in &posterior.partial {
+        if mask.count_ones() == 1 {
+            // One public server alone is that server's business, not a fault of the line.
+            if leaves[mask.trailing_zeros() as usize] == Role::Game {
+                p_game += p;
+                game_mask = *mask;
+            }
+        } else {
+            links[uplink] += p;
+            if *p > best_mix {
+                (best_mix, mix_mask) = (*p, *mask);
+            }
+        }
+    }
+
+    let p_links: f64 = links.iter().sum();
+    let p_fault = p_links + p_game;
+    if p_game > p_links {
+        return Place {
+            segments: vec![Segment::Game],
+            p_fault,
+            p_here: p_game,
+            chain_from: chain.len(),
+            leaf_mask: game_mask,
+        };
+    }
+
+    let best = (0..links.len())
+        .max_by(|a, b| links[*a].total_cmp(&links[*b]))
+        .unwrap_or(uplink);
+    let (mut low, mut high, mut mass) = (best, best, links[best]);
+    if mass < 0.8 * p_links {
+        while mass < 0.9 * p_links {
+            let before = if low > 0 { links[low - 1] } else { -1.0 };
+            let after = links.get(high + 1).copied().unwrap_or(-1.0);
+            if before < 0.0 && after < 0.0 {
+                break;
+            } else if before > after {
+                low -= 1;
+                mass += before;
+            } else {
+                high += 1;
+                mass += after;
+            }
+        }
+    }
+    let mut segments: Vec<Segment> = (low..=high)
+        .flat_map(|i| segments_before(chain, i))
+        .collect();
+    segments.dedup();
+    let only_some_leaves = best == uplink && best_mix > posterior.links[uplink];
+    Place {
+        segments,
+        p_fault,
+        p_here: mass,
+        chain_from: high,
+        leaf_mask: if only_some_leaves { mix_mask } else { all },
+    }
+}
+
+/// Chance of a run of good packets this long while the fault is still there. Below it, the fault
+/// counts as over.
+const RUN_BY_CHANCE: f64 = 0.001;
+
+struct Search<'a> {
+    chain: Vec<&'a Station<'a>>,
+    leaves: Vec<&'a Station<'a>>,
+    chain_roles: Vec<Role>,
+    leaf_roles: Vec<Role>,
+    horizon: i64,
+}
+
+impl Search<'_> {
+    fn counts(&self, stations: &[&Station], kind: Kind, from: i64) -> Vec<Counts> {
+        stations
+            .iter()
+            .map(|s| {
+                if s.silent {
+                    Counts::default()
+                } else {
+                    s.window.counts(kind, from, self.horizon)
+                }
+            })
+            .collect()
+    }
+
+    /// Finds the fault going on now, after setting aside the ones that are over. An old fault must
+    /// not colour the judgement of a new one, which may be somewhere else entirely.
+    fn settle(&self, kind: Kind, mut floor: i64, over: &mut Vec<Finding>) -> Option<Finding> {
+        loop {
+            let (finding, is_over) = self.find(kind, floor)?;
+            if !is_over {
+                return Some(finding);
+            }
+            floor = finding.last_bad;
+            over.push(finding);
+        }
+    }
+
+    /// Looks for one kind of trouble at several time scales and keeps the clearest picture:
+    /// short windows catch sudden faults, long ones catch a steady trickle of loss.
+    fn find(&self, kind: Kind, floor: i64) -> Option<(Finding, bool)> {
+        let starts = WINDOWS_MS.map(|w| (self.horizon - w).max(floor));
+        let tally = |stations: &[&Station]| -> Vec<[Counts; WINDOWS_MS.len()]> {
+            stations
+                .iter()
+                .map(|s| match s.silent {
+                    true => Default::default(),
+                    false => s.window.tally(kind, starts, self.horizon),
+                })
+                .collect()
+        };
+        let (chain, leaves) = (tally(&self.chain), tally(&self.leaves));
+        let bad: u32 = chain
+            .iter()
+            .chain(&leaves)
+            .map(|t| t[t.len() - 1].bad)
+            .sum();
+        if (bad as usize) < MIN_BAD {
+            return None;
+        }
+        let (from, posterior) = (0..starts.len())
+            .map(|w| {
+                let pick = |t: &[[Counts; WINDOWS_MS.len()]]| -> Vec<Counts> {
+                    t.iter().map(|t| t[w]).collect()
+                };
+                let posterior = explain(&pick(&chain), &pick(&leaves), background(kind));
+                (starts[w], posterior)
+            })
+            .max_by(|a, b| a.1.evidence.total_cmp(&b.1.evidence))?;
+        let evidence = posterior.evidence;
+        let place = locate(&posterior, &self.chain_roles, &self.leaf_roles);
+        if place.p_fault < MAYBE_FAULT {
+            return None;
+        }
+
+        let affected = self.affected(&place);
+        let mut results: Vec<(i64, bool)> = affected
+            .iter()
+            .flat_map(|s| s.window.between(from, self.horizon))
+            .filter_map(|e: &Entry| kind.is_bad(e).map(|bad| (e.at, bad)))
+            .collect();
+        results.sort_unstable_by_key(|r| r.0);
+        let bad: Vec<i64> = results.iter().filter(|r| r.1).map(|r| r.0).collect();
+        let (first_bad, last_bad) = (*bad.first()?, *bad.last()?);
+
+        let mut events = 0;
+        let mut previous = i64::MIN / 2;
+        for at in &bad {
+            if at - previous >= SAME_INSTANT_MS {
+                events += 1;
+                previous = *at;
+            }
+        }
+        if events < MIN_BAD {
+            return None;
+        }
+
+        // Once enough good packets have followed the last bad one, the fault is over. How many
+        // are enough depends on how often it was losing packets while it lasted.
+        let while_active = results
+            .iter()
+            .filter(|r| (first_bad..=last_bad).contains(&r.0))
+            .count();
+        let after = results.iter().filter(|r| r.0 > last_bad).count();
+        let rate_active = (bad.len() as f64 / while_active as f64).min(0.7);
+        let over = (1.0 - rate_active).powi(after as i32) < RUN_BY_CHANCE;
+
+        let fault = match kind {
+            Kind::Loss => FaultKind::Loss,
+            Kind::Late => FaultKind::Delay,
+            Kind::LargeLoss => FaultKind::LargeLoss,
+        };
+        let level = if place.segments.len() > 1 {
+            Level::Low
+        } else if place.p_here >= HIGH && events >= 5 {
+            Level::High
+        } else if place.p_here >= MEDIUM {
+            Level::Medium
+        } else {
+            Level::Low
+        };
+        let finding = Finding {
+            kind: fault,
+            segments: place.segments,
+            p_fault: place.p_fault.min(1.0),
+            confidence: place.p_here.min(1.0),
+            level,
+            evidence,
+            rate: bad.len() as f64 / results.len() as f64,
+            added_us: self.added_latency(&affected, from),
+            hint: None,
+            first_bad,
+            last_bad,
+        };
+        Some((finding, over))
+    }
+
+    fn affected(&self, place: &Place) -> Vec<&Station<'_>> {
+        let chain = self.chain.iter().skip(place.chain_from);
+        let leaves = self
+            .leaves
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| place.leaf_mask >> i & 1 == 1)
+            .map(|(_, s)| s);
+        chain.chain(leaves).filter(|s| !s.silent).copied().collect()
+    }
+
+    /// How much slower than usual the affected targets answered, at the median.
+    fn added_latency(&self, affected: &[&Station], from: i64) -> Option<u32> {
+        let mut added: Vec<u32> = affected
+            .iter()
+            .filter_map(|s| {
+                let median = s.window.figures(from, self.horizon).median_us?;
+                Some(median.saturating_sub(s.baseline_us?))
+            })
+            .collect();
+        crate::stats::median(&mut added)
+    }
+
+    /// Since when no comparison server has answered at all, if that has lasted long enough.
+    fn outage_since(&self) -> Option<i64> {
+        let mut since = i64::MAX;
+        let mut any = false;
+        for leaf in self.leaves.iter().filter(|s| !s.silent) {
+            let (count, first) = leaf.window.losing_since(self.horizon)?;
+            if count < OUTAGE_PACKETS || self.horizon - first < OUTAGE_MS {
+                return None;
+            }
+            since = since.min(first);
+            any = true;
+        }
+        any.then_some(since)
+    }
+
+    fn notes(&self, active: Option<&Finding>) -> Vec<Note> {
+        const RECENT_MS: i64 = 40_000;
+        let from = self.horizon - RECENT_MS;
+        let mut notes = Vec::new();
+        let answers = |s: &Station| {
+            let c = s.window.counts(Kind::Loss, from, self.horizon);
+            c.total > 0 && c.bad * 2 < c.total
+        };
+        for (i, station) in self.chain.iter().enumerate() {
+            let later_fine = self.chain[i + 1..].iter().any(|s| answers(s))
+                || self.leaves.iter().any(|s| answers(s));
+            if !later_fine {
+                continue;
+            }
+            let lost = station.window.counts(Kind::Loss, from, self.horizon);
+            let late = station.window.counts(Kind::Late, from, self.horizon);
+            if station.silent || (lost.total >= 5 && lost.bad == lost.total) {
+                notes.push(Note::IgnoresPing { target: station.id });
+            } else if active.is_none()
+                && [lost, late]
+                    .iter()
+                    .any(|c| c.bad >= 3 && c.bad * 10 >= c.total)
+            {
+                notes.push(Note::NeglectsPing { target: station.id });
+            }
+        }
+
+        if active.is_none() {
+            let chain = self.counts(&self.chain, Kind::Loss, from);
+            let leaves = self.counts(&self.leaves, Kind::Loss, from);
+            let posterior = explain(&chain, &leaves, background(Kind::Loss));
+            let alone = posterior.partial.iter().find(|(mask, p)| {
+                let i = mask.trailing_zeros() as usize;
+                mask.count_ones() == 1
+                    && *p >= MAYBE_FAULT
+                    && self.leaf_roles[i] != Role::Game
+                    && leaves[i].bad as usize >= MIN_BAD
+            });
+            let lost: u32 = leaves.iter().map(|c| c.bad).sum();
+            match alone {
+                Some((mask, _)) => notes.push(Note::DestinationOnly {
+                    target: self.leaves[mask.trailing_zeros() as usize].id,
+                }),
+                None if lost > 0 => notes.push(Note::TooFewToJudge { lost }),
+                None => {}
+            }
+        }
+        notes
+    }
+}
+
+/// Judges everything sent after `floor` and up to `horizon`. Later packets may still be on their
+/// way, and counting only the replies that are already back would make a bad line look good.
+pub fn judge(stations: &[Station], horizon: i64, floor: i64) -> Verdict {
+    let mut verdict = Verdict {
+        floor,
+        ..Verdict::default()
+    };
+    let mut chain: Vec<&Station> = stations.iter().filter(|s| s.role.is_chain()).collect();
+    chain.sort_by_key(|s| s.role);
+    let leaves: Vec<&Station> = stations
+        .iter()
+        .filter(|s| matches!(s.role, Role::Internet | Role::Game))
+        .collect();
+    if leaves.is_empty() {
+        return verdict;
+    }
+    let search = Search {
+        chain_roles: chain.iter().map(|s| s.role).collect(),
+        leaf_roles: leaves.iter().map(|s| s.role).collect(),
+        chain,
+        leaves,
+        horizon,
+    };
+
+    let mut over = Vec::new();
+    let loss = search.settle(Kind::Loss, floor, &mut over);
+    let late = search.settle(Kind::Late, floor, &mut over);
+    // Long packets only matter on their own when short ones get through.
+    let large = match loss {
+        None => search.settle(Kind::LargeLoss, floor, &mut over),
+        Some(_) => None,
+    };
+    let slowed = late.as_ref().is_some_and(Finding::is_sure)
+        || over
+            .iter()
+            .any(|f| f.kind == FaultKind::Delay && f.is_sure());
+    let hint = |kind: FaultKind| match kind {
+        FaultKind::Loss | FaultKind::LargeLoss if !slowed => Hint::WeakLink,
+        _ => Hint::Congestion,
+    };
+
+    for finding in &mut over {
+        finding.hint = Some(hint(finding.kind));
+        verdict.floor = verdict.floor.max(finding.last_bad);
+    }
+    verdict.over = over;
+
+    // Loss outranks delay, and anything certain outranks anything doubtful.
+    let mut active: Vec<Finding> = [loss, late, large].into_iter().flatten().collect();
+    let certain = active.iter().position(Finding::is_sure);
+    let doubtful =
+        (0..active.len()).max_by(|a, b| active[*a].p_fault.total_cmp(&active[*b].p_fault));
+    if let Some(index) = certain.or(doubtful) {
+        let mut finding = active.swap_remove(index);
+        finding.hint = Some(hint(finding.kind));
+        if finding.kind == FaultKind::Loss {
+            if let Some(since) = search.outage_since() {
+                finding.kind = FaultKind::Outage;
+                finding.hint = Some(Hint::Cut);
+                finding.first_bad = since;
+                finding.rate = 1.0;
+            }
+        }
+        verdict.active = Some(finding);
+    }
+    verdict.notes = search.notes(verdict.active.as_ref());
+    verdict
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(bad: u32, total: u32) -> Counts {
+        Counts { total, bad }
+    }
+
+    fn place(chain: &[Counts], leaves: &[Counts]) -> Place {
+        let roles = [Role::Router, Role::Provider];
+        let far = [Role::Internet, Role::Internet, Role::Game];
+        let posterior = explain(chain, leaves, 0.005);
+        locate(&posterior, &roles[..chain.len()], &far[..leaves.len()])
+    }
+
+    #[test]
+    fn a_clean_line_is_healthy() {
+        assert!(place(&[c(0, 30), c(0, 30)], &[c(0, 30), c(0, 30)]).p_fault < 0.01);
+    }
+
+    #[test]
+    fn total_loss_after_the_router_is_certain_within_seconds() {
+        let p = place(&[c(0, 6), c(6, 6)], &[c(6, 6), c(6, 6)]);
+        assert_eq!(p.segments, vec![Segment::RouterProvider]);
+        assert!(p.p_here > 0.99, "{}", p.p_here);
+    }
+
+    #[test]
+    fn a_silent_device_widens_the_place_instead_of_moving_it() {
+        let p = place(&[c(0, 60), c(0, 0)], &[c(20, 60), c(22, 60)]);
+        assert_eq!(p.segments, vec![Segment::RouterProvider, Segment::Provider]);
+        assert!(p.p_fault > 0.99);
+    }
+
+    #[test]
+    fn a_lone_far_target_is_never_blamed_on_the_provider_with_confidence() {
+        let p = place(&[c(0, 60), c(0, 60)], &[c(30, 60)]);
+        assert!(p.p_fault < SURE_FAULT, "{}", p.p_fault);
+    }
+
+    #[test]
+    fn two_of_three_far_targets_point_beyond_the_provider() {
+        let p = place(&[c(0, 60), c(0, 60)], &[c(30, 60), c(28, 60), c(0, 60)]);
+        assert_eq!(p.segments, vec![Segment::Provider]);
+        assert_eq!(p.leaf_mask, 0b011);
+    }
+
+    #[test]
+    fn an_unknown_provider_device_is_admitted() {
+        let posterior = explain(&[c(0, 30)], &[c(30, 30), c(30, 30)], 0.005);
+        let p = locate(
+            &posterior,
+            &[Role::Router],
+            &[Role::Internet, Role::Internet],
+        );
+        assert_eq!(p.segments, vec![Segment::RouterProvider, Segment::Provider]);
+    }
+}

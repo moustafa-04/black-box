@@ -1,0 +1,879 @@
+//! Decides what to send and when, and turns the results into samples, verdicts, incidents and
+//! gaps.
+//!
+//! The engine does no I/O and never reads a clock. The caller passes the time in and carries out
+//! the returned effects, so tests can push days of traffic through it in seconds.
+
+use crate::baseline::Baseline;
+use crate::diagnosis::{self, FaultKind, Finding, Hint, Level, Note, Segment};
+use crate::incident::{Change, Incident, Tracker};
+use crate::model::*;
+use crate::schedule::{self, Mode};
+use crate::window::{Entry, Figures, Window};
+use serde::Serialize;
+
+/// The loop runs at least once a second. A longer silence means the PC slept or froze.
+const STALL_MS: i64 = 4_000;
+/// After waking up or starting, the network needs a moment. Failures before the first reply are
+/// ignored for this long.
+const WAKE_LIMIT_MS: i64 = 30_000;
+/// If Windows announced sleep but the PC is still running after this long, it did not sleep.
+const SLEEP_DOUBT_MS: i64 = 10_000;
+/// Losses this close to an unannounced pause were caused by it.
+const RETRACT_MS: i64 = 5_000;
+
+const DNS_TIMEOUT_MS: i64 = 5_000;
+/// A failed lookup is repeated soon, because one failure proves nothing.
+const DNS_RETRY_MS: i64 = 3_000;
+const WEB_EVERY_MS: i64 = 5_000;
+
+const SILENT_AFTER: u32 = 20;
+const FIGURES_MS: i64 = 60_000;
+const LARGE_TRIES: u8 = 5;
+const LARGE_RETEST_MS: i64 = 3_600_000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    Send(ProbeRequest),
+    ResolveDns {
+        token: u64,
+    },
+    /// Fetch something from the web, to tell a dead line from one where only pings are blocked.
+    CheckWeb,
+    Store(Record),
+    /// Forget losses recorded since this wall-clock time.
+    Retract {
+        since: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Record {
+    Sample(Sample),
+    Gap(Gap),
+    Incident(Change),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// Waiting for the network after start or sleep.
+    Waking,
+    Collecting,
+    Healthy,
+    /// Something may be wrong, but the evidence is weak.
+    Uncertain,
+    Problem,
+    /// Windows says the PC itself has no network.
+    Disconnected,
+    /// Pings are filtered here, but the internet works.
+    PingBlocked,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FindingView {
+    pub kind: FaultKind,
+    pub segments: Vec<Segment>,
+    pub level: Level,
+    pub confidence: f64,
+    pub loss_pct: f64,
+    pub added_ms: Option<f64>,
+    pub hint: Option<Hint>,
+    /// Wall-clock milliseconds.
+    pub since: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StationView {
+    #[serde(flatten)]
+    pub target: Target,
+    pub figures: Figures,
+    pub baseline_us: Option<u32>,
+    pub silent: bool,
+    /// Not answering right now.
+    pub down: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Snapshot {
+    pub at: i64,
+    pub mode: Mode,
+    pub state: State,
+    pub finding: Option<FindingView>,
+    pub notes: Vec<Note>,
+    pub stations: Vec<StationView>,
+    /// Last lookup: time in microseconds, or `None` if it failed.
+    pub dns: Option<Option<u32>>,
+    pub link: LinkInfo,
+    /// The PC now uses a different router than the one that was set up.
+    pub gateway_changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Large {
+    Untested {
+        tries: u8,
+    },
+    Works,
+    /// Drops large pings on principle, so losing them says nothing.
+    Refused {
+        again_at: i64,
+    },
+}
+
+#[derive(Debug)]
+struct StationState {
+    target: Target,
+    window: Window,
+    baseline: Baseline,
+    period: i64,
+    next_due: i64,
+    count: u32,
+    silent: bool,
+    replied: bool,
+    lost_in_row: u32,
+    large: Large,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct InFlight {
+    token: u64,
+    target: TargetId,
+    sent: Now,
+    deadline: i64,
+    large: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Phase {
+    Waking {
+        until: i64,
+        gap: Option<(i64, GapReason)>,
+    },
+    Asleep {
+        since: i64,
+        gap: (i64, GapReason),
+    },
+    Live,
+}
+
+#[derive(Debug, Default)]
+struct Dns {
+    next_due: i64,
+    asked: Option<(u64, Now)>,
+    failures: u32,
+    first_failure: i64,
+    last_failure: i64,
+    last: Option<Option<u32>>,
+    /// Lookups sent up to here failed because the line was down, not because of DNS.
+    excused_until: i64,
+}
+
+#[derive(Debug, Default)]
+struct Web {
+    asked_at: Option<i64>,
+    worked_at: Option<i64>,
+}
+
+#[derive(Debug)]
+pub struct Engine {
+    mode: Mode,
+    stations: Vec<StationState>,
+    dns_target: TargetId,
+    phase: Phase,
+    last: Now,
+    live_since: i64,
+    floor: i64,
+    next_token: u64,
+    inflight: Vec<InFlight>,
+    next_eval: i64,
+    next_minute: i64,
+    dns: Dns,
+    web: Web,
+    link: LinkInfo,
+    link_down_since: Option<i64>,
+    path_faults: Tracker,
+    dns_faults: Tracker,
+    state: State,
+    finding: Option<Finding>,
+    notes: Vec<Note>,
+}
+
+impl Engine {
+    /// `last_seen` is the time of the last stored measurement, if there is one.
+    pub fn new(
+        now: Now,
+        targets: Vec<Target>,
+        dns_target: TargetId,
+        last_seen: Option<i64>,
+    ) -> Self {
+        let mut engine = Engine {
+            mode: Mode::Normal,
+            stations: Vec::new(),
+            dns_target,
+            phase: Phase::Waking {
+                until: now.mono + WAKE_LIMIT_MS,
+                gap: last_seen.map(|t| (t, GapReason::AppClosed)),
+            },
+            last: now,
+            live_since: now.mono,
+            floor: now.mono - 1,
+            next_token: 1,
+            inflight: Vec::new(),
+            next_eval: now.mono,
+            next_minute: now.mono + 60_000,
+            dns: Dns::default(),
+            web: Web::default(),
+            link: LinkInfo::default(),
+            link_down_since: None,
+            path_faults: Tracker::new(0),
+            dns_faults: Tracker::new(1 << 32),
+            state: State::Waking,
+            finding: None,
+            notes: Vec::new(),
+        };
+        engine.set_targets(now, targets);
+        engine
+    }
+
+    /// Replaces the probed targets. History of targets that stay is kept.
+    pub fn set_targets(&mut self, now: Now, targets: Vec<Target>) -> Vec<Effect> {
+        let mut old = std::mem::take(&mut self.stations);
+        for target in targets.into_iter().filter(|t| t.role != Role::Dns) {
+            let kept = old
+                .iter()
+                .position(|s| s.target.id == target.id && s.target.address == target.address)
+                .map(|i| old.swap_remove(i));
+            self.stations.push(match kept {
+                Some(state) => StationState { target, ..state },
+                None => StationState {
+                    // Many game servers never answer pings. Until one does, its silence means
+                    // nothing.
+                    silent: !target.answers_ping || target.role == Role::Game,
+                    target,
+                    window: Window::default(),
+                    baseline: Baseline::default(),
+                    period: 0,
+                    next_due: 0,
+                    count: 0,
+                    replied: false,
+                    lost_in_row: 0,
+                    large: Large::Untested { tries: 0 },
+                },
+            });
+        }
+        self.stations.sort_by_key(|s| s.target.role);
+        self.floor = now.mono;
+        self.reschedule(now);
+        self.close_incidents(now)
+    }
+
+    /// Teaches a target's usual latency from stored per-minute medians, oldest first.
+    pub fn seed_baseline(&mut self, target: TargetId, medians: impl IntoIterator<Item = u32>) {
+        if let Some(s) = self.stations.iter_mut().find(|s| s.target.id == target) {
+            s.baseline.seed(medians);
+        }
+    }
+
+    pub fn set_mode(&mut self, now: Now, mode: Mode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.reschedule(now);
+        }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Runs everything that is due.
+    pub fn poll(&mut self, now: Now) -> Vec<Effect> {
+        let mut out = Vec::new();
+        self.notice_pause(now, &mut out);
+        self.last = now;
+        if matches!(self.phase, Phase::Asleep { .. }) {
+            return out;
+        }
+        self.expire(now, &mut out);
+        if let Phase::Waking { until, .. } = self.phase {
+            if now.mono >= until {
+                self.go_live(now, &mut out);
+            }
+        }
+        self.send_due(now, &mut out);
+        if self.phase == Phase::Live {
+            self.dns_due(now, &mut out);
+        }
+        if now.mono >= self.next_minute {
+            self.next_minute = now.mono + 60_000;
+            for s in &mut self.stations {
+                let figures = s.window.figures(now.mono - 60_000, now.mono);
+                if let (Some(median), true) = (figures.median_us, figures.sent >= 20) {
+                    s.baseline.push_minute(median);
+                }
+            }
+        }
+        if now.mono >= self.next_eval {
+            self.next_eval = now.mono + self.mode.evaluate_every_ms();
+            self.evaluate(now, &mut out);
+        }
+        out
+    }
+
+    /// When `poll` must be called again at the latest (monotonic).
+    pub fn next_wakeup(&self) -> i64 {
+        if let Phase::Asleep { since, .. } = self.phase {
+            return since + SLEEP_DOUBT_MS;
+        }
+        let sends = self.stations.iter().map(|s| s.next_due);
+        let deadlines = self.inflight.iter().map(|p| p.deadline);
+        sends
+            .chain(deadlines)
+            .chain([self.next_eval])
+            .min()
+            .unwrap_or(self.next_eval)
+    }
+
+    pub fn on_probe(&mut self, now: Now, token: u64, outcome: Outcome) -> Vec<Effect> {
+        let mut out = Vec::new();
+        // Unknown tokens are answers that came after their deadline or from before a gap.
+        if let Some(i) = self.inflight.iter().position(|p| p.token == token) {
+            let probe = self.inflight.swap_remove(i);
+            self.finish(now, probe, outcome, &mut out);
+        }
+        out
+    }
+
+    /// `rtt_us` is `None` when the lookup failed.
+    pub fn on_dns(&mut self, now: Now, token: u64, rtt_us: Option<u32>) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if let Some((asked, sent)) = self.dns.asked {
+            if asked == token {
+                self.finish_dns(now, sent, rtt_us, &mut out);
+            }
+        }
+        out
+    }
+
+    pub fn on_web(&mut self, now: Now, worked: bool) {
+        self.web.worked_at = worked.then_some(now.mono);
+    }
+
+    pub fn on_link(&mut self, now: Now, link: LinkInfo) {
+        let down = matches!(link.state, LinkState::Down | LinkState::NoGateway);
+        self.link_down_since = match (down, self.link_down_since) {
+            (true, None) => Some(now.mono),
+            (true, since) => since,
+            (false, _) => None,
+        };
+        self.link = link;
+    }
+
+    /// Windows is about to sleep. What is still on its way will never be answered.
+    pub fn on_suspend(&mut self, now: Now) -> Vec<Effect> {
+        if matches!(self.phase, Phase::Asleep { .. }) {
+            return Vec::new();
+        }
+        let gap = match self.phase {
+            Phase::Waking { gap: Some(gap), .. } => gap,
+            _ => (now.wall, GapReason::Sleep),
+        };
+        let effects = self.close_incidents(now);
+        self.inflight.clear();
+        self.dns.asked = None;
+        self.phase = Phase::Asleep {
+            since: now.mono,
+            gap,
+        };
+        self.state = State::Waking;
+        self.finding = None;
+        self.last = now;
+        effects
+    }
+
+    pub fn on_resume(&mut self, now: Now) {
+        if let Phase::Asleep { gap, .. } = self.phase {
+            self.wake(now, Some(gap));
+        }
+        self.last = now;
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let now = self.last;
+        let router = self
+            .stations
+            .iter()
+            .find(|s| s.target.role == Role::Router)
+            .map(|s| s.target.address);
+        Snapshot {
+            at: now.wall,
+            mode: self.mode,
+            state: self.state,
+            finding: self.finding.as_ref().map(|f| FindingView {
+                kind: f.kind,
+                segments: f.segments.clone(),
+                level: f.level,
+                confidence: f.confidence,
+                loss_pct: f.rate * 100.0,
+                added_ms: f.added_us.map(|us| f64::from(us) / 1000.0),
+                hint: f.hint,
+                since: now.wall_at(f.first_bad),
+            }),
+            notes: self.notes.clone(),
+            stations: self
+                .stations
+                .iter()
+                .map(|s| StationView {
+                    target: s.target.clone(),
+                    figures: s.window.figures(now.mono - FIGURES_MS, now.mono),
+                    baseline_us: s.baseline.value(),
+                    silent: s.silent,
+                    down: s.lost_in_row >= 3,
+                })
+                .collect(),
+            dns: self.dns.last,
+            link: self.link,
+            gateway_changed: matches!(
+                (router, self.link.gateway),
+                (Some(a), Some(b)) if a != b
+            ),
+        }
+    }
+
+    pub fn current_incident(&self) -> Option<&Incident> {
+        self.path_faults.current().or(self.dns_faults.current())
+    }
+
+    // ---- time and sleep -------------------------------------------------------------------
+
+    /// Notices sleep, freezes and clock changes from the time that passed since the last call.
+    fn notice_pause(&mut self, now: Now, out: &mut Vec<Effect>) {
+        let passed = now.mono - self.last.mono;
+        let clock_jump = (now.wall - self.last.wall) - passed;
+        if let Phase::Asleep { since, gap } = self.phase {
+            let slept = passed > STALL_MS || clock_jump > STALL_MS;
+            if slept || now.mono - since >= SLEEP_DOUBT_MS {
+                self.wake(now, Some(gap));
+            }
+            return;
+        }
+        // On Windows the monotonic clock keeps counting during sleep, so a jump of the wall clock
+        // alone means that somebody or something set the time.
+        let reason = if passed > STALL_MS {
+            GapReason::Paused
+        } else if clock_jump.abs() > STALL_MS {
+            GapReason::ClockChange
+        } else {
+            return;
+        };
+        let gap = match self.phase {
+            Phase::Waking { gap, .. } => gap,
+            _ => Some((self.last.wall, reason)),
+        };
+        // Packets lost just before an unannounced pause were lost because of it.
+        let since = self.last.wall - RETRACT_MS;
+        out.push(Effect::Retract { since });
+        let recent = |i: &Incident| i.start >= since;
+        if self.path_faults.current().is_some_and(recent) {
+            out.extend(self.path_faults.discard().map(incident));
+        }
+        out.extend(self.close_incidents(self.last));
+        self.wake(now, gap);
+    }
+
+    fn wake(&mut self, now: Now, gap: Option<(i64, GapReason)>) {
+        self.inflight.clear();
+        self.dns = Dns {
+            last: self.dns.last,
+            ..Dns::default()
+        };
+        self.web = Web::default();
+        self.phase = Phase::Waking {
+            until: now.mono + WAKE_LIMIT_MS,
+            gap,
+        };
+        self.state = State::Waking;
+        self.finding = None;
+        self.notes.clear();
+        self.reschedule(now);
+    }
+
+    /// Measuring counts from `since` on; everything before it was a gap.
+    fn go_live(&mut self, since: Now, out: &mut Vec<Effect>) {
+        if let Phase::Waking {
+            gap: Some((start, reason)),
+            ..
+        } = self.phase
+        {
+            if since.wall > start {
+                out.push(Effect::Store(Record::Gap(Gap {
+                    start,
+                    end: since.wall,
+                    reason,
+                })));
+            }
+        }
+        self.phase = Phase::Live;
+        self.live_since = since.mono;
+        self.floor = since.mono - 1;
+        self.dns.next_due = since.mono;
+        for s in &mut self.stations {
+            s.window.clear();
+            s.lost_in_row = 0;
+        }
+    }
+
+    fn close_incidents(&mut self, now: Now) -> Vec<Effect> {
+        [self.path_faults.close(now), self.dns_faults.close(now)]
+            .into_iter()
+            .flatten()
+            .map(incident)
+            .collect()
+    }
+
+    // ---- sending and receiving ------------------------------------------------------------
+
+    fn reschedule(&mut self, now: Now) {
+        let mode = self.mode;
+        let periods: Vec<i64> = self
+            .stations
+            .iter()
+            .map(|s| mode.period_ms(s.target.role))
+            .collect();
+        let offsets = schedule::stagger(&periods);
+        for ((s, period), offset) in self.stations.iter_mut().zip(periods).zip(offsets) {
+            s.period = period;
+            s.next_due = now.mono + offset;
+        }
+        self.next_eval = now.mono;
+    }
+
+    fn send_due(&mut self, now: Now, out: &mut Vec<Effect>) {
+        let timeout = self.mode.timeout_ms();
+        for (i, s) in self.stations.iter_mut().enumerate() {
+            if now.mono < s.next_due {
+                continue;
+            }
+            s.next_due += s.period;
+            if s.next_due <= now.mono {
+                // Too late for the missed ones. Sending them in a burst would measure nothing.
+                s.next_due = now.mono + s.period;
+            }
+            s.count = s.count.wrapping_add(1);
+            // The offset keeps the large packets of different targets apart.
+            let turn = (s.count.wrapping_add(i as u32)) % schedule::LARGE_EVERY == 0;
+            let refused = matches!(s.large, Large::Refused { again_at } if now.mono < again_at);
+            let large = turn && !refused;
+            let token = self.next_token;
+            self.next_token += 1;
+            self.inflight.push(InFlight {
+                token,
+                target: s.target.id,
+                sent: now,
+                deadline: now.mono + timeout,
+                large,
+            });
+            out.push(Effect::Send(ProbeRequest {
+                token,
+                address: s.target.address,
+                via_ttl: s.target.via_ttl,
+                payload: if large {
+                    schedule::LARGE_PAYLOAD
+                } else {
+                    schedule::SMALL_PAYLOAD
+                },
+                timeout_ms: timeout as u32,
+            }));
+        }
+    }
+
+    fn expire(&mut self, now: Now, out: &mut Vec<Effect>) {
+        while let Some(i) = self.inflight.iter().position(|p| p.deadline <= now.mono) {
+            let probe = self.inflight.swap_remove(i);
+            self.finish(now, probe, Outcome::Lost(LossCause::Timeout), out);
+        }
+        if let Some((_, sent)) = self.dns.asked {
+            if now.mono - sent.mono >= DNS_TIMEOUT_MS {
+                self.finish_dns(now, sent, None, out);
+            }
+        }
+    }
+
+    fn finish(&mut self, now: Now, probe: InFlight, outcome: Outcome, out: &mut Vec<Effect>) {
+        let replied = matches!(outcome, Outcome::Reply { .. });
+        if matches!(self.phase, Phase::Waking { .. }) {
+            if !replied {
+                return;
+            }
+            self.go_live(probe.sent, out);
+        }
+        if probe.sent.mono < self.live_since {
+            return;
+        }
+        let margin = self.late_margin_us();
+        let Some(s) = self
+            .stations
+            .iter_mut()
+            .find(|s| s.target.id == probe.target)
+        else {
+            return;
+        };
+
+        if probe.large {
+            match (s.large, replied) {
+                (_, true) => s.large = Large::Works,
+                (Large::Works, false) => {}
+                (_, false) => {
+                    // Only blame the size while small packets get through.
+                    if s.lost_in_row == 0 {
+                        let tries = match s.large {
+                            Large::Untested { tries } => tries + 1,
+                            _ => LARGE_TRIES,
+                        };
+                        s.large = if tries >= LARGE_TRIES {
+                            Large::Refused {
+                                again_at: now.mono + LARGE_RETEST_MS,
+                            }
+                        } else {
+                            Large::Untested { tries }
+                        };
+                    }
+                    return;
+                }
+            }
+        }
+
+        let rtt_us = match outcome {
+            Outcome::Reply { rtt_us } => Some(rtt_us),
+            Outcome::Lost(_) => None,
+        };
+        if replied {
+            s.replied = true;
+            s.silent = false;
+            s.lost_in_row = 0;
+        } else if !probe.large {
+            s.lost_in_row += 1;
+        }
+        let usual = s.baseline.value();
+        let late = matches!((rtt_us, usual), (Some(rtt), Some(b)) if rtt > b + margin);
+        if let (Some(rtt), false) = (rtt_us, probe.large) {
+            s.baseline.push_sample(rtt);
+        }
+        s.window.push(Entry {
+            at: probe.sent.mono,
+            rtt_us,
+            late,
+            large: probe.large,
+        });
+        out.push(Effect::Store(Record::Sample(Sample {
+            ts: probe.sent.wall,
+            target: probe.target,
+            outcome,
+            large: probe.large,
+        })));
+    }
+
+    /// How far above its usual latency a reply must be to count as late. It is the same for
+    /// every target, because a delay on one link adds the same time to everything behind it.
+    fn late_margin_us(&self) -> u32 {
+        self.stations
+            .iter()
+            .filter(|s| s.target.role == Role::Internet)
+            .filter_map(|s| s.baseline.value())
+            .min()
+            .map_or(20_000, |b| (b / 4).clamp(20_000, 50_000))
+    }
+
+    fn dns_due(&mut self, now: Now, out: &mut Vec<Effect>) {
+        if self.dns.asked.is_none() && now.mono >= self.dns.next_due {
+            let token = self.next_token;
+            self.next_token += 1;
+            self.dns.asked = Some((token, now));
+            out.push(Effect::ResolveDns { token });
+        }
+    }
+
+    fn finish_dns(&mut self, now: Now, sent: Now, rtt_us: Option<u32>, out: &mut Vec<Effect>) {
+        let dns = &mut self.dns;
+        dns.asked = None;
+        dns.last = Some(rtt_us);
+        if rtt_us.is_some() {
+            dns.failures = 0;
+            dns.next_due = sent.mono + schedule::DNS_PERIOD_MS;
+        } else {
+            if sent.mono > dns.excused_until {
+                if dns.failures == 0 {
+                    dns.first_failure = sent.mono;
+                }
+                dns.failures += 1;
+                dns.last_failure = sent.mono;
+            }
+            dns.next_due = now.mono + DNS_RETRY_MS;
+        }
+        out.push(Effect::Store(Record::Sample(Sample {
+            ts: sent.wall,
+            target: self.dns_target,
+            outcome: match rtt_us {
+                Some(rtt_us) => Outcome::Reply { rtt_us },
+                None => Outcome::Lost(LossCause::Timeout),
+            },
+            large: false,
+        })));
+    }
+
+    // ---- judging --------------------------------------------------------------------------
+
+    fn evaluate(&mut self, now: Now, out: &mut Vec<Effect>) {
+        if self.phase != Phase::Live {
+            return;
+        }
+        self.notice_silent();
+
+        let waiting = |p: &&InFlight| {
+            self.stations
+                .iter()
+                .any(|s| s.target.id == p.target && !s.silent)
+        };
+        let horizon = self
+            .inflight
+            .iter()
+            .filter(waiting)
+            .map(|p| p.sent.mono - 1)
+            .min()
+            .unwrap_or(now.mono);
+        let views: Vec<diagnosis::Station> = self
+            .stations
+            .iter()
+            .map(|s| diagnosis::Station {
+                id: s.target.id,
+                role: s.target.role,
+                window: &s.window,
+                baseline_us: s.baseline.value(),
+                silent: s.silent,
+            })
+            .collect();
+        let mut verdict = diagnosis::judge(&views, horizon, self.floor);
+        self.floor = verdict.floor;
+        self.notes = std::mem::take(&mut verdict.notes);
+
+        // Windows knows at once when the cable is out. That beats waiting for lost packets.
+        let unplugged = self.link_down_since.map(|since| Finding {
+            kind: FaultKind::Outage,
+            segments: vec![Segment::PcRouter],
+            p_fault: 1.0,
+            confidence: 1.0,
+            level: Level::High,
+            evidence: f64::INFINITY,
+            rate: 1.0,
+            added_us: None,
+            hint: Some(Hint::Cut),
+            first_bad: since.max(self.live_since),
+            last_bad: now.mono,
+        });
+        let disconnected = unplugged.is_some();
+        let mut active = unplugged.or(verdict.active);
+        if let Some(f) = &mut active {
+            let own_link = f.segments == [Segment::PcRouter];
+            if own_link && self.link.medium == Medium::Wifi && f.kind != FaultKind::Outage {
+                f.hint = Some(Hint::Wifi);
+            }
+        }
+
+        let outage = active
+            .as_ref()
+            .filter(|f| f.kind == FaultKind::Outage && !disconnected);
+        let blocked = match outage {
+            None => {
+                self.web = Web::default();
+                false
+            }
+            Some(f) => {
+                if self
+                    .web
+                    .asked_at
+                    .is_none_or(|t| now.mono - t >= WEB_EVERY_MS)
+                {
+                    self.web.asked_at = Some(now.mono);
+                    out.push(Effect::CheckWeb);
+                }
+                // The web answered while pings sent after that still vanished.
+                self.web
+                    .worked_at
+                    .is_some_and(|t| t > f.first_bad && horizon > t)
+            }
+        };
+        if blocked {
+            out.extend(self.path_faults.discard().map(incident));
+            active = None;
+        } else {
+            let changes = self.path_faults.update(now, active.as_ref(), &verdict.over);
+            out.extend(changes.into_iter().map(incident));
+        }
+
+        // Without a working line, failed lookups are only a symptom.
+        let line_down = active.as_ref().is_some_and(Finding::is_sure);
+        if line_down {
+            self.dns.failures = 0;
+            self.dns.excused_until = now.mono;
+        }
+        let names = (self.dns.failures >= 2 && !line_down).then(|| {
+            let sure = self.dns.failures >= 3;
+            Finding {
+                kind: FaultKind::Dns,
+                segments: vec![Segment::Dns],
+                p_fault: if sure { 0.98 } else { 0.9 },
+                confidence: if sure { 0.98 } else { 0.9 },
+                level: if sure { Level::High } else { Level::Medium },
+                evidence: f64::from(self.dns.failures),
+                rate: 1.0,
+                added_us: None,
+                hint: None,
+                first_bad: self.dns.first_failure,
+                last_bad: self.dns.last_failure,
+            }
+        });
+        let changes = self.dns_faults.update(now, names.as_ref(), &[]);
+        out.extend(changes.into_iter().map(incident));
+
+        self.state = if disconnected {
+            State::Disconnected
+        } else if blocked {
+            State::PingBlocked
+        } else if line_down || names.is_some() {
+            State::Problem
+        } else if active.is_some() {
+            State::Uncertain
+        } else if self.has_enough_data(horizon) {
+            State::Healthy
+        } else {
+            State::Collecting
+        };
+        self.finding = if line_down { active } else { names.or(active) };
+    }
+
+    /// A device that never answers while later ones do is ignoring pings.
+    fn notice_silent(&mut self) {
+        for i in 0..self.stations.len() {
+            let s = &self.stations[i];
+            let role = s.target.role;
+            let later_answers = self
+                .stations
+                .iter()
+                .any(|o| o.target.role > role && o.replied && o.lost_in_row == 0);
+            if role.is_chain() && s.lost_in_row >= SILENT_AFTER && later_answers {
+                self.stations[i].silent = true;
+            }
+        }
+    }
+
+    fn has_enough_data(&self, horizon: i64) -> bool {
+        self.stations
+            .iter()
+            .filter(|s| s.target.role == Role::Internet)
+            .any(|s| s.window.between(self.live_since - 1, horizon).count() >= 3)
+    }
+}
+
+fn incident(change: Change) -> Effect {
+    Effect::Store(Record::Incident(change))
+}

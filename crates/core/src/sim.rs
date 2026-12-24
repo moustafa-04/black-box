@@ -1,0 +1,332 @@
+//! A pretend home network whose faults can be switched on and off.
+//!
+//! The tests use it to check every diagnosis rule, and simulation mode uses it to show what each
+//! fault looks like.
+
+use crate::diagnosis::Segment;
+use crate::engine::{Effect, Engine, Record};
+use crate::incident::{Change, Incident};
+use crate::model::*;
+use crate::schedule::LARGE_PAYLOAD;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
+use std::net::Ipv4Addr;
+
+pub const ROUTER: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 1);
+pub const MIDDLE: Ipv4Addr = Ipv4Addr::new(192, 168, 10, 1);
+pub const PROVIDER: Ipv4Addr = Ipv4Addr::new(10, 20, 0, 1);
+pub const SERVER_A: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
+pub const SERVER_B: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
+pub const GAME: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
+pub const DNS_ID: TargetId = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fault {
+    /// Nothing passes this link.
+    Cut(Segment),
+    /// This share of packets vanishes on this link.
+    Loss(Segment, f64),
+    /// The same, but only for long packets, as on a weak cable.
+    LargeLoss(Segment, f64),
+    /// This link adds so many milliseconds, varying by up to a third.
+    Delay(Segment, f64),
+    /// The device forwards normally but never answers pings.
+    IgnoresPing(Role),
+    /// The device forwards normally but skips this share of pings.
+    SkipsPings(Role, f64),
+    /// The device forwards normally but answers pings this many milliseconds late.
+    AnswersLate(Role, f64),
+    /// One public server is in trouble. Everything else is fine.
+    ServerDown(Ipv4Addr),
+    /// The server never answers long pings.
+    RefusesLarge(Ipv4Addr),
+    DnsDown,
+    /// Pings are blocked on this network, everything else works.
+    PingsBlocked,
+}
+
+/// A small, fast and repeatable random generator (SplitMix64).
+#[derive(Debug, Clone)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5DEE_CE66)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in 0..1.
+    pub fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn exponential(&mut self, mean: f64) -> f64 {
+        -mean * (1.0 - self.unit()).ln()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Network {
+    rng: Rng,
+    pub faults: Vec<Fault>,
+    /// Stray loss that every real line has.
+    pub stray_loss: f64,
+}
+
+/// How far along the path a link or a target is.
+fn depth(segment: Segment) -> u8 {
+    match segment {
+        Segment::PcRouter => 0,
+        Segment::RouterMiddle | Segment::RouterProvider => 1,
+        Segment::MiddleProvider => 2,
+        Segment::Provider => 3,
+        Segment::Game | Segment::Dns => 4,
+    }
+}
+
+fn crosses(role: Role, segment: Segment) -> bool {
+    let reach = match role {
+        Role::Router => 0,
+        Role::Middle => 1,
+        Role::Provider => 2,
+        Role::Internet | Role::Dns => 3,
+        Role::Game => 4,
+    };
+    depth(segment) <= reach
+}
+
+impl Network {
+    pub fn new(seed: u64) -> Self {
+        Network {
+            rng: Rng::new(seed),
+            faults: Vec::new(),
+            stray_loss: 0.0005,
+        }
+    }
+
+    /// Round-trip time in microseconds, or `None` when the packet is lost.
+    pub fn ping(&mut self, role: Role, address: Ipv4Addr, large: bool) -> Option<u32> {
+        let base = match (role, address) {
+            (Role::Router, _) => 0.5,
+            (Role::Middle, _) => 0.8,
+            (Role::Provider, _) => 1.6,
+            (Role::Game, _) => 65.0,
+            (_, SERVER_B) => 48.0,
+            _ => 40.0,
+        };
+        let mut ms = base + self.rng.exponential(0.2 + base * 0.02);
+        let mut lost = self.rng.unit() < self.stray_loss;
+        for fault in self.faults.clone() {
+            match fault {
+                Fault::Cut(s) => lost |= crosses(role, s),
+                Fault::Loss(s, p) => lost |= crosses(role, s) && self.rng.unit() < p,
+                Fault::LargeLoss(s, p) => {
+                    lost |= large && crosses(role, s) && self.rng.unit() < p;
+                }
+                Fault::Delay(s, extra) if crosses(role, s) => {
+                    ms += extra * (1.0 + (self.rng.unit() - 0.5) * 0.66);
+                }
+                Fault::IgnoresPing(r) => lost |= r == role,
+                Fault::SkipsPings(r, p) => lost |= r == role && self.rng.unit() < p,
+                Fault::AnswersLate(r, extra) if r == role => ms += extra,
+                Fault::ServerDown(a) => lost |= a == address,
+                Fault::RefusesLarge(a) => lost |= large && a == address,
+                Fault::PingsBlocked => lost = true,
+                _ => {}
+            }
+        }
+        (!lost).then_some((ms * 1000.0) as u32)
+    }
+
+    fn line_is_cut(&self) -> bool {
+        self.faults.iter().any(|f| match f {
+            Fault::Cut(s) => depth(*s) <= 3,
+            _ => false,
+        })
+    }
+
+    pub fn resolve(&mut self) -> Option<u32> {
+        let dead = self.line_is_cut() || self.faults.contains(&Fault::DnsDown);
+        (!dead).then(|| (18_000.0 + self.rng.exponential(6_000.0)) as u32)
+    }
+
+    pub fn web_works(&self) -> bool {
+        !self.line_is_cut()
+    }
+}
+
+/// Targets of the usual setup, with or without the optional ones.
+pub fn targets(middle: bool, game: bool) -> Vec<Target> {
+    let all = [
+        (2, Role::Router, ROUTER, true),
+        (3, Role::Middle, MIDDLE, middle),
+        (4, Role::Provider, PROVIDER, true),
+        (5, Role::Internet, SERVER_A, true),
+        (6, Role::Internet, SERVER_B, true),
+        (7, Role::Game, GAME, game),
+    ];
+    all.into_iter()
+        .filter(|t| t.3)
+        .map(|(id, role, address, _)| Target {
+            id,
+            role,
+            name: role.as_str().to_owned(),
+            address,
+            via_ttl: None,
+            answers_ping: true,
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Arrival {
+    Probe { token: u64, rtt_us: u32 },
+    Dns { token: u64, rtt_us: u32 },
+    Web { worked: bool },
+}
+
+/// Runs an engine against the pretend network in virtual time.
+#[derive(Debug)]
+pub struct World {
+    pub engine: Engine,
+    pub net: Network,
+    pub now: Now,
+    roles: Vec<(Ipv4Addr, Role)>,
+    arrivals: BinaryHeap<Reverse<(i64, Arrival)>>,
+    pub sent: Vec<(i64, ProbeRequest)>,
+    pub lookups: Vec<i64>,
+    pub samples: Vec<Sample>,
+    pub gaps: Vec<Gap>,
+    pub incidents: BTreeMap<u64, Incident>,
+}
+
+impl World {
+    pub fn new(seed: u64, targets: Vec<Target>) -> Self {
+        let now = Now {
+            mono: 1_000_000,
+            wall: 1_800_000_000_000,
+        };
+        World {
+            roles: targets.iter().map(|t| (t.address, t.role)).collect(),
+            engine: Engine::new(now, targets, DNS_ID, None),
+            net: Network::new(seed),
+            now,
+            arrivals: BinaryHeap::new(),
+            sent: Vec::new(),
+            lookups: Vec::new(),
+            samples: Vec::new(),
+            gaps: Vec::new(),
+            incidents: BTreeMap::new(),
+        }
+    }
+
+    pub fn run(&mut self, seconds: f64) {
+        let end = self.now.mono + (seconds * 1000.0) as i64;
+        while self.now.mono < end {
+            let arrival = self.arrivals.peek().map_or(i64::MAX, |a| a.0 .0);
+            let next = arrival.min(self.engine.next_wakeup()).min(end);
+            self.advance((next - self.now.mono).max(0));
+            while let Some(Reverse((at, arrival))) = self.arrivals.peek().copied() {
+                if at > self.now.mono {
+                    break;
+                }
+                self.arrivals.pop();
+                let effects = match arrival {
+                    Arrival::Probe { token, rtt_us } => {
+                        self.engine
+                            .on_probe(self.now, token, Outcome::Reply { rtt_us })
+                    }
+                    Arrival::Dns { token, rtt_us } => {
+                        self.engine.on_dns(self.now, token, Some(rtt_us))
+                    }
+                    Arrival::Web { worked } => {
+                        self.engine.on_web(self.now, worked);
+                        Vec::new()
+                    }
+                };
+                self.apply(effects);
+            }
+            let effects = self.engine.poll(self.now);
+            self.apply(effects);
+        }
+    }
+
+    /// Runs with a fault, then takes it away again.
+    pub fn run_with(&mut self, fault: Fault, seconds: f64) {
+        self.net.faults.push(fault);
+        self.run(seconds);
+        self.net.faults.pop();
+    }
+
+    /// The PC sleeps: nothing runs, and packets on their way are gone.
+    pub fn sleep(&mut self, seconds: f64, announced: bool) {
+        if announced {
+            let effects = self.engine.on_suspend(self.now);
+            self.apply(effects);
+        }
+        self.arrivals.clear();
+        self.advance((seconds * 1000.0) as i64);
+        if announced {
+            self.engine.on_resume(self.now);
+        }
+    }
+
+    fn advance(&mut self, ms: i64) {
+        self.now.mono += ms;
+        self.now.wall += ms;
+    }
+
+    fn apply(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Send(request) => {
+                    self.sent.push((self.now.mono, request));
+                    let role = self
+                        .roles
+                        .iter()
+                        .find(|r| r.0 == request.address)
+                        .map_or(Role::Internet, |r| r.1);
+                    let large = request.payload >= LARGE_PAYLOAD;
+                    if let Some(rtt_us) = self.net.ping(role, request.address, large) {
+                        let at = self.now.mono + i64::from(rtt_us / 1000);
+                        let token = request.token;
+                        self.arrivals
+                            .push(Reverse((at, Arrival::Probe { token, rtt_us })));
+                    }
+                }
+                Effect::ResolveDns { token } => {
+                    self.lookups.push(self.now.mono);
+                    if let Some(rtt_us) = self.net.resolve() {
+                        let at = self.now.mono + i64::from(rtt_us / 1000);
+                        self.arrivals
+                            .push(Reverse((at, Arrival::Dns { token, rtt_us })));
+                    }
+                }
+                Effect::CheckWeb => {
+                    let worked = self.net.web_works();
+                    let wait = if worked { 60 } else { 1_500 };
+                    self.arrivals
+                        .push(Reverse((self.now.mono + wait, Arrival::Web { worked })));
+                }
+                Effect::Store(Record::Sample(sample)) => self.samples.push(sample),
+                Effect::Store(Record::Gap(gap)) => self.gaps.push(gap),
+                Effect::Store(Record::Incident(Change::Write(incident))) => {
+                    self.incidents.insert(incident.key, incident);
+                }
+                Effect::Store(Record::Incident(Change::Discard(key))) => {
+                    self.incidents.remove(&key);
+                }
+                Effect::Retract { since } => self
+                    .samples
+                    .retain(|s| s.ts < since || matches!(s.outcome, Outcome::Reply { .. })),
+            }
+        }
+    }
+}
