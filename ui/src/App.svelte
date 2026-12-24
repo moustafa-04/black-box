@@ -22,8 +22,12 @@
   async function refresh() {
     try {
       const next = await api.status();
-      if (next) status = next;
       missed = next ? 0 : missed + 1;
+      if (!next) return;
+      const changed = next.headline.title !== status?.headline.title;
+      status = next;
+      // Otherwise the list would contradict the headline until its next turn.
+      if (changed) await refreshEvents();
     } catch {
       missed += 1;
     }
@@ -49,11 +53,7 @@
   }
 
   onMount(() => {
-    // The window is still hidden here, and a hidden page gets no animation frames to wait for.
-    Promise.all([refresh(), refreshEvents()])
-      .then(tick)
-      .then(() => document.fonts.ready)
-      .finally(api.ready);
+    refresh().then(tick).finally(api.ready);
 
     const unlessHidden = (work: () => void) => () => document.hidden || work();
     const fast = setInterval(unlessHidden(refresh), 1000);

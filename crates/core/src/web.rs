@@ -2,23 +2,51 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::sync::mpsc::channel;
+use std::thread::Builder;
+use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_millis(2_500);
+/// Looking up a name on a dead line can take much longer than this.
+const LIMIT: Duration = Duration::from_secs(4);
 
 /// Asks two well-known pages for an answer only they can give. The login page that some providers
 /// put in front of everything when a subscription ends does not pass for the internet.
 pub fn works() -> bool {
-    let cloudflare = SocketAddr::from(([1, 1, 1, 1], 80));
-    if answers(cloudflare, "1.1.1.1", "/", "cloudflare") {
-        return true;
-    }
-    let microsoft = "www.msftconnecttest.com";
-    (microsoft, 80)
+    any(vec![cloudflare, microsoft], LIMIT)
+}
+
+fn cloudflare() -> bool {
+    let address = SocketAddr::from(([1, 1, 1, 1], 80));
+    answers(address, "1.1.1.1", "/", "cloudflare")
+}
+
+fn microsoft() -> bool {
+    let host = "www.msftconnecttest.com";
+    (host, 80)
         .to_socket_addrs()
         .ok()
         .and_then(|mut found| found.find(SocketAddr::is_ipv4))
-        .is_some_and(|a| answers(a, microsoft, "/connecttest.txt", "microsoft connect test"))
+        .is_some_and(|a| answers(a, host, "/connecttest.txt", "microsoft connect test"))
+}
+
+/// Runs all checks at the same time, until one succeeds, all have failed or the time is up.
+fn any(checks: Vec<fn() -> bool>, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    let (answer, wait) = channel();
+    for check in checks {
+        let answer = answer.clone();
+        // If no thread can start, the check has not succeeded.
+        let _ = Builder::new().name("web check".into()).spawn(move || {
+            let _ = answer.send(check());
+        });
+    }
+    drop(answer);
+    std::iter::from_fn(|| {
+        let left = end.saturating_duration_since(Instant::now());
+        wait.recv_timeout(left).ok()
+    })
+    .any(|worked| worked)
 }
 
 /// Whether the start of the answer contains `proof`, ignoring case.
@@ -66,6 +94,20 @@ mod tests {
     fn a_login_page_in_its_place_does_not() {
         let page = serve("HTTP/1.1 302 Found\r\nLocation: http://hotspot.local/login\r\n\r\n");
         assert!(!answers(page, "1.1.1.1", "/", "cloudflare"));
+    }
+
+    #[test]
+    fn one_success_is_enough_and_a_check_that_hangs_holds_nobody_up() {
+        let hangs = || {
+            std::thread::sleep(Duration::from_secs(5));
+            true
+        };
+        let limit = Duration::from_millis(200);
+        let began = Instant::now();
+        assert!(any(vec![|| false, hangs, || true], limit));
+        assert!(!any(vec![|| false, hangs], limit));
+        assert!(!any(vec![|| false, || false], Duration::from_secs(60)));
+        assert!(began.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

@@ -26,6 +26,8 @@ const DNS_TIMEOUT_MS: i64 = 5_000;
 /// A failed lookup is repeated soon, because one failure proves nothing.
 const DNS_RETRY_MS: i64 = 3_000;
 const WEB_EVERY_MS: i64 = 5_000;
+/// Once the web works, there is no hurry to ask again.
+const WEB_AGAIN_MS: i64 = 30_000;
 
 const SILENT_AFTER: u32 = 20;
 const FIGURES_MS: i64 = 60_000;
@@ -177,10 +179,12 @@ struct Dns {
     excused_until: i64,
 }
 
+/// The second opinion on the outage that is going on.
 #[derive(Debug, Default)]
 struct Web {
     asked_at: Option<i64>,
-    worked_at: Option<i64>,
+    /// Whether the web works, and since when that has been the answer.
+    answer: Option<(i64, bool)>,
 }
 
 #[derive(Debug)]
@@ -367,7 +371,9 @@ impl Engine {
     }
 
     pub fn on_web(&mut self, now: Now, worked: bool) {
-        self.web.worked_at = worked.then_some(now.mono);
+        if self.web.answer.is_none_or(|(_, before)| before != worked) {
+            self.web.answer = Some((now.mono, worked));
+        }
     }
 
     pub fn on_link(&mut self, now: Now, link: LinkInfo) {
@@ -801,32 +807,38 @@ impl Engine {
             }
         }
 
-        let outage = active
-            .as_ref()
-            .filter(|f| f.kind == FaultKind::Outage && !disconnected);
-        let blocked = match outage {
+        // Where nothing outside ever answered a ping, silence may as well come from a filter. The
+        // web decides which one it is, before anything is claimed.
+        let heard = self.heard_from_outside();
+        let silence = active.as_ref().filter(|f| {
+            let nothing_yet = !heard && f.kind != FaultKind::Delay;
+            !disconnected && (f.kind == FaultKind::Outage || nothing_yet)
+        });
+        let blocked = match silence {
             None => {
                 self.web = Web::default();
                 false
             }
             Some(f) => {
-                if self
-                    .web
-                    .asked_at
-                    .is_none_or(|t| now.mono - t >= WEB_EVERY_MS)
-                {
+                let pause = match self.web.answer {
+                    Some((_, true)) => WEB_AGAIN_MS,
+                    _ => WEB_EVERY_MS,
+                };
+                if self.web.asked_at.is_none_or(|t| now.mono - t >= pause) {
                     self.web.asked_at = Some(now.mono);
                     out.push(Effect::CheckWeb);
                 }
                 // The web answered while pings sent after that still vanished.
-                self.web
-                    .worked_at
-                    .is_some_and(|t| t > f.first_bad && horizon > t)
+                matches!(self.web.answer, Some((at, true)) if at > f.first_bad && horizon > at)
             }
         };
+        let web_failed = matches!(self.web.answer, Some((_, false)));
+        let undecided = silence.is_some() && !heard && !blocked && !web_failed;
+        if blocked || undecided {
+            active = None;
+        }
         if blocked {
             out.extend(self.path_faults.discard().map(incident));
-            active = None;
         } else {
             let changes = self.path_faults.update(now, active.as_ref(), &verdict.over);
             out.extend(changes.into_iter().map(incident));
@@ -834,11 +846,11 @@ impl Engine {
 
         // Without a working line, failed lookups are only a symptom.
         let line_down = active.as_ref().is_some_and(Finding::is_sure);
-        if line_down {
+        if line_down || undecided {
             self.dns.failures = 0;
             self.dns.excused_until = now.mono;
         }
-        let names = (self.dns.failures >= 2 && !line_down).then(|| {
+        let names = (self.dns.failures >= 2).then(|| {
             let sure = self.dns.failures >= 3;
             Finding {
                 kind: FaultKind::Dns,
@@ -865,7 +877,7 @@ impl Engine {
             State::Problem
         } else if active.is_some() {
             State::Uncertain
-        } else if self.has_enough_data(horizon) {
+        } else if self.has_enough_data(horizon) && !undecided {
             State::Healthy
         } else {
             State::Collecting
@@ -886,6 +898,14 @@ impl Engine {
                 self.stations[i].silent = true;
             }
         }
+    }
+
+    /// Whether a public server answered a ping during this run or on the day before.
+    fn heard_from_outside(&self) -> bool {
+        self.stations
+            .iter()
+            .filter(|s| s.target.role == Role::Internet)
+            .any(|s| s.replied || !s.baseline.is_new())
     }
 
     fn has_enough_data(&self, horizon: i64) -> bool {

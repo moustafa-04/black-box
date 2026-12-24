@@ -10,12 +10,10 @@ use blackbox_core::{log, logfile, report};
 use serde::Deserialize;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindowBuilder};
 
 const EVENTS: u32 = 100;
-/// Show the window even if the page never says that it is ready.
-const SHOW_ANYWAY: Duration = Duration::from_secs(4);
 
 struct App {
     monitor: Monitor,
@@ -106,28 +104,17 @@ fn debug_report(app: State<App>) -> String {
     report::write(&app.monitor, &app.folder, &about)
 }
 
-/// The page has drawn its first picture.
-#[tauri::command]
-fn ready(handle: AppHandle, app: State<App>) {
-    log!("window ready after {:?}", app.started.elapsed());
-    show(&handle);
+/// The page shows its first numbers.
+#[tauri::command(async)]
+fn ready(app: State<App>) {
+    log!("page ready after {} ms", app.started.elapsed().as_millis());
 }
 
-/// Opened by hand and not by Tauri, because the page asks for the monitor right away.
+/// Opened by hand and not by Tauri, because the page asks for the monitor right away. The window
+/// appears at once, in the color of the page, and the page follows when the browser has started.
 fn open_window(handle: &AppHandle) -> tauri::Result<()> {
     let config = &handle.config().app.windows[0];
     WebviewWindowBuilder::from_config(handle, config)?.build()?;
-    let handle = handle.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(SHOW_ANYWAY);
-        let hidden = handle
-            .get_webview_window("main")
-            .is_some_and(|w| w.is_visible().is_ok_and(|visible| !visible));
-        if hidden {
-            log!("the page is late, showing the window anyway");
-            show(&handle);
-        }
-    });
     Ok(())
 }
 
@@ -165,6 +152,7 @@ fn main() {
                 folder,
                 started,
             });
+            log!("window opens after {} ms", started.elapsed().as_millis());
             open_window(app.handle())?;
             Ok(())
         })

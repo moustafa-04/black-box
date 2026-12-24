@@ -303,11 +303,49 @@ fn names_not_resolving_is_told_apart_from_the_line() {
 
 #[test]
 fn blocked_pings_are_not_called_an_outage() {
+    // Filtered on this network, or by the provider on the way to the internet.
+    for filter in [Fault::PingsBlocked, Fault::IgnoresPing(Role::Internet)] {
+        let mut world = World::new(23, targets(false, false));
+        world.net.faults.push(filter);
+        let mut states = Vec::new();
+        for _ in 0..360 {
+            world.run(0.25);
+            assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+            states.push(world.engine.snapshot().state);
+        }
+        // It says that it does not know yet, then what is going on, and sticks to that.
+        states.dedup();
+        assert_eq!(states.last(), Some(&State::PingBlocked), "{filter:?}");
+        let before = &states[..states.len() - 1];
+        let waits = |s: &State| matches!(s, State::Waking | State::Collecting);
+        assert!(before.iter().all(waits), "{filter:?}: {states:?}");
+    }
+}
+
+#[test]
+fn pings_that_get_blocked_later_are_told_apart_from_an_outage() {
+    let mut world = after(Fault::PingsBlocked, 20.0);
+    for _ in 0..240 {
+        world.run(0.25);
+        assert_eq!(world.engine.snapshot().state, State::PingBlocked);
+        assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+    }
+}
+
+#[test]
+fn a_line_that_is_dead_from_the_start_is_an_outage() {
     let mut world = World::new(23, targets(false, false));
-    world.net.faults.push(Fault::PingsBlocked);
-    world.run(90.0);
-    assert_eq!(world.engine.snapshot().state, State::PingBlocked);
-    assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+    world.net.faults.push(Fault::Cut(Segment::Provider));
+    world.run(20.0);
+    expect(&world, Segment::Provider, Level::High);
+    let incident = only_incident(&world);
+    assert_eq!(incident.kind, FaultKind::Outage);
+    assert!(incident.start - 1_800_000_000_000 <= 1_100, "{incident:#?}");
+    // Failing names are only a symptom, also while the outage was not certain yet.
+    assert_ne!(
+        world.engine.snapshot().finding.unwrap().kind,
+        FaultKind::Dns
+    );
 }
 
 // ---- Incidents ------------------------------------------------------------------------------

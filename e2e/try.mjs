@@ -40,7 +40,7 @@ setTimeout(() => {
 let browser;
 /** Starts the app and connects to the page inside its window. */
 async function start() {
-  windows.start(program);
+  console.log(`the window is there after ${windows.start(program)} ms`);
   for (let i = 0; ; i++) {
     try {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
@@ -53,6 +53,7 @@ async function start() {
   const context = browser.contexts()[0];
   const page = context.pages()[0] ?? (await context.waitForEvent('page'));
   await page.locator('h1').waitFor();
+  console.log(readLog().match(/.* ready after .*/g)?.at(-1) ?? 'the page is not ready yet');
   return page;
 }
 

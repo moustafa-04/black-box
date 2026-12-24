@@ -1,5 +1,8 @@
 // The few things about Windows that Node cannot do by itself.
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Inherited from PowerShell 7, this would keep the older one from finding its own modules.
 const { PSModulePath: _, ...env } = process.env;
@@ -41,8 +44,21 @@ const asUser = (program, args, wait) => `
     ${wait ? '$process.WaitForExit(60000) | Out-Null' : ''}`;
 
 export const run = (program, args = []) => powershell(asUser(program, args, true));
-/** Without a pipe: the program would inherit it, and this would wait until the program ends. */
-export const start = (program) => powershell(asUser(program, [], false), 'ignore');
+
+/** Returns after how many milliseconds the window was there, if the program did not end first. */
+export function start(program) {
+  const answer = join(tmpdir(), 'opened.txt');
+  const script = `${asUser(program, [], false)}
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $process.HasExited -and -not $process.MainWindowHandle) {
+      Start-Sleep -Milliseconds 10
+      $process.Refresh()
+    }
+    Set-Content -Path '${answer}' -Value $clock.ElapsedMilliseconds`;
+  // The program inherits the output, and reading a pipe would last until the program ends.
+  powershell(script, 'ignore');
+  return Number(readFileSync(answer, 'utf8'));
+}
 
 export const owner = (name) =>
   powershell(`(Get-Process ${name} -IncludeUserName)[0].UserName`).split('\\').pop();
