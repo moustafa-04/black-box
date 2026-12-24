@@ -67,31 +67,62 @@ const asUser = (program, args, wait) => `
 
 export const run = (program, args = []) => powershell(asUser(program, args, true));
 
-const TASKBAR = `[Native.Api]::FindKind('Shell_TrayWnd', [IntPtr]::Zero)`;
-/**
- * Starts the desktop anew. The one of this machine has the rights of an administrator, and Windows
- * lets no ordinary program talk to it. Elsewhere it has no more rights than the app.
- */
-export function restartTaskbar() {
-  const answer = join(tmpdir(), 'taskbar.txt');
-  const script = `${NATIVE}
-    $shell = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
-    Set-ItemProperty $shell AutoRestartShell 0
-    Stop-Process -Force -Name explorer
-    Start-Sleep 2
-    cmd.exe /c "runas.exe /trustlevel:0x20000 /machine:amd64 explorer.exe > ${answer} 2>&1"
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    while (-not [Native.Api]::IsWindowVisible(${TASKBAR})) {
-      if ($clock.Elapsed.TotalSeconds -gt 30) { throw 'the taskbar did not come back' }
-      Start-Sleep -Milliseconds 200
+/** What this machine is, and what it starts at logon instead of the usual desktop. */
+export const describe = () =>
+  powershell(`
+    $windows = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'
+    "$($windows.ProductName) $($windows.DisplayVersion), build $($windows.CurrentBuild).$($windows.UBR)"
+    foreach ($root in 'HKLM:', 'HKCU:') {
+      $key = "$root\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"
+      "$root shell: $((Get-ItemProperty $key -ErrorAction SilentlyContinue).Shell)"
     }
-    Start-Sleep 3`;
-  try {
-    // The desktop inherits the output as well.
-    powershell(script, 'ignore');
-  } catch {
-    throw new Error(`no taskbar: ${readFileSync(answer, 'latin1')}`);
+    $policy = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'
+    "asks before giving more rights: $((Get-ItemProperty $policy).EnableLUA)"
+    $session = (Get-Process -Id $PID).SessionId
+    $all = Get-Process | Where-Object SessionId -eq $session
+    "session $($session): $(($all.Name | Sort-Object -Unique) -join ', ')"`);
+
+const DESKTOP = 'C:\\Windows\\explorer.exe';
+/**
+ * The machines of GitHub have no desktop. The one that gets started here must not run as
+ * administrator, because Windows lets no ordinary program talk to such a one.
+ */
+const WAYS = {
+  'with fewer rights': `cmd.exe /c "runas.exe /trustlevel:0x20000 /machine:amd64 ${DESKTOP}"`,
+  'as the ordinary user': asUser(DESKTOP, [], false),
+  'as administrator': `Start-Process ${DESKTOP}`,
+};
+let ways = Object.keys(WAYS);
+
+/** Starts the desktop, anew if there is one. Returns how. */
+export function startDesktop(photographFailure) {
+  for (const way of ways) {
+    // What it starts inherits the output, and reading a pipe would last until that ends.
+    powershell(
+      `$logon = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
+      Set-ItemProperty $logon Shell explorer.exe
+      Set-ItemProperty $logon AutoRestartShell 0
+      Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+      Start-Sleep 2
+      ${WAYS[way]}`,
+      'ignore',
+    );
+    const isThere = powershell(`${NATIVE}
+      $clock = [Diagnostics.Stopwatch]::StartNew()
+      do {
+        Start-Sleep -Milliseconds 200
+        $taskbar = [Native.Api]::FindKind('Shell_TrayWnd', [IntPtr]::Zero)
+        $isThere = [Native.Api]::IsWindowVisible($taskbar)
+      } until ($isThere -or $clock.Elapsed.TotalSeconds -gt 20)
+      Start-Sleep 3
+      $isThere`);
+    if (isThere === 'True') {
+      ways = [way];
+      return way;
+    }
+    photographFailure(way);
   }
+  throw new Error('there is no taskbar');
 }
 
 /** With whose rights a program runs. */
@@ -278,14 +309,14 @@ export const kill = (name) => powershell(`Stop-Process -Force -Name ${name}`);
 /** What Task Manager shows: private memory in MB, and the share of the whole processor. */
 export function usage(names, seconds) {
   const lines = powershell(`
-    $names = ${names.map((n) => `'${n}'`).join(', ')}
+    $names = @(${names.map((n) => `'${n}'`).join(', ')})
     $spent = { param($name)
       (Get-Process $name | ForEach-Object { $_.TotalProcessorTime.TotalSeconds } |
         Measure-Object -Sum).Sum }
-    $before = $names | ForEach-Object { & $spent $_ }
+    $before = @($names | ForEach-Object { & $spent $_ })
     $clock = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep ${seconds}
-    $after = $names | ForEach-Object { & $spent $_ }
+    $after = @($names | ForEach-Object { & $spent $_ })
     $elapsed = $clock.Elapsed.TotalSeconds * $env:NUMBER_OF_PROCESSORS
     $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process
     for ($i = 0; $i -lt $names.Count; $i++) {

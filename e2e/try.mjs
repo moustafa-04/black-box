@@ -210,10 +210,16 @@ async function kill() {
   await until('it is gone', 5, isGone);
 }
 
-await step('an ordinary desktop', async () => {
-  const before = windows.rights('explorer');
-  windows.restartTaskbar();
-  console.log(`its rights: ${before}, and now ${windows.rights('explorer')}`);
+const startDesktop = () => {
+  const way = windows.startDesktop((failed) =>
+    windows.photograph(join(pictures, `no-desktop-${failed.replaceAll(' ', '-')}.png`)),
+  );
+  console.log(`started ${way}, its rights: ${windows.rights('explorer')}`);
+};
+await step('an ordinary desktop', () => {
+  console.log(windows.describe());
+  startDesktop();
+  windows.photograph(join(pictures, 'desktop.png'));
 });
 
 let known = 0;
@@ -304,7 +310,7 @@ await step('killed, and started on a route that answers', async () => {
 
 await checkIcon(`${NAME}: ممتاز`, 'icon.png');
 
-await step('the desktop starts anew', () => windows.restartTaskbar());
+await step('the desktop starts anew', startDesktop);
 await checkIcon(`${NAME}: ممتاز`);
 
 await step('use of the machine', async () => {
