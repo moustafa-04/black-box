@@ -530,9 +530,10 @@ impl Search<'_> {
         any.then_some(since)
     }
 
-    fn notes(&self, active: Option<&Finding>) -> Vec<Note> {
+    /// Remarks on what is left after `floor`, which no fault explains.
+    fn notes(&self, active: Option<&Finding>, floor: i64) -> Vec<Note> {
         const RECENT_MS: i64 = 40_000;
-        let from = self.horizon - RECENT_MS;
+        let from = (self.horizon - RECENT_MS).max(floor);
         let mut notes = Vec::new();
         let answers = |s: &Station| {
             let c = s.window.counts(Kind::Loss, from, self.horizon);
@@ -649,7 +650,7 @@ pub fn judge(stations: &[Station], horizon: i64, floor: i64) -> Verdict {
         }
         verdict.active = Some(finding);
     }
-    verdict.notes = search.notes(verdict.active.as_ref());
+    verdict.notes = search.notes(verdict.active.as_ref(), verdict.floor);
     verdict
 }
 

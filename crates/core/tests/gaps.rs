@@ -162,4 +162,13 @@ fn an_unplugged_cable_is_known_at_once() {
     assert_eq!(finding.segments, vec![Segment::PcRouter]);
     assert_eq!(finding.hint, Some(Hint::Cut));
     assert!((finding.since - unplugged).abs() < 100);
+
+    // Plugged in again so soon that only a packet or two were lost. They are explained.
+    world.engine.on_link(world.now, LinkInfo::default());
+    world.net.faults.clear();
+    world.run(20.0);
+    let snapshot = world.engine.snapshot();
+    assert_eq!(snapshot.state, State::Healthy);
+    assert!(snapshot.notes.is_empty(), "{:?}", snapshot.notes);
+    assert_eq!(world.incidents.len(), 1);
 }

@@ -394,6 +394,36 @@ fn a_new_fault_is_not_confused_with_the_previous_one() {
 }
 
 #[test]
+fn a_fault_that_is_over_leaves_no_remarks_behind() {
+    let faults = [
+        Fault::Cut(Segment::PcRouter),
+        Fault::Cut(Segment::RouterProvider),
+        Fault::Loss(Segment::RouterProvider, 0.3),
+        Fault::Delay(Segment::Provider, 60.0),
+    ];
+    for fault in faults {
+        let mut world = World::new(31, targets(false, true));
+        world.net.stray_loss = 0.0;
+        world.run(120.0);
+        world.run_with(fault, 20.0);
+        let mut healthy = 0;
+        for _ in 0..60 {
+            world.run(1.0);
+            let snapshot = world.engine.snapshot();
+            if snapshot.state == State::Healthy {
+                healthy += 1;
+                assert!(
+                    snapshot.notes.is_empty(),
+                    "{fault:?}: {:#?}",
+                    snapshot.notes
+                );
+            }
+        }
+        assert!(healthy > 45, "{fault:?}: healthy for {healthy} s only");
+    }
+}
+
+#[test]
 fn a_two_second_dropout_is_caught_in_match_mode() {
     let mut world = World::new(37, targets(false, false));
     world.net.stray_loss = 0.0;
