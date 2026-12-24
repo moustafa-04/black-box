@@ -48,7 +48,7 @@ let browser;
 let page;
 /** Starts the app and connects to the page inside its window. */
 async function start() {
-  console.log(`the window is there after ${windows.start(program)} ms`);
+  console.log(`the window is there after ${windows.start(program, NAME)} ms`);
   for (let i = 0; ; i++) {
     try {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
@@ -68,9 +68,9 @@ async function start() {
   console.log(readLog().match(/.* ready after .*/g)?.at(-1) ?? 'the page is not ready yet');
 }
 
-async function stop(how) {
+async function stop(how, what) {
   await browser.close();
-  how('blackbox');
+  how(what);
   for (let i = 0; windows.count('blackbox') > 0; i++) {
     assert(i < 25, 'the app is still running');
     await sleep(200);
@@ -91,10 +91,10 @@ async function waitForHeadline(wanted, seconds) {
   }
 }
 
-async function waitForEvent(wanted, seconds) {
+async function waitForEvent(wanted, seconds, matches = () => true) {
   const end = Date.now() + seconds * 1_000;
   let seen;
-  while (!(seen = await events()).some((e) => e.includes(wanted))) {
+  while (!(seen = await events()).some((e) => e.includes(wanted) && matches(e))) {
     assert(Date.now() < end, `waited for "${wanted}", but the events are ${JSON.stringify(seen)}`);
     await sleep(500);
   }
@@ -147,15 +147,16 @@ await step('pings are blocked here, although web pages open', async () => {
 });
 
 await step('starting it twice shows the same window', async () => {
-  windows.minimize('blackbox');
-  windows.start(program);
-  await sleep(1_000);
+  windows.minimize(NAME);
+  assert.equal(windows.isMinimized(NAME), true);
+  windows.start(program, NAME);
+  await sleep(1_500);
   assert.equal(windows.count('blackbox'), 1);
-  assert.equal(windows.isMinimized('blackbox'), false, 'the window did not come back');
+  assert.equal(windows.isMinimized(NAME), false, 'the window did not come back');
 });
 
 await step('killed, and started on a route that answers', async () => {
-  await stop(windows.kill);
+  await stop(windows.kill, 'blackbox');
   useLocalRoute();
   await start();
   await waitForHeadline('ممتاز', 20);
@@ -167,14 +168,12 @@ await step('killed, and started on a route that answers', async () => {
 
 await step('use of the machine', async () => {
   const measure = (what) =>
-    console.log(
-      `${what}: the app ${windows.usage('blackbox', 15)}; its page ${windows.usage('msedgewebview2', 15)}`,
-    );
+    console.log(`${what}: ${windows.usage(['blackbox', 'msedgewebview2'], 20)}`);
   measure('window open');
-  windows.minimize('blackbox');
+  windows.minimize(NAME);
   await sleep(2_000);
   measure('minimized');
-  windows.restore('blackbox');
+  windows.restore(NAME);
   await page.getByRole('switch').click();
   await sleep(2_000);
   assert.equal(await page.getByRole('switch').isChecked(), true);
@@ -197,15 +196,21 @@ await step('frozen for 8 seconds, like a computer that sleeps without notice', a
 
 await step('the network cable is pulled for 12 seconds', async () => {
   windows.unplug(12);
+  const outage = 'انقطاع بين جهازك والراوتر';
+  const running = (event) => event.includes('مستمر');
   await waitForHeadline('جهازك غير متصل بالشبكة', 15);
+  await waitForEvent(outage, 2, running);
+  await sleep(3_000);
   await save('unplugged.png');
+  const said = await page.locator('.verdict').innerText();
+  assert.match(said, /الكبل مفصول/);
   await waitForHeadline('ممتاز', 60);
-  await waitForEvent('انقطاع بين جهازك والراوتر', 20);
+  await waitForEvent(outage, 2, (event) => !running(event));
   await save('plugged-in-again.png');
   console.log(await events());
 });
 
-await step('closed with its button', () => stop(windows.close));
+await step('closed with its button', () => stop(windows.close, NAME));
 
 await step('started once more', start);
 

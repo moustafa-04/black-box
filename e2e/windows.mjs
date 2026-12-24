@@ -17,6 +17,21 @@ export function powershell(script, output = 'pipe') {
   return execFileSync('powershell.exe', args, options)?.trim();
 }
 
+const NATIVE = `
+  Add-Type -Namespace Native -Name Api -MemberDefinition @'
+    [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
+    [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindow(IntPtr kind, string title);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
+'@;`;
+/** The app has invisible helper windows too, so only the title tells which one is meant. */
+const find = (title) => `[Native.Api]::FindWindow([IntPtr]::Zero, '${title}')`;
+
 const USER = 'tester';
 const PASSWORD = 'Only-On-A-Throwaway-Machine-1';
 
@@ -46,13 +61,13 @@ const asUser = (program, args, wait) => `
 export const run = (program, args = []) => powershell(asUser(program, args, true));
 
 /** Returns after how many milliseconds the window was there, if the program did not end first. */
-export function start(program) {
+export function start(program, title) {
   const answer = join(tmpdir(), 'opened.txt');
-  const script = `${asUser(program, [], false)}
+  const script = `${NATIVE}
+    ${asUser(program, [], false)}
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    while (-not $process.HasExited -and -not $process.MainWindowHandle) {
+    while (-not $process.HasExited -and -not [Native.Api]::IsWindowVisible(${find(title)})) {
       Start-Sleep -Milliseconds 10
-      $process.Refresh()
     }
     Set-Content -Path '${answer}' -Value $clock.ElapsedMilliseconds`;
   // The program inherits the output, and reading a pipe would last until the program ends.
@@ -80,14 +95,6 @@ export const processes = () =>
       LogName = 'Application'; Level = 1, 2; StartTime = (Get-Date).AddMinutes(-5)
     } | ForEach-Object Message`);
 
-const NATIVE = `
-  Add-Type -Namespace Native -Name Api -MemberDefinition @'
-    [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
-    [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr process);
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
-    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
-'@;`;
-
 export const freeze = (name, seconds) =>
   powershell(`${NATIVE}
     $handle = (Get-Process ${name})[0].Handle
@@ -95,40 +102,44 @@ export const freeze = (name, seconds) =>
     Start-Sleep ${seconds}
     [Native.Api]::NtResumeProcess($handle) | Out-Null`);
 
-const show = (name, command) =>
+const show = (title, command) =>
+  powershell(`${NATIVE} [Native.Api]::ShowWindow(${find(title)}, ${command}) | Out-Null`);
+export const minimize = (title) => show(title, 6);
+export const restore = (title) => show(title, 9);
+export const isMinimized = (title) =>
+  powershell(`${NATIVE} [Native.Api]::IsIconic(${find(title)})`) === 'True';
+
+/** Asks the window to close, like the button in its corner. */
+export const close = (title) =>
   powershell(`${NATIVE}
-    [Native.Api]::ShowWindow((Get-Process ${name})[0].MainWindowHandle, ${command}) | Out-Null`);
-export const minimize = (name) => show(name, 6);
-export const restore = (name) => show(name, 9);
-export const isMinimized = (name) =>
-  powershell(`${NATIVE}
-    [Native.Api]::IsIconic((Get-Process ${name})[0].MainWindowHandle)`) === 'True';
+    [Native.Api]::PostMessage(${find(title)}, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null`);
 
 export const count = (name) =>
   Number(powershell(`@(Get-Process ${name} -ErrorAction SilentlyContinue).Count`));
 
-/** Asks the window to close, like the button in its corner. */
-export const close = (name) => powershell(`(Get-Process ${name})[0].CloseMainWindow() | Out-Null`);
-
 export const kill = (name) => powershell(`Stop-Process -Force -Name ${name}`);
 
 /** What Task Manager shows: private memory in MB, and the share of the whole processor. */
-export function usage(name, seconds) {
-  const [memory, cpu] = powershell(`
-    $before = (Get-Process ${name} | Measure-Object -Sum { $_.TotalProcessorTime.TotalSeconds }).Sum
+export function usage(names, seconds) {
+  const lines = powershell(`
+    $names = ${names.map((n) => `'${n}'`).join(', ')}
+    $spent = { param($name)
+      (Get-Process $name | ForEach-Object { $_.TotalProcessorTime.TotalSeconds } |
+        Measure-Object -Sum).Sum }
+    $before = $names | ForEach-Object { & $spent $_ }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep ${seconds}
-    $after = (Get-Process ${name} | Measure-Object -Sum { $_.TotalProcessorTime.TotalSeconds }).Sum
-    $elapsed = $clock.Elapsed.TotalSeconds
-    $memory = (Get-CimInstance Win32_PerfRawData_PerfProc_Process |
-      Where-Object { $_.Name -like '${name}*' } |
-      Measure-Object -Sum WorkingSetPrivate).Sum
-    $memory / 1MB
-    100 * ($after - $before) / $elapsed / $env:NUMBER_OF_PROCESSORS
-  `)
-    .split(/\s+/)
-    .map(Number);
-  return `${memory.toFixed(1)} MB, ${cpu.toFixed(2)}% CPU`;
+    $after = $names | ForEach-Object { & $spent $_ }
+    $elapsed = $clock.Elapsed.TotalSeconds * $env:NUMBER_OF_PROCESSORS
+    $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process
+    for ($i = 0; $i -lt $names.Count; $i++) {
+      $name = $names[$i]
+      $memory = $all | Where-Object Name -like "$name*" | Measure-Object -Sum WorkingSetPrivate
+      '{0}: {1:n1} MB, {2:n2}% CPU' -f $name, ($memory.Sum / 1MB),
+        (100 * ($after[$i] - $before[$i]) / $elapsed)
+    }
+  `);
+  return lines.split(/\r?\n/).join('; ');
 }
 
 /** Takes the network away for a while, and returns at once. */
