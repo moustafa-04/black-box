@@ -100,7 +100,7 @@
           )})
         </p>
       {/if}
-      {#each status.headline.details as line (line)}<p>{line}</p>{/each}
+      {#each status.headline.details as line}<p>{line}</p>{/each}
       {#if missed > 3}<p class="warn">توقّف القياس عن الرد. أغلق البرنامج وافتحه من جديد.</p>{/if}
       {#if status.storage_error}
         <p class="warn">التخزين لا يعمل، والقياسات لن تُحفظ: <bdi>{status.storage_error}</bdi></p>

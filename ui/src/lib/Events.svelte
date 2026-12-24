@@ -22,10 +22,10 @@
 {#if rows.length === 0}
   <p class="empty">لم يُسجَّل شيء حتى الآن.</p>
 {:else}
-  {#each days as group (group.name)}
+  {#each days as group}
     <h3>{group.name}</h3>
     <ul>
-      {#each group.rows as row (`${row.start}-${row.level}`)}
+      {#each group.rows as row}
         <li>
           <span class="time">{clock(row.start)}</span>
           <Mark

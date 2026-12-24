@@ -123,7 +123,7 @@
   {/if}
 
   <ol>
-    {#each rows as row (row.address ?? row.ttl)}
+    {#each rows as row (row)}
       <li>
         {#if row.address === null}
           <span class="hidden">هنا جهاز لا يكشف عن نفسه، فلا يمكن قياسه وحده.</span>

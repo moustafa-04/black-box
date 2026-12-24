@@ -88,6 +88,13 @@ pub fn trace(
     if let (Some(first), Some(gateway)) = (hops.first_mut(), gateway) {
         first.address.get_or_insert(gateway);
     }
+    // Some routers let a packet pass whose TTL has run out, and then show up twice.
+    let mut seen = Vec::new();
+    hops.retain(|hop| {
+        let new = !seen.contains(&hop.address);
+        seen.extend(hop.address.map(Some));
+        new
+    });
     // Without an answer from the far end, the tail is just silence.
     while hops.len() > 1 && hops.last().is_some_and(|h| h.address.is_none()) {
         hops.pop();
@@ -252,6 +259,20 @@ mod tests {
         );
         assert_eq!(route.hops[1].address, None);
         assert_eq!(suggest(&route)[1].address, UPSTREAM);
+    }
+
+    #[test]
+    fn a_device_that_shows_up_twice_is_listed_once() {
+        let route = trace(
+            &path(&[ROUTER, ROUTER, MIKROTIK, UPSTREAM, UPSTREAM], &[], &[]),
+            Some(ROUTER),
+        );
+        let hops: Vec<_> = route.hops.iter().map(|h| (h.ttl, h.address)).collect();
+        assert_eq!(
+            hops,
+            [(1, Some(ROUTER)), (3, Some(MIKROTIK)), (4, Some(UPSTREAM))]
+        );
+        assert_eq!(suggest(&route)[1].address, MIKROTIK);
     }
 
     #[test]
