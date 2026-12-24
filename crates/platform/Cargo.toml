@@ -1,0 +1,24 @@
+[package]
+name = "blackbox-platform"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Pings, name lookups, link state and sleep on Windows, without administrator rights"
+
+[dependencies]
+blackbox-core = { path = "../core" }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_Dns",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_IO",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+]
