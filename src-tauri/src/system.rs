@@ -4,7 +4,7 @@
 use blackbox_core::log;
 
 /// The uninstaller removes the entry with this name.
-const NAME: &str = "الصندوق الأسود";
+pub const NAME: &str = "الصندوق الأسود";
 /// Tells the app to start without a window.
 pub const BACKGROUND: &str = "--background";
 

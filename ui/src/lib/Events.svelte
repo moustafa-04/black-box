@@ -44,7 +44,7 @@
             </span>
             <span class="length">
               {row.end === null
-                ? `مستمر منذ ${duration(now - row.start)}`
+                ? `مستمر منذ ${duration(now - row.start, true)}`
                 : duration(row.end - row.start)}
             </span>
             <span class="time">{clock(row.start)}</span>

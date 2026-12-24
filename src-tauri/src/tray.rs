@@ -1,5 +1,6 @@
 //! The icon beside the clock. It follows the monitor whether the window is open or not.
 
+use crate::system::NAME;
 use crate::{icon, window, App};
 use blackbox_core::log;
 use blackbox_core::text_ar::Tone;
@@ -28,7 +29,8 @@ pub fn create(handle: &AppHandle) -> tauri::Result<()> {
     };
     let tray = TrayIconBuilder::with_id("main")
         .icon(picture(&waiting))
-        .tooltip(tooltip(&waiting))
+        // Windows 11 keeps reading out the first thing that the icon said, before what it says now.
+        .tooltip(NAME)
         .show_menu_on_left_click(false)
         .show_menu_on_right_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -133,11 +135,7 @@ fn picture(face: &Face) -> Image<'static> {
 }
 
 fn tooltip(face: &Face) -> String {
-    let what = if face.simulated {
-        "محاكاة"
-    } else {
-        "الصندوق الأسود"
-    };
+    let what = if face.simulated { "محاكاة" } else { NAME };
     format!("{what}: {}", face.sentence)
 }
 

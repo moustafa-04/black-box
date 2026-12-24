@@ -104,8 +104,11 @@ fn main() {
     let started = Instant::now();
     let in_background = std::env::args().any(|a| a == system::BACKGROUND);
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|handle, _, _| {
-            window::show(handle);
+        .plugin(tauri_plugin_single_instance::init(|handle, args, _| {
+            // Nobody asks for the window when Windows starts the app.
+            if !args.iter().any(|a| a == system::BACKGROUND) {
+                window::show(handle);
+            }
         }))
         .setup(move |app| {
             let folder = app.path().app_local_data_dir()?;

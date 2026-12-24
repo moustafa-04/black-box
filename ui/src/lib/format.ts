@@ -8,12 +8,12 @@ const MINUTES: Forms = ['دقيقة', 'دقيقتان', 'دقائق', 'دقيق�
 const HOURS: Forms = ['ساعة', 'ساعتان', 'ساعات', 'ساعة'];
 const DAYS: Forms = ['يوم', 'يومان', 'أيام', 'يومًا'];
 
-function counted(n: number, [one, two, few, many]: Forms): string {
+function counted(n: number, [one, two, few, many]: Forms, inside: boolean): string {
   switch (plural.select(n)) {
     case 'one':
       return one;
     case 'two':
-      return two;
+      return inside ? two.replace(/ان$/, 'ين') : two;
     case 'few':
       return `${n} ${few}`;
     default:
@@ -21,8 +21,11 @@ function counted(n: number, [one, two, few, many]: Forms): string {
   }
 }
 
-/** The two largest units, e.g. "3 دقائق و20 ثانية". */
-export function duration(ms: number): string {
+/**
+ * The two largest units, e.g. "3 دقائق و20 ثانية". Inside a sentence, after "منذ" or "استمرت", two of
+ * a kind end differently than on their own.
+ */
+export function duration(ms: number, inside = false): string {
   const total = Math.round(ms / 1000);
   if (total < 1) return 'أقل من ثانية';
   const parts: [number, Forms][] = [
@@ -35,7 +38,7 @@ export function duration(ms: number): string {
   return parts
     .slice(first, first + 2)
     .filter(([n]) => n > 0)
-    .map(([n, forms]) => counted(n, forms))
+    .map(([n, forms]) => counted(n, forms, inside))
     .join(' و');
 }
 

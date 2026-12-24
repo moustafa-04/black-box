@@ -165,9 +165,11 @@
             <!-- Windows itself says when there is no connection. -->
             {#if status.state !== 'disconnected'}<Confidence level={status.finding.level} />{/if}
             {#if status.state === 'settling' && status.finding.until}
-              <span>استمرت {duration(status.finding.until - status.finding.since)}</span>
+              <span>استمرت {duration(status.finding.until - status.finding.since, true)}</span>
             {:else}
-              <span class={{ long: outage }}>منذ {duration(status.at - status.finding.since)}</span>
+              <span class={{ long: outage }}>
+                منذ {duration(status.at - status.finding.since, true)}
+              </span>
             {/if}
             <span>بدأت {clock(status.finding.since)}</span>
           </p>

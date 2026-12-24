@@ -53,14 +53,15 @@ async function step(name, work) {
   }
 }
 /** Looks at the icon beside the clock. Nothing else has to wait for that. */
-const checkIcon = (says, picture) =>
+const checkIcon = (says, picture, seconds = 15) =>
   step(`the icon: ${says}`, async () => {
     let seen;
-    const end = Date.now() + 15_000;
-    while ((seen = windows.iconSays()) !== says) {
-      assert(Date.now() < end, `the icon says "${seen}"`);
+    const began = Date.now();
+    while (!(seen = windows.iconSays()).endsWith(says)) {
+      assert(Date.now() < began + seconds * 1_000, `the icon says "${seen}"`);
     }
-    if (picture) windows.photograph(join(pictures, picture));
+    console.log(`"${seen}" after ${((Date.now() - began) / 1_000).toFixed(1)} s`);
+    windows.photograph(join(pictures, picture));
   });
 setTimeout(() => {
   console.log('This takes far too long.');
@@ -304,7 +305,8 @@ await step('killed, and started on a route that answers', async () => {
 await checkIcon(`${NAME}: ممتاز`, 'icon.png');
 
 await step('the desktop starts anew', () => console.log(windows.startDesktop()));
-await checkIcon(`${NAME}: ممتاز`);
+// The taskbar shows itself long before it takes icons.
+await checkIcon(`${NAME}: ممتاز`, 'icon-again.png', 90);
 
 await step('use of the machine', async () => {
   await toggle('وضع المباراة').click();
@@ -404,6 +406,7 @@ await step('the network cable is pulled for 25 seconds', async () => {
   console.log(await events());
 });
 
+const END = 'إنهاء البرنامج وإيقاف القياس';
 let closed;
 await step('closing the window explains itself once, and the measurements go on', async () => {
   windows.close(NAME);
@@ -422,8 +425,15 @@ await step('closing the window explains itself once, and the measurements go on'
 });
 
 await step('the menu of the icon', async () => {
-  console.log(windows.openMenu());
+  const offers = windows.openMenu();
   windows.photograph(join(pictures, 'menu.png'));
+  assert.deepEqual(offers, [
+    `${NAME}: ممتاز`,
+    `افتح ${NAME}`,
+    'وضع المباراة',
+    'التشغيل مع ويندوز',
+    END,
+  ]);
   windows.choose('وضع المباراة');
   await sleep(2_000);
   measure('match mode, in the background', ['blackbox']);
@@ -448,7 +458,7 @@ await step('closed without a question, and ended from the menu', async () => {
   await browser.close();
   assert.equal(windows.count('blackbox'), 1);
   windows.openMenu();
-  windows.choose('إنهاء البرنامج');
+  windows.choose(END);
   await until('it is gone', 5, isGone);
 });
 
@@ -465,7 +475,7 @@ await step('started by Windows while the taskbar is busy, it stays in the backgr
   console.log(lastInLog('in the background'));
   await sleep(6_000);
 });
-await checkIcon(`${NAME}: ممتاز`);
+await checkIcon(`${NAME}: ممتاز`, 'icon-late.png', 40);
 
 await step('uninstalled while it runs', async () => {
   // The uninstaller moves itself away first, so it returns before it is done.

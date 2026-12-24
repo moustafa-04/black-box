@@ -97,7 +97,7 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
     };
     if snapshot.gateway_changed && snapshot.state != State::Disconnected {
         details.push(
-            "جهازك يستخدم الآن راوتر أو VPN غير الذي حفظته، فأعد فحص المسار إذا كان التغيير دائمًا."
+            "جهازك يستخدم الآن راوترًا أو VPN غير الذي حفظته، فأعد فحص المسار إذا كان التغيير دائمًا."
                 .to_owned(),
         );
     }
@@ -187,7 +187,7 @@ fn explain(finding: &FindingView) -> Vec<String> {
         (_, [Provider | Game]) if flaps => None,
         _ if flaps => Some("هذا يشبه كبلًا مرتخيًا، أو جهازًا على الطريق يعيد التشغيل."),
         (Some(Hint::Cut), [RouterProvider | MiddleProvider]) => {
-            Some("قد يكون الكبل مفصولًا، أو الراوتر الوسيط أو جهاز المزوّد نفسه مطفأ.")
+            Some("قد يكون الكبل مفصولًا، أو الراوتر الوسيط أو جهاز المزوّد نفسه مطفأً.")
         }
         (Some(Hint::WeakLink), [Provider | Game]) | (Some(Hint::Congestion), [Game]) => None,
         (Some(Hint::WeakLink), _) => {
@@ -392,7 +392,7 @@ pub fn scenario(scenario: Scenario) -> &'static str {
         Scenario::RouterLoss => "ضعف قبل الراوتر",
         Scenario::CableWeak => "كبل ضعيف",
         Scenario::CableBusy => "ضغط على الخط",
-        Scenario::CableFlaps => "كبل يقطع ويعود",
+        Scenario::CableFlaps => "كبل مرتخٍ",
         Scenario::CableCut => "كبل مقطوع",
         Scenario::ProviderSlow => "بطء عند المزوّد",
         Scenario::ProviderCut => "انقطاع عند المزوّد",

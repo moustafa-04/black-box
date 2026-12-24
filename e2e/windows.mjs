@@ -28,11 +28,51 @@ const NATIVE = `
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")]
-    public static extern IntPtr FindKind(string kind, IntPtr title);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint what, int x, int y, int data, IntPtr extra);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string title);
+    // There can be hidden ones of the same kind.
+    public static IntPtr FindVisible(string kind) {
+      var window = IntPtr.Zero;
+      do window = FindWindowEx(IntPtr.Zero, window, kind, null);
+      while (window != IntPtr.Zero && !IsWindowVisible(window));
+      return window;
+    }
+
+    public struct Area {
+      public int X, Y, Right, Bottom;
+      public int Width { get { return Right - X; } }
+      public int Height { get { return Bottom - Y; } }
+    }
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetMenuString(
+      IntPtr menu, uint entry, System.Text.StringBuilder text, int size, uint how);
+    [DllImport("user32.dll")]
+    static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint entry, out Area area);
+    static IntPtr MenuIn(IntPtr window) {
+      return SendMessage(window, 0x1E1, IntPtr.Zero, IntPtr.Zero);
+    }
+    public static string[] Entries(IntPtr window) {
+      var menu = MenuIn(window);
+      var entries = new string[GetMenuItemCount(menu)];
+      for (uint i = 0; i < entries.Length; i++) {
+        var text = new System.Text.StringBuilder(200);
+        GetMenuString(menu, i, text, text.Capacity, 0x400);
+        entries[i] = text.ToString();
+      }
+      return entries;
+    }
+    public static Area PlaceOf(IntPtr window, uint entry) {
+      Area area;
+      GetMenuItemRect(window, MenuIn(window), entry, out area);
+      return area;
+    }
 '@;`;
 /** The app has invisible helper windows too, so only the title tells which one is meant. */
 const find = (title) => `[Native.Api]::FindWindow([IntPtr]::Zero, '${title}')`;
@@ -195,8 +235,8 @@ const EYES = `${NATIVE}
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
   function Look($kinds) {
     foreach ($kind in $kinds) {
-      $window = [Native.Api]::FindKind($kind, [IntPtr]::Zero)
-      if (-not [Native.Api]::IsWindowVisible($window)) { continue }
+      $window = [Native.Api]::FindVisible($kind)
+      if ($window -eq [IntPtr]::Zero) { continue }
       [Windows.Automation.AutomationElement]::FromHandle($window).FindAll('Descendants',
         [Windows.Automation.Condition]::TrueCondition) | Where-Object { -not $_.Current.IsOffscreen }
     }
@@ -204,19 +244,18 @@ const EYES = `${NATIVE}
   function Named($kinds, $pattern) {
     Look $kinds | Where-Object { $_.Current.Name -match $pattern } | Select-Object -First 1
   }
-  function Click($thing, $down, $up) {
-    $at = $thing.Current.BoundingRectangle
-    [Native.Api]::SetCursorPos($at.X + $at.Width / 2, $at.Y + $at.Height / 2) | Out-Null
+  function Click($area, $down, $up) {
+    [Native.Api]::SetCursorPos($area.X + $area.Width / 2, $area.Y + $area.Height / 2) | Out-Null
     Start-Sleep -Milliseconds 150
     $down, $up | ForEach-Object { [Native.Api]::mouse_event($_, 0, 0, 0, [IntPtr]::Zero) }
   }
-  function LeftClick($thing) { Click $thing 2 4 }
-  function RightClick($thing) { Click $thing 8 16 }`;
+  function LeftClick($thing) { Click $thing.Current.BoundingRectangle 2 4 }
+  function RightClick($thing) { Click $thing.Current.BoundingRectangle 8 16 }`;
 
 /** The icon beside the clock, or behind the arrow there, where Windows puts new ones. */
 const SEEK_ICON = `${EYES}
   $places = 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'
-  $mine = '^(الصندوق الأسود|محاكاة):'
+  $mine = '(الصندوق الأسود|محاكاة): '
   $icon = Named $places $mine
   if (-not $icon) {
     $arrow = Named 'Shell_TrayWnd' 'hidden icons|chevron'
@@ -226,7 +265,10 @@ const SEEK_ICON = `${EYES}
 const ICON = `${SEEK_ICON}
   if ($none) { throw $none }`;
 
-/** What appears when the mouse rests on the icon, or what is there instead of it. */
+/**
+ * What a screen reader says about the icon, or what is there instead of it. It ends with what appears
+ * when the mouse rests there.
+ */
 export const iconSays = () =>
   powershell(`${SEEK_ICON} if ($none) { $none } else { $icon.Current.Name }`);
 
@@ -234,16 +276,22 @@ export const iconSays = () =>
 export const openWithIcon = (title) =>
   Number(powershell(`${ICON} LeftClick $icon ${untilVisible(title)} $clock.ElapsedMilliseconds`));
 
-const MENU = "'#32768'";
+/** The menu that is open. */
+const MENU = `
+  $menu = [Native.Api]::FindVisible('#32768')
+  if ($menu -eq [IntPtr]::Zero) { throw 'there is no menu' }
+  $entries = [Native.Api]::Entries($menu)`;
+
 /** Opens the menu of the icon, and returns what it offers. */
 export const openMenu = () =>
-  powershell(`${ICON} RightClick $icon; Start-Sleep 1; (Look ${MENU}).Current.Name`).split(/\r?\n/);
+  powershell(`${ICON} RightClick $icon; Start-Sleep 1; ${MENU}
+    $entries | Where-Object { $_ }`).split(/\r?\n/);
 
 export const choose = (entry) =>
-  powershell(`${EYES}
-    $entry = Named ${MENU} '^${entry}'
-    if (-not $entry) { throw 'the menu does not offer that' }
-    LeftClick $entry`);
+  powershell(`${EYES} ${MENU}
+    $place = [Array]::IndexOf($entries, '${entry}')
+    if ($place -lt 0) { throw "the menu offers only $($entries -join '; ')" }
+    Click ([Native.Api]::PlaceOf($menu, $place)) 2 4`);
 
 export const kill = (name) => powershell(`Stop-Process -Force -Name ${name}`);
 
