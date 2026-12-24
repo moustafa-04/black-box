@@ -4,11 +4,14 @@ import { execFileSync } from 'node:child_process';
 // Inherited from PowerShell 7, this would keep the older one from finding its own modules.
 const { PSModulePath: _, ...env } = process.env;
 
-export function powershell(script) {
+export function powershell(script, output = 'pipe') {
   const quiet = '$ProgressPreference = "SilentlyContinue"; $ErrorActionPreference = "Stop";';
   const utf8 = '[Console]::OutputEncoding = [Text.Encoding]::UTF8;';
-  const args = ['-NoProfile', '-NonInteractive', '-Command', `${quiet}${utf8}${script}`];
-  return execFileSync('powershell.exe', args, { encoding: 'utf8', env }).trim();
+  // The app belongs to another user, whose programs even an administrator cannot open like this.
+  const debug = '[Diagnostics.Process]::EnterDebugMode();';
+  const args = ['-NoProfile', '-NonInteractive', '-Command', quiet + utf8 + debug + script];
+  const options = { encoding: 'utf8', env, timeout: 90_000, stdio: ['ignore', output, output] };
+  return execFileSync('powershell.exe', args, options)?.trim();
 }
 
 const USER = 'tester';
@@ -38,7 +41,8 @@ const asUser = (program, args, wait) => `
     ${wait ? '$process.WaitForExit(60000) | Out-Null' : ''}`;
 
 export const run = (program, args = []) => powershell(asUser(program, args, true));
-export const start = (program) => powershell(asUser(program, [], false));
+/** Without a pipe: the program would inherit it, and this would wait until the program ends. */
+export const start = (program) => powershell(asUser(program, [], false), 'ignore');
 
 export const owner = (name) =>
   powershell(`(Get-Process ${name} -IncludeUserName)[0].UserName`).split('\\').pop();

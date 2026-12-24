@@ -19,7 +19,13 @@ const startMenu = join(profile, 'AppData/Roaming/Microsoft/Windows/Start Menu/Pr
 mkdirSync(pictures, { recursive: true });
 windows.openWebViews(PORT);
 
-const step = (text) => console.log(`\n== ${text}`);
+const born = Date.now();
+const step = (text) =>
+  console.log(`\n== ${text} (after ${Math.round((Date.now() - born) / 1_000)} s)`);
+setTimeout(() => {
+  console.error('This takes far too long.');
+  process.exit(1);
+}, 9 * 60_000).unref();
 
 let browser;
 /** Starts the app and connects to the page inside its window. */
