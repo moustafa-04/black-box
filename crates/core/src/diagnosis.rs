@@ -146,8 +146,9 @@ pub struct Finding {
     pub level: Level,
     /// How strongly the measurements speak for a fault. It grows as data comes in.
     pub evidence: f64,
-    /// Share of bad results at the affected targets.
+    /// Share of lost or late packets at the affected targets while the fault lasts.
     pub rate: f64,
+    /// How much later than usual the replies came. When it is a delay, only the late ones count.
     pub added_us: Option<u32>,
     pub hint: Option<Hint>,
     /// Monotonic send times of the first and last bad packet.
@@ -381,16 +382,28 @@ fn is_no_chance(good_in_row: usize, bad: usize, total: usize) -> bool {
     (1.0 - rate).powi(good_in_row as i32) < RUN_BY_CHANCE
 }
 
-/// When a fault began, given all results in the order they were sent, each with whether it was bad.
-/// A single packet that got lost long before the others is not a part of it.
-fn beginning(results: &[(i64, bool)]) -> Option<i64> {
+/// When a fault most likely began, given all results in the order they were sent, each with whether
+/// it was bad. A single packet that got lost long before the others is not a part of it.
+fn beginning(results: &[(i64, bool)], kind: Kind) -> Option<i64> {
+    // Most healthy lines are far better than they would have to be.
+    let by_chance = background(kind) / 5.0;
     let bad: Vec<usize> = (0..results.len()).filter(|i| results[*i].1).collect();
-    let last = *bad.last()?;
-    let begins = (1..bad.len()).rev().find(|n| {
-        let (before, here) = (bad[n - 1], bad[*n]);
-        is_no_chance(here - before - 1, bad.len() - n, last + 1 - here)
-    });
-    Some(results[bad[begins.unwrap_or(0)]].0)
+    let end = bad.last()? + 1;
+    let begins = (0..bad.len()).max_by(|a, b| {
+        let likelihood = |n: usize| {
+            // The ones before it went wrong by chance.
+            let (lost, good) = (
+                (bad.len() - n) as f64,
+                (end - bad[n] - (bad.len() - n)) as f64,
+            );
+            let share = lost / (lost + good);
+            let during = lost * share.ln() + good * (1.0 - share).max(f64::MIN_POSITIVE).ln();
+            during + n as f64 * by_chance.ln() + (bad[n] - n) as f64 * (1.0 - by_chance).ln()
+        };
+        // The earlier one in doubt.
+        likelihood(*a).total_cmp(&likelihood(*b)).then(b.cmp(a))
+    })?;
+    Some(results[bad[begins]].0)
 }
 
 /// What `Search::find` comes back with.
@@ -622,6 +635,15 @@ impl Search<'_> {
         } else {
             Level::Low
         };
+        // How large it is follows from the time since it began. The first bad packet itself does not
+        // count, because it was picked for being bad.
+        let begun = beginning(&results, kind).unwrap_or(first_bad);
+        let until = if over { last_bad } else { to };
+        let lasted = || {
+            let during = results.iter().filter(|r| (begun..=until).contains(&r.0));
+            during.skip(1).map(|r| r.1)
+        };
+        let rate = lasted().filter(|bad| *bad).count() as f64 / lasted().count().max(1) as f64;
         let finding = Finding {
             kind: fault,
             segments: place.segments,
@@ -629,10 +651,10 @@ impl Search<'_> {
             confidence: place.p_here.min(1.0),
             level,
             evidence,
-            rate: bad.len() as f64 / results.len() as f64,
-            added_us: self.added_latency(&affected, from, to),
+            rate,
+            added_us: self.added_latency(kind, &affected, begun - 1, until),
             hint: None,
-            first_bad: beginning(&results).unwrap_or(first_bad),
+            first_bad: begun,
             last_bad,
             moved: false,
         };
@@ -676,12 +698,17 @@ impl Search<'_> {
         chain.chain(leaves).filter(|s| !s.silent).copied().collect()
     }
 
-    /// How much slower than usual the affected targets answered, at the median.
-    fn added_latency(&self, affected: &[&Station], from: i64, to: i64) -> Option<u32> {
+    /// How much later than usual the affected targets answered, at the median.
+    fn added_latency(&self, kind: Kind, affected: &[&Station], from: i64, to: i64) -> Option<u32> {
         let mut added: Vec<u32> = affected
             .iter()
             .filter_map(|s| {
-                let median = s.window.figures(from, to).median_us?;
+                let sent = s.window.between(from, to);
+                let mut replies: Vec<u32> = sent
+                    .filter(|e| !e.large && (e.late || kind != Kind::Late))
+                    .filter_map(|e| e.rtt_us)
+                    .collect();
+                let median = crate::stats::median(&mut replies)?;
                 Some(median.saturating_sub(s.baseline_us?))
             })
             .collect();

@@ -107,6 +107,29 @@ fn depth(segment: Segment) -> u8 {
     }
 }
 
+/// The round trip in the pretend network when nothing gets in its way.
+fn fastest_ms(role: Role, address: Ipv4Addr) -> f64 {
+    match (role, address) {
+        (Role::Router, _) => 0.5,
+        (Role::Middle, _) => 0.8,
+        (Role::Provider, _) => 1.6,
+        (Role::Game, _) => 65.0,
+        (_, SERVER_B) => 48.0,
+        _ => 40.0,
+    }
+}
+
+/// What small delays add to it on average.
+fn wavers_ms(fastest: f64) -> f64 {
+    0.2 + fastest * 0.02
+}
+
+/// How many microseconds this device usually takes to answer in the pretend network.
+pub fn usual_us(target: &Target) -> u32 {
+    let fastest = fastest_ms(target.role, target.address);
+    ((fastest + wavers_ms(fastest) * std::f64::consts::LN_2) * 1000.0) as u32
+}
+
 fn crosses(role: Role, segment: Segment) -> bool {
     let reach = match role {
         Role::Router => 0,
@@ -131,15 +154,8 @@ impl Network {
 
     /// Round-trip time in microseconds, or `None` when the packet is lost.
     pub fn ping(&mut self, role: Role, address: Ipv4Addr, large: bool) -> Option<u32> {
-        let base = match (role, address) {
-            (Role::Router, _) => 0.5,
-            (Role::Middle, _) => 0.8,
-            (Role::Provider, _) => 1.6,
-            (Role::Game, _) => 65.0,
-            (_, SERVER_B) => 48.0,
-            _ => 40.0,
-        };
-        let mut ms = base + self.rng.exponential(0.2 + base * 0.02);
+        let base = fastest_ms(role, address);
+        let mut ms = base + self.rng.exponential(wavers_ms(base));
         let mut lost = self.rng.unit() < self.stray_loss;
         for fault in self.faults.clone() {
             match fault {

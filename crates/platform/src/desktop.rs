@@ -7,9 +7,10 @@ use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetCursorPos,
-    GetSystemMetrics, PostMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu,
-    MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LAYOUTRTL,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
+    GetSystemMetrics, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
+    SetMenuDefaultItem, TrackPopupMenu, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LAYOUTRTL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
+    WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// The size of an icon beside the clock, in pixels.
@@ -17,6 +18,16 @@ pub fn small_icon_size() -> u32 {
     // SAFETY: no pointers are involved.
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
     u32::try_from(size).ok().filter(|s| *s > 0).unwrap_or(16)
+}
+
+/// Offers an icon to the taskbar once more. `window` is the hidden one behind the icon, which does
+/// this when it hears that the taskbar has started anew.
+pub fn offer_icon_again(window: *mut c_void) {
+    // SAFETY: the message carries no pointers. A window that is gone by now only gives an error.
+    unsafe {
+        let started_anew = RegisterWindowMessageW(w!("TaskbarCreated"));
+        SendMessageW(window as HWND, started_anew, 0, 0);
+    }
 }
 
 /// Gives the title bar this color, so that it belongs to the page. Windows 10 ignores it.

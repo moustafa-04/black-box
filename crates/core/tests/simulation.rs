@@ -61,6 +61,23 @@ fn a_fault_shows_up_under_the_real_names_and_goes_away() {
     assert!(!events.is_empty());
 }
 
+/// Even right after its start, the simulation does not take a slow line for the usual thing.
+#[test]
+fn a_slow_line_stays_as_slow_as_it_is() {
+    let simulation = Simulation::start(&[]);
+    wait_for(&simulation, 5, says("ممتاز"));
+    simulation.play(Scenario::ProviderSlow);
+    wait_for(&simulation, 5, says("المشكلة من المزوّد"));
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_secs(1));
+        simulation.tick(Instant::now());
+        let status = simulation.monitor().status().unwrap();
+        assert_eq!(status.headline.title, "المشكلة من المزوّد");
+        let added = status.snapshot.finding.unwrap().added_ms.unwrap();
+        assert!((added - 120.0).abs() < 25.0, "{added} ms");
+    }
+}
+
 #[test]
 fn a_failing_name_service_is_not_waited_for() {
     let simulation = Simulation::start(&[]);

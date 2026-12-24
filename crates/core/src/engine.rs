@@ -80,7 +80,8 @@ pub struct FindingView {
     pub segments: Vec<Segment>,
     pub level: Level,
     pub confidence: f64,
-    pub loss_pct: f64,
+    /// How many of the packets are lost, or late when it is a delay.
+    pub share_pct: f64,
     pub added_ms: Option<f64>,
     pub hint: Option<Hint>,
     /// Wall-clock milliseconds.
@@ -960,7 +961,7 @@ fn view(now: Now, f: &Finding) -> FindingView {
         segments: f.segments.clone(),
         level: f.level,
         confidence: f.confidence,
-        loss_pct: f.rate * 100.0,
+        share_pct: f.rate * 100.0,
         added_ms: f.added_us.map(|us| f64::from(us) / 1000.0),
         hint: f.hint,
         since: now.wall_at(f.first_bad),

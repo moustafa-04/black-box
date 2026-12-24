@@ -7,7 +7,7 @@ use crate::diagnosis::Segment;
 use crate::model::{Role, Target};
 use crate::runner::{Events, Monitor, Storage};
 use crate::schedule::Mode;
-use crate::sim::{targets, Fault, Pretend};
+use crate::sim::{targets, usual_us, Fault, Pretend};
 use crate::text_ar;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -202,8 +202,10 @@ impl Stage {
             Setup::Nothing => Vec::new(),
             _ => pretend_route(names, setup == Setup::SilentProvider),
         };
+        // As if it had been running for a while. Otherwise a slow line would soon look usual.
+        let known = route.into_iter().map(|t| (t.clone(), usual_us(&t)));
         let mut parts = None;
-        let monitor = Monitor::start(Storage::Memory(route), |events| {
+        let monitor = Monitor::start(Storage::Memory(known.collect()), |events| {
             let network = Pretend::new(u64::from(std::process::id()), events.clone());
             match setup {
                 Setup::Usual => {}

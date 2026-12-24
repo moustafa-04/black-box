@@ -158,9 +158,9 @@ fn explain(finding: &FindingView) -> Vec<String> {
         FaultKind::Delay => slow(finding),
         FaultKind::LargeLoss => format!(
             "تضيع {} من الحزم الكبيرة بينما تصل الصغيرة.",
-            percent(finding.loss_pct)
+            percent(finding.share_pct)
         ),
-        _ => format!("تضيع {} من الحزم.", percent(finding.loss_pct)),
+        _ => format!("تضيع {} من الحزم.", percent(finding.share_pct)),
     });
     if finding.level == Level::Low || finding.segments.len() > 1 {
         details.push(format!("الأقرب أنها {}.", places(&finding.segments)));
@@ -196,7 +196,7 @@ fn explain(finding: &FindingView) -> Vec<String> {
 fn doubt(finding: &FindingView) -> Vec<String> {
     let seen = match finding.kind {
         FaultKind::Delay => slow(finding),
-        _ => format!("تضيع {} من الحزم.", percent(finding.loss_pct)),
+        _ => format!("تضيع {} من الحزم.", percent(finding.share_pct)),
     };
     vec![
         seen,
@@ -209,9 +209,19 @@ fn doubt(finding: &FindingView) -> Vec<String> {
 
 fn slow(finding: &FindingView) -> String {
     match finding.added_ms {
+        Some(added) if added >= 1.0 && comes_and_goes(finding) => format!(
+            "يتأخر {} من الردود بنحو {}.",
+            percent(finding.share_pct),
+            ms(added)
+        ),
         Some(added) if added >= 1.0 => format!("الرد أبطأ من المعتاد بنحو {}.", ms(added)),
         _ => "الرد أبطأ من المعتاد.".to_owned(),
     }
+}
+
+/// Only some of the replies are late, and the others are as fast as ever.
+fn comes_and_goes(finding: &FindingView) -> bool {
+    finding.kind == FaultKind::Delay && finding.share_pct < 70.0
 }
 
 fn percent(value: f64) -> String {
@@ -263,10 +273,11 @@ pub const IGNORES_PING: &str = "لا يرد على البنق";
 pub const NAMES_FAIL: &str = "الـDNS لا يرد";
 
 /// What is wrong with a link, in a word or two.
-pub fn damage(kind: FaultKind, certain: bool) -> &'static str {
-    match kind {
+pub fn damage(finding: &FindingView, certain: bool) -> &'static str {
+    match finding.kind {
         _ if !certain => "ربما هنا",
         FaultKind::Outage => "مقطوع",
+        FaultKind::Delay if comes_and_goes(finding) => "بطيء أحيانًا",
         FaultKind::Delay => "بطيء",
         FaultKind::Loss | FaultKind::LargeLoss | FaultKind::Dns => "تضيع حزم",
     }
@@ -371,13 +382,17 @@ pub fn pretends(scenario: Scenario) -> &'static str {
 pub fn incident(incident: &Incident) -> String {
     let what = match incident.kind {
         FaultKind::Outage => "انقطاع".to_owned(),
-        FaultKind::Loss => format!("فقد حزم حتى {}", percent(incident.loss_pct)),
-        FaultKind::LargeLoss => format!("فقد حزم كبيرة حتى {}", percent(incident.loss_pct)),
+        FaultKind::Loss => format!("فقد حزم بنحو {}", percent(incident.loss_pct)),
+        FaultKind::LargeLoss => format!("فقد حزم كبيرة بنحو {}", percent(incident.loss_pct)),
         FaultKind::Delay => format!("بطء بنحو {}", ms(incident.added_ms)),
         FaultKind::Dns => return "أسماء المواقع لا تُفتح (DNS)".to_owned(),
     };
     match (&incident.segments[..], incident.level) {
-        ([place], Level::Medium | Level::High) => format!("{what} {}", blame(*place)),
+        ([place], Level::Medium | Level::High) if incident.kind == FaultKind::Outage => {
+            format!("{what} {}", blame(*place))
+        }
+        // Without the comma it would read like a share of the cable.
+        ([place], Level::Medium | Level::High) => format!("{what}، {}", blame(*place)),
         (all, _) => format!("{what}، والمكان غير مؤكد. الأقرب {}", places(all)),
     }
 }

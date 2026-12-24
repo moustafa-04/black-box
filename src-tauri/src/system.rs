@@ -11,7 +11,9 @@ pub const BACKGROUND: &str = "--background";
 #[cfg(windows)]
 mod imp {
     pub use blackbox_platform::autostart::{is_on, set};
-    pub use blackbox_platform::desktop::{choose, color_title_bar, small_icon_size, Entry};
+    pub use blackbox_platform::desktop::{
+        choose, color_title_bar, offer_icon_again, small_icon_size, Entry,
+    };
 }
 
 #[cfg(not(windows))]

@@ -58,6 +58,9 @@ pub fn create(handle: &AppHandle) -> tauri::Result<()> {
 fn follow(handle: &AppHandle, tray: &TrayIcon, mut shown: Face) {
     let app = handle.state::<App>();
     let mut doubtful = 0;
+    // For how many seconds the taskbar has not taken the icon. It refuses icons while it is busy,
+    // above all right after logon.
+    let mut missing = Some(0);
     loop {
         std::thread::sleep(Duration::from_secs(1));
         if let Some(simulation) = app.simulation() {
@@ -70,15 +73,43 @@ fn follow(handle: &AppHandle, tray: &TrayIcon, mut shown: Face) {
             0
         };
         let too_early = shown.tone == Tone::Good && (1..DOUBT_LASTS).contains(&doubtful);
-        if next == shown || (too_early && next.simulated == shown.simulated) {
+        let due = match missing {
+            None => next != shown && !(too_early && next.simulated == shown.simulated),
+            Some(seconds) => seconds < 10 || seconds % 30 == 0,
+        };
+        missing = missing.map(|seconds: u32| seconds.saturating_add(1));
+        if !due {
             continue;
         }
-        if (next.tone, next.simulated) != (shown.tone, shown.simulated) {
-            let _ = tray.set_icon(Some(picture(&next)));
+        match show(tray, &next) {
+            Ok(()) => {
+                if missing.take().is_some_and(|seconds| seconds > 1) {
+                    log!("the icon is beside the clock now");
+                }
+                shown = next;
+            }
+            Err(error) => {
+                if matches!(missing, None | Some(1)) {
+                    log!("the taskbar does not take the icon: {error}");
+                }
+                missing.get_or_insert(1);
+                offer_again(tray);
+            }
         }
-        let _ = tray.set_tooltip(Some(tooltip(&next)));
-        shown = next;
     }
+}
+
+fn show(tray: &TrayIcon, face: &Face) -> tauri::Result<()> {
+    tray.set_icon(Some(picture(face)))?;
+    tray.set_tooltip(Some(tooltip(face)))
+}
+
+/// The library offers the icon only once, and says nothing when it is refused.
+fn offer_again(tray: &TrayIcon) {
+    #[cfg(windows)]
+    let _ = tray.with_inner_tray_icon(|i| crate::system::offer_icon_again(i.window_handle()));
+    #[cfg(not(windows))]
+    let _ = tray;
 }
 
 fn face(app: &App) -> Face {

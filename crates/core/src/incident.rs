@@ -27,6 +27,7 @@ pub struct Incident {
     pub segments: Vec<Segment>,
     pub level: Level,
     pub confidence: f64,
+    /// Averages over the whole incident.
     pub loss_pct: f64,
     pub added_ms: f64,
     pub hint: Option<Hint>,
@@ -76,9 +77,40 @@ impl Spell {
     }
 }
 
+/// The average of a number over an incident, of which every finding only knows the last part.
+#[derive(Debug, Clone, Copy, Default)]
+struct Average {
+    /// What it is since then, and what it was on average until then.
+    since: i64,
+    latest: f64,
+    before: f64,
+}
+
+impl Average {
+    /// Takes note of what it has been during `spell`. Returns the average since `begin`.
+    fn update(&mut self, begin: i64, spell: Spell, value: f64) -> f64 {
+        let since = spell.first.max(begin);
+        if since > self.since {
+            self.before = blend(begin, self.before, self.since, self.latest, since);
+        }
+        self.since = since;
+        self.latest = value;
+        blend(begin, self.before, since, value, spell.last)
+    }
+}
+
+/// The average of something that was `a` from `begin` until `turn`, and `b` from there to `end`.
+fn blend(begin: i64, a: f64, turn: i64, b: f64, end: i64) -> f64 {
+    let first = (turn - begin).max(0) as f64;
+    let second = (end - turn.max(begin)).max(1) as f64;
+    (a * first + b * second) / (first + second)
+}
+
 #[derive(Debug, Clone)]
 struct Open {
     incident: Incident,
+    loss_pct: Average,
+    added_ms: Average,
     /// Strength of the verdict that the place was taken from, and where its data begins.
     evidence: f64,
     judged_from: i64,
@@ -196,12 +228,6 @@ impl Open {
         if finding.kind >= incident.kind {
             incident.hint = finding.hint;
         }
-        if finding.kind != FaultKind::Delay && finding.kind != FaultKind::Dns {
-            incident.loss_pct = incident.loss_pct.max(finding.rate * 100.0);
-        }
-        if let Some(added) = finding.added_us {
-            incident.added_ms = incident.added_ms.max(f64::from(added) / 1000.0);
-        }
 
         if finding.kind == FaultKind::Outage {
             // Single packets that were lost earlier have nothing to do with it.
@@ -232,6 +258,17 @@ impl Open {
         };
         self.incident.start = now.wall_at(self.lasted.first);
         self.incident.kind = self.kind();
+
+        let (begin, spell) = (self.lasted.first, Spell::of(finding));
+        let lost = match finding.kind {
+            FaultKind::Delay | FaultKind::Dns => 0.0,
+            _ => finding.rate * 100.0,
+        };
+        self.incident.loss_pct = self.loss_pct.update(begin, spell, lost);
+        if let Some(added) = finding.added_us {
+            let added = f64::from(added) / 1000.0;
+            self.incident.added_ms = self.added_ms.update(begin, spell, added);
+        }
     }
 }
 
@@ -437,6 +474,8 @@ impl Tracker {
                 added_ms: 0.0,
                 hint: finding.hint,
             },
+            loss_pct: Average::default(),
+            added_ms: Average::default(),
             evidence: finding.evidence,
             judged_from: finding.first_bad,
             certain: false,

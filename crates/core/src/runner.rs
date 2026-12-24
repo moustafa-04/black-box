@@ -42,9 +42,10 @@ pub trait Platform: Send + Sync + 'static {
 pub enum Storage {
     /// The database in this folder.
     Folder(PathBuf),
-    /// Nowhere: gone at the end of the run. Starts with this route as if the user had confirmed it,
-    /// or without any when it is empty.
-    Memory(Vec<Target>),
+    /// Nowhere: gone at the end of the run. Starts with this route as if the user had confirmed it
+    /// and every device had been known for a while, with the microseconds that it usually takes to
+    /// answer. An empty route is still to be found.
+    Memory(Vec<(Target, u32)>),
 }
 
 /// How the platform reports back.
@@ -250,7 +251,7 @@ impl<P: Platform> Runner<P> {
         let now = clock.now();
         let (store, memory_only) = match storage {
             Storage::Folder(folder) => open_store(&folder.join("blackbox.db"), now.wall),
-            Storage::Memory(route) => (store_in_memory(route), None),
+            Storage::Memory(route) => (store_in_memory(route, now.wall), None),
         };
 
         let link = platform.link();
@@ -516,18 +517,24 @@ fn open_store(path: &Path, now: i64) -> (Store, Option<String>) {
         }
         Err(error) => {
             log!("no database, recording to memory only: {error}");
-            (store_in_memory(&[]), Some(error.to_string()))
+            (store_in_memory(&[], now), Some(error.to_string()))
         }
     }
 }
 
-fn store_in_memory(route: &[Target]) -> Store {
+fn store_in_memory(route: &[(Target, u32)], now: i64) -> Store {
     let mut store = Store::in_memory().expect("a database in memory always opens");
+    let mut prepare = || {
+        let targets: Vec<Target> = route.iter().map(|(target, _)| target.clone()).collect();
+        for (target, (_, usual)) in store.set_targets(&targets)?.iter().zip(route) {
+            if target.answers_ping {
+                store.pretend_past(target.id, *usual, now)?;
+            }
+        }
+        store.set_setting(ROUTE_CONFIRMED, "1")
+    };
     if !route.is_empty() {
-        let confirmed = store
-            .set_targets(route)
-            .and_then(|_| store.set_setting(ROUTE_CONFIRMED, "1"));
-        readable(confirmed);
+        readable(prepare());
     }
     store
 }

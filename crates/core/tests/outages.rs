@@ -1,7 +1,8 @@
-//! How long an outage lasted is what the provider will ask about, so the log must not mix it up
-//! with the weak spells around it.
+//! How long an outage lasted and how bad a line was is what the provider will ask about. So the log
+//! must not mix an outage up with the weak spells around it, and its numbers have to be true.
 
 use blackbox_core::diagnosis::{FaultKind, Segment};
+use blackbox_core::engine::FindingView;
 use blackbox_core::incident::Incident;
 use blackbox_core::model::Role;
 use blackbox_core::schedule::Mode;
@@ -158,5 +159,79 @@ fn a_router_is_not_called_silent_when_an_outage_ends() {
             assert_eq!(log.len(), 1);
             assert_eq!(log[0].segments, [Segment::PcRouter]);
         }
+    }
+}
+
+#[test]
+fn a_long_evening_is_as_bad_as_it_was_on_average() {
+    for mode in MODES {
+        let mut averages = Vec::new();
+        for seed in 0..8 {
+            let mut world = healthy(seed, mode);
+            for loss in [0.6, 0.2] {
+                let fault = Fault::Loss(Segment::RouterProvider, loss);
+                run(&mut world, &[fault], 400.0);
+            }
+            run(&mut world, &[], 60.0);
+            let log = log(&world);
+            if log.len() == 1 {
+                averages.push(log[0].loss_pct);
+            }
+        }
+        assert!(averages.len() >= 4, "{mode:?}: only {}", averages.len());
+        let logged = average(averages.iter().copied());
+        assert!((logged - 40.0).abs() < 3.0, "{mode:?}: {averages:?}");
+    }
+}
+
+/// What the window says after each of these many seconds, and what the log says in the end.
+fn sizes(mode: Mode, seed: u64, fault: Fault, looks: &[f64]) -> (Vec<FindingView>, Incident) {
+    let mut world = healthy(seed, mode);
+    world.net.faults = vec![fault];
+    let mut passed = 0.0;
+    let mut said = Vec::new();
+    for look in looks {
+        world.run(look - passed);
+        passed = *look;
+        said.extend(world.engine.snapshot().finding);
+    }
+    run(&mut world, &[], 60.0);
+    (said, log(&world)[0].clone())
+}
+
+fn average(values: impl Iterator<Item = f64> + Clone) -> f64 {
+    values.clone().sum::<f64>() / values.count() as f64
+}
+
+#[test]
+fn a_fault_is_said_to_be_as_large_as_it_is() {
+    const LOOKS: [f64; 4] = [15.0, 30.0, 60.0, 90.0];
+    for mode in MODES {
+        let all = |fault: Fault| -> Vec<_> {
+            let seeds = 0..12;
+            seeds.map(|s| sizes(mode, s, fault, &LOOKS)).collect()
+        };
+        let runs = all(Fault::Loss(Segment::RouterProvider, 0.3));
+        for i in 0..LOOKS.len() {
+            let said = average(runs.iter().filter_map(|r| r.0.get(i)).map(|f| f.share_pct));
+            assert!((said - 30.0).abs() < 4.0, "{mode:?} look {i}: {said}%");
+        }
+        let logged = average(runs.iter().map(|r| r.1.loss_pct));
+        assert!(
+            (logged - 30.0).abs() < 3.0,
+            "{mode:?}: {logged}% in the log"
+        );
+
+        let runs = all(Fault::Delay(Segment::Provider, 90.0));
+        for i in 0..LOOKS.len() {
+            let added = runs.iter().filter_map(|r| r.0.get(i)?.added_ms);
+            let said = average(added);
+            assert!((said - 90.0).abs() < 6.0, "{mode:?} look {i}: {said} ms");
+        }
+        let logged = average(runs.iter().map(|r| r.1.added_ms));
+        assert!(
+            (logged - 90.0).abs() < 4.0,
+            "{mode:?}: {logged} ms in the log"
+        );
     }
 }

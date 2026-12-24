@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -51,6 +52,16 @@ async function step(name, work) {
     windows.photograph(join(pictures, `${count}-failed.png`));
   }
 }
+/** Looks at the icon beside the clock. Nothing else has to wait for that. */
+const checkIcon = (says, picture) =>
+  step(`the icon: ${says}`, async () => {
+    let seen;
+    const end = Date.now() + 15_000;
+    while ((seen = windows.iconSays()) !== says) {
+      assert(Date.now() < end, `the icon says "${seen}"`);
+    }
+    if (picture) windows.photograph(join(pictures, picture));
+  });
 setTimeout(() => {
   console.log('This takes far too long.');
   process.exit(1);
@@ -193,6 +204,17 @@ const install = (file) => {
 const isGone = () => windows.count('blackbox') === 0;
 const measure = (what, names = ['blackbox', 'msedgewebview2']) =>
   console.log(`${what}: ${windows.usage(names, 20)}`);
+async function kill() {
+  await browser?.close();
+  windows.kill('blackbox');
+  await until('it is gone', 5, isGone);
+}
+
+await step('an ordinary desktop', async () => {
+  const before = windows.rights('explorer');
+  windows.restartTaskbar();
+  console.log(`its rights: ${before}, and now ${windows.rights('explorer')}`);
+});
 
 let known = 0;
 if (older) {
@@ -200,9 +222,14 @@ if (older) {
     install(older);
     console.log(windows.versionOf(program));
     windows.start(program, NAME);
-    await sleep(14_000);
-    [{ known }] = stored('SELECT count(*) known FROM samples');
-    assert(known > 0, 'it has stored nothing');
+    await sleep(3_000);
+    await kill();
+    useLocalRoute();
+    windows.start(program, NAME);
+    await until('it has stored something', 30, () => {
+      [{ known }] = stored('SELECT count(*) known FROM samples');
+      return known > 0;
+    });
   });
 }
 
@@ -212,11 +239,21 @@ await step(older ? 'install the new one while it runs' : 'install', async () => 
   assert(existsSync(program), 'the program is not where it should be');
   assert(existsSync(join(startMenu, `${NAME}.lnk`)), 'there is no entry in the start menu');
   assert(isGone(), 'the older one still runs');
-  if (known) {
-    const [{ kept }] = stored('SELECT count(*) kept FROM samples');
-    assert(kept >= known, `only ${kept} of ${known} measurements are left`);
-  }
 });
+
+if (older) {
+  await step('it goes on where the older one stopped, and asks nothing again', async () => {
+    await start();
+    await waitForHeadline('ممتاز', 20);
+    const [{ kept }] = stored('SELECT count(*) kept FROM samples');
+    assert(known > 0 && kept >= known, `${kept} of ${known} measurements are left`);
+    console.log(await events());
+    await kill();
+    // From here on it is new on this machine.
+    for (const end of ['', '-wal', '-shm'])
+      rmSync(join(data, `blackbox.db${end}`), { force: true });
+  });
+}
 
 await step('first start', async () => {
   await start();
@@ -254,9 +291,7 @@ await step('starting it twice shows the same window', async () => {
 });
 
 await step('killed, and started on a route that answers', async () => {
-  await browser.close();
-  windows.kill('blackbox');
-  await until('it is gone', 5, isGone);
+  await kill();
   await sleep(1_500);
   useLocalRoute();
   await start();
@@ -267,11 +302,10 @@ await step('killed, and started on a route that answers', async () => {
   windows.photograph(join(pictures, 'window.png'));
 });
 
-await step('the icon beside the clock', async () => {
-  const says = windows.iconSays();
-  windows.photograph(join(pictures, 'icon.png'));
-  assert.equal(says, `${NAME}: ممتاز`);
-});
+await checkIcon(`${NAME}: ممتاز`, 'icon.png');
+
+await step('the desktop starts anew', () => windows.restartTaskbar());
+await checkIcon(`${NAME}: ممتاز`);
 
 await step('use of the machine', async () => {
   await toggle('وضع المباراة').click();
@@ -316,10 +350,7 @@ await step('the simulation leaves the real log alone', async () => {
     await waitForHeadline(says, 25);
     await sleep(1_200);
     await save(`simulated-${picture}.png`);
-    if (picture === 'slow-provider') {
-      assert.equal(windows.iconSays(), `محاكاة: ${says}`);
-      windows.photograph(join(pictures, 'icon-simulated.png'));
-    }
+    if (picture === 'slow-provider') await checkIcon(`محاكاة: ${says}`, 'icon-simulated.png');
   }
   await button('إنهاء المحاكاة').click();
   await button('إنهاء المحاكاة').waitFor({ state: 'detached', timeout: 3_000 });
@@ -367,8 +398,7 @@ await step('the network cable is pulled for 25 seconds', async () => {
   await sleep(2_000);
   await save('unplugged.png');
   assert.match(await page.locator('main').innerText(), /الكبل مفصول/);
-  assert.equal(windows.iconSays(), `${NAME}: جهازك غير متصل بالشبكة`);
-  windows.photograph(join(pictures, 'icon-unplugged.png'));
+  await checkIcon(`${NAME}: جهازك غير متصل بالشبكة`, 'icon-unplugged.png');
   await waitForHeadline('ممتاز', 60);
   await waitForEvent(outage, 2, (event) => !running(event));
   await save('plugged-in-again.png');
@@ -423,7 +453,9 @@ await step('closed without a question, and ended from the menu', async () => {
   await until('it is gone', 5, isGone);
 });
 
-await step('started by Windows, it stays in the background', async () => {
+await step('started by Windows while the taskbar is busy, it stays in the background', async () => {
+  windows.keepBusy('explorer', 16);
+  await sleep(4_000);
   const since = Date.now();
   windows.startInBackground(program, ['--background']);
   await sleep(14_000);
@@ -431,9 +463,10 @@ await step('started by Windows, it stays in the background', async () => {
   assert.equal(windows.isVisible(NAME), false);
   assert.equal(windows.count('msedgewebview2'), 0);
   assert(longestPause(since) < 2.5);
-  assert.equal(windows.iconSays(), `${NAME}: ممتاز`);
   console.log(lastInLog('in the background'));
+  await sleep(6_000);
 });
+await checkIcon(`${NAME}: ممتاز`);
 
 await step('uninstalled while it runs', async () => {
   // The uninstaller moves itself away first, so it returns before it is done.

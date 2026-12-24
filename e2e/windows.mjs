@@ -67,6 +67,57 @@ const asUser = (program, args, wait) => `
 
 export const run = (program, args = []) => powershell(asUser(program, args, true));
 
+const TASKBAR = `[Native.Api]::FindKind('Shell_TrayWnd', [IntPtr]::Zero)`;
+/**
+ * Starts the desktop anew. The one of this machine has the rights of an administrator, and Windows
+ * lets no ordinary program talk to it. Elsewhere it has no more rights than the app.
+ */
+export function restartTaskbar() {
+  const answer = join(tmpdir(), 'taskbar.txt');
+  const script = `${NATIVE}
+    $shell = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
+    Set-ItemProperty $shell AutoRestartShell 0
+    Stop-Process -Force -Name explorer
+    Start-Sleep 2
+    cmd.exe /c "runas.exe /trustlevel:0x20000 /machine:amd64 explorer.exe > ${answer} 2>&1"
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [Native.Api]::IsWindowVisible(${TASKBAR})) {
+      if ($clock.Elapsed.TotalSeconds -gt 30) { throw 'the taskbar did not come back' }
+      Start-Sleep -Milliseconds 200
+    }
+    Start-Sleep 3`;
+  try {
+    // The desktop inherits the output as well.
+    powershell(script, 'ignore');
+  } catch {
+    throw new Error(`no taskbar: ${readFileSync(answer, 'latin1')}`);
+  }
+}
+
+/** With whose rights a program runs. */
+export function rights(name) {
+  const level = powershell(`
+    Add-Type -Namespace Native -Name Rights -MemberDefinition @'
+      [DllImport("kernel32.dll")]
+      public static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+      [DllImport("advapi32.dll")]
+      public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+      [DllImport("advapi32.dll")]
+      public static extern bool GetTokenInformation(
+        IntPtr token, int what, IntPtr result, int size, out int needed);
+'@
+    $process = [Native.Rights]::OpenProcess(0x1000, $false, (Get-Process ${name})[0].Id)
+    $token = [IntPtr]::Zero; $needed = 0
+    [Native.Rights]::OpenProcessToken($process, 8, [ref] $token) | Out-Null
+    $label = [Runtime.InteropServices.Marshal]::AllocHGlobal(256)
+    if (-not [Native.Rights]::GetTokenInformation($token, 25, $label, 256, [ref] $needed)) {
+      throw 'its rights are a secret'
+    }
+    $sid = [Runtime.InteropServices.Marshal]::ReadIntPtr($label)
+    (New-Object Security.Principal.SecurityIdentifier $sid).Value`);
+  return { 'S-1-16-8192': 'ordinary', 'S-1-16-12288': 'administrator' }[level] ?? level;
+}
+
 /** The command with which Windows starts this program for the ordinary user, if it does. */
 export function startsWithWindows(name) {
   const answer = join(profile, 'answer.txt');
@@ -131,6 +182,21 @@ export const freeze = (name, seconds) =>
     Start-Sleep ${seconds}
     [Native.Api]::NtResumeProcess($handle) | Out-Null`);
 
+/** The same without waiting for the end, like a program that is far too busy. */
+export function keepBusy(name, seconds) {
+  const script = `${NATIVE}
+    $handle = (Get-Process ${name})[0].Handle
+    [Native.Api]::NtSuspendProcess($handle)
+    Start-Sleep ${seconds}
+    [Native.Api]::NtResumeProcess($handle)`;
+  const code = Buffer.from(script, 'utf16le').toString('base64');
+  powershell(
+    `Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile',
+      '-EncodedCommand', '${code}'`,
+    'ignore',
+  );
+}
+
 const show = (title, command) =>
   powershell(`${NATIVE} [Native.Api]::ShowWindow(${find(title)}, ${command}) | Out-Null`);
 export const minimize = (title) => show(title, 6);
@@ -176,7 +242,7 @@ const EYES = `${NATIVE}
   function RightClick($thing) { Click $thing 8 16 }`;
 
 /** The icon beside the clock, or behind the arrow there, where Windows puts new ones. */
-const ICON = `${EYES}
+const SEEK_ICON = `${EYES}
   $places = 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'
   $mine = '^(الصندوق الأسود|محاكاة):'
   $icon = Named $places $mine
@@ -184,10 +250,13 @@ const ICON = `${EYES}
     $arrow = Named 'Shell_TrayWnd' 'hidden icons|chevron'
     if ($arrow) { LeftClick $arrow; Start-Sleep 1; $icon = Named $places $mine }
   }
-  if (-not $icon) { throw "no icon among: $((Look $places).Current.Name -join '; ')" }`;
+  $none = if (-not $icon) { "no icon among: $((Look $places).Current.Name -join '; ')" }`;
+const ICON = `${SEEK_ICON}
+  if ($none) { throw $none }`;
 
-/** What appears when the mouse rests on the icon. */
-export const iconSays = () => powershell(`${ICON} $icon.Current.Name`);
+/** What appears when the mouse rests on the icon, or what is there instead of it. */
+export const iconSays = () =>
+  powershell(`${SEEK_ICON} if ($none) { $none } else { $icon.Current.Name }`);
 
 /** Clicks the icon, and returns after how many milliseconds the window was there. */
 export const openWithIcon = (title) =>

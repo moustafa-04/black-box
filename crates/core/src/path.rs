@@ -88,7 +88,7 @@ pub fn legs(snapshot: &Snapshot) -> Vec<Leg> {
                     Condition::Doubt
                 };
                 leg.harm = Some(harm(finding.kind));
-                leg.says = text_ar::damage(finding.kind, certain).to_owned();
+                leg.says = text_ar::damage(finding, certain).to_owned();
                 leg.value = text_ar::extent(finding);
             });
         }
@@ -190,7 +190,7 @@ fn harm(kind: FaultKind) -> Harm {
 /// The number that goes with a fault.
 pub(crate) fn size(finding: &FindingView) -> Option<f64> {
     match finding.kind {
-        FaultKind::Loss | FaultKind::LargeLoss => Some(finding.loss_pct),
+        FaultKind::Loss | FaultKind::LargeLoss => Some(finding.share_pct),
         FaultKind::Delay => finding.added_ms,
         FaultKind::Outage | FaultKind::Dns => None,
     }
