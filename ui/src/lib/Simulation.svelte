@@ -104,4 +104,10 @@
     height: 2.25rem;
     font-weight: 600;
   }
+  /* One row less in the smallest window. */
+  @media (width < 50rem) {
+    .scenarios button {
+      padding-inline: 0.5rem;
+    }
+  }
 </style>

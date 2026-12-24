@@ -33,6 +33,8 @@ const SILENT_AFTER: u32 = 20;
 const FIGURES_MS: i64 = 60_000;
 /// Short enough to follow a change, long enough for a number that does not flicker.
 const RECENT_MS: i64 = 8_000;
+/// Silence for this long is called an outage, even on a line that keeps coming and going.
+const HICCUP_MS: i64 = 4_000;
 const LARGE_TRIES: u8 = 5;
 const LARGE_RETEST_MS: i64 = 3_600_000;
 
@@ -65,6 +67,8 @@ pub enum State {
     Waking,
     Collecting,
     Healthy,
+    /// The fault has just gone. It may return at any moment, so it is too early to say healthy.
+    Settling,
     /// Something may be wrong, but the evidence is weak.
     Uncertain,
     Problem,
@@ -86,6 +90,11 @@ pub struct FindingView {
     pub hint: Option<Hint>,
     /// Wall-clock milliseconds.
     pub since: i64,
+    /// When it stopped, if it did.
+    pub until: Option<i64>,
+    /// It stops and comes back again and again. Then all of this is about the whole time since it
+    /// began, with its pauses.
+    pub restless: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -891,15 +900,26 @@ impl Engine {
         out.extend(changes.into_iter().map(incident));
 
         let certain = active.is_some() && (line_down || self.path_faults.is_certain());
+        let answers = self.has_enough_data(horizon) && !undecided && !blocked;
+        let quiet = active.is_none() && answers;
+        let lull = self.path_faults.lull(now).filter(|_| quiet);
+        let restless = self.path_faults.restless(now).filter(|_| quiet);
+        if lull.is_some() {
+            // The window still talks about the fault, and that these packets may belong to it.
+            self.notes
+                .retain(|n| !matches!(n, Note::TooFewToJudge { .. }));
+        }
         self.state = if disconnected {
             State::Disconnected
         } else if blocked {
             State::PingBlocked
-        } else if certain || names.is_some() {
+        } else if certain || names.is_some() || restless.is_some() {
             State::Problem
         } else if active.is_some() {
             State::Uncertain
-        } else if self.has_enough_data(horizon) && !undecided {
+        } else if lull.is_some() {
+            State::Settling
+        } else if answers {
             State::Healthy
         } else {
             State::Collecting
@@ -907,7 +927,10 @@ impl Engine {
         self.finding = match (active, names) {
             (Some(fault), None) => Some(self.settled(now, &fault)),
             (Some(fault), Some(_)) if line_down => Some(self.settled(now, &fault)),
-            (_, names) => names.map(|f| view(now, &f)),
+            (_, Some(names)) => Some(view(now, &names)),
+            (None, None) => restless
+                .or(lull.map(|incident| (incident, false)))
+                .map(|(incident, comes_and_goes)| looking_back(incident, comes_and_goes)),
         };
     }
 
@@ -916,6 +939,11 @@ impl Engine {
     /// so the place comes from there, and the window agrees with the log.
     fn settled(&self, now: Now, fault: &Finding) -> FindingView {
         let (since, incident) = self.path_faults.background(now, fault);
+        let dead = fault.kind == FaultKind::Outage && now.mono - fault.first_bad >= HICCUP_MS;
+        let restless = self.path_faults.restless(now).filter(|_| !dead);
+        if let Some((incident, comes_and_goes)) = restless {
+            return looking_back(incident, comes_and_goes);
+        }
         let mut settled = FindingView {
             since,
             ..view(now, fault)
@@ -965,5 +993,23 @@ fn view(now: Now, f: &Finding) -> FindingView {
         added_ms: f.added_us.map(|us| f64::from(us) / 1000.0),
         hint: f.hint,
         since: now.wall_at(f.first_bad),
+        until: None,
+        restless: false,
+    }
+}
+
+/// A fault that has stopped, or that keeps stopping, as its incident knows it.
+fn looking_back(incident: Incident, restless: bool) -> FindingView {
+    FindingView {
+        kind: incident.kind,
+        segments: incident.segments,
+        level: incident.level,
+        confidence: incident.confidence,
+        share_pct: incident.loss_pct,
+        added_ms: (incident.added_ms > 0.0).then_some(incident.added_ms),
+        hint: incident.hint,
+        since: incident.start,
+        until: incident.end,
+        restless,
     }
 }

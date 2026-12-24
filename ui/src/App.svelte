@@ -27,7 +27,12 @@
   const routeKey = $derived(status?.route?.hops.map((h) => h.address).join());
   const setup = $derived(status !== null && (editing || !(status.route_confirmed || postponed)));
   const found = $derived(status?.route?.hops.some((h) => h.address !== null) ?? false);
-  const outage = $derived(status?.state === 'disconnected' || status?.finding?.kind === 'outage');
+  const outage = $derived(
+    status?.state === 'disconnected' ||
+      (status?.state === 'problem' &&
+        status.finding?.kind === 'outage' &&
+        !status.finding.restless),
+  );
   /** What was measured last says nothing about now. */
   const lost = $derived(missed > 3);
 
@@ -159,7 +164,11 @@
           <p class="meta">
             <!-- Windows itself says when there is no connection. -->
             {#if status.state !== 'disconnected'}<Confidence level={status.finding.level} />{/if}
-            <span class={{ long: outage }}>منذ {duration(status.at - status.finding.since)}</span>
+            {#if status.state === 'settling' && status.finding.until}
+              <span>استمرت {duration(status.finding.until - status.finding.since)}</span>
+            {:else}
+              <span class={{ long: outage }}>منذ {duration(status.at - status.finding.since)}</span>
+            {/if}
             <span>بدأت {clock(status.finding.since)}</span>
           </p>
         {/if}

@@ -52,13 +52,24 @@ export interface Status {
   at: number;
   mode: 'normal' | 'match';
   state:
-    'waking' | 'collecting' | 'healthy' | 'uncertain' | 'problem' | 'disconnected' | 'ping_blocked';
+    | 'waking'
+    | 'collecting'
+    | 'healthy'
+    | 'settling'
+    | 'uncertain'
+    | 'problem'
+    | 'disconnected'
+    | 'ping_blocked';
   headline: { title: string; details: string[]; tone: Tone };
   legs: Leg[];
   finding: {
     kind: 'dns' | 'delay' | 'large_loss' | 'loss' | 'outage';
     level: Level;
     since: number;
+    /** When it stopped, if it did. */
+    until: number | null;
+    /** It stops and comes back again and again. */
+    restless: boolean;
   } | null;
   stations: Station[];
   dns: { state: 'unchecked' } | { state: 'works'; rtt_us: number } | { state: 'fails' };

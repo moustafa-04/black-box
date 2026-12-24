@@ -3,7 +3,7 @@
 //! It repeats what the headline says and adds nothing to it: the link that is marked is the one
 //! that the sentence blames.
 
-use crate::diagnosis::{links_before, FaultKind, Level, Segment};
+use crate::diagnosis::{links_before, FaultKind, Segment};
 use crate::engine::{FindingView, Snapshot, State, StationView};
 use crate::model::Role;
 use crate::text_ar::{self, Quantity};
@@ -78,21 +78,34 @@ pub fn legs(snapshot: &Snapshot) -> Vec<Leg> {
             leg.value = None;
         }),
         (State::Problem | State::Uncertain, Some(finding)) => {
-            let certain = snapshot.state == State::Problem
-                && finding.level >= Level::Medium
-                && finding.segments.len() == 1;
+            let certain =
+                snapshot.state == State::Problem && text_ar::known_place(finding).is_some();
             mark(&mut links, &finding.segments, |leg| {
                 leg.condition = if certain {
                     Condition::Bad
                 } else {
                     Condition::Doubt
                 };
-                leg.harm = Some(harm(finding.kind));
+                leg.harm = Some(harm(finding));
                 leg.says = text_ar::damage(finding, certain).to_owned();
                 leg.value = text_ar::extent(finding);
             });
         }
-        (State::Healthy | State::Problem, _) => {}
+        // It works again, but this is where one would look first.
+        (State::Settling, Some(finding)) => {
+            let says = match text_ar::known_place(finding) {
+                Some(_) => text_ar::WAS_HERE,
+                None => text_ar::MAY_HAVE_BEEN_HERE,
+            };
+            let hit = |link: &&mut (Vec<Segment>, Leg)| {
+                link.0.iter().any(|s| finding.segments.contains(s))
+            };
+            for (_, leg) in links.iter_mut().filter(hit) {
+                leg.condition = Condition::Doubt;
+                leg.says = says.to_owned();
+            }
+        }
+        (State::Healthy | State::Problem | State::Settling, _) => {}
         (state, _) => {
             for (_, leg) in &mut links {
                 leg.condition = Condition::Unknown;
@@ -179,17 +192,18 @@ fn mark(links: &mut [(Vec<Segment>, Leg)], places: &[Segment], damage: impl Fn(&
     }
 }
 
-fn harm(kind: FaultKind) -> Harm {
-    match kind {
-        FaultKind::Outage => Harm::Cut,
-        FaultKind::Loss | FaultKind::LargeLoss | FaultKind::Dns => Harm::Loss,
+fn harm(finding: &FindingView) -> Harm {
+    match finding.kind {
+        FaultKind::Outage if !finding.restless => Harm::Cut,
         FaultKind::Delay => Harm::Delay,
+        _ => Harm::Loss,
     }
 }
 
 /// The number that goes with a fault.
 pub(crate) fn size(finding: &FindingView) -> Option<f64> {
     match finding.kind {
+        FaultKind::Outage if finding.restless => Some(finding.share_pct),
         FaultKind::Loss | FaultKind::LargeLoss => Some(finding.share_pct),
         FaultKind::Delay => finding.added_ms,
         FaultKind::Outage | FaultKind::Dns => None,
@@ -294,6 +308,34 @@ mod tests {
         assert_eq!(conditions(&legs), [Good, Doubt, Doubt, Behind]);
         assert!(legs[1..3].iter().all(|l| l.says == "ربما هنا"));
         assert!(legs[1..3].iter().all(|l| l.value.is_none()));
+    }
+
+    #[test]
+    fn a_fault_that_has_just_gone_leaves_its_place_marked() {
+        let mut world = World::new(7, targets(false, true));
+        world.run(90.0);
+        world.run_with(Fault::Cut(Segment::RouterProvider), 20.0);
+        world.run(5.0);
+        let legs = legs(&world.engine.snapshot());
+        assert_eq!(conditions(&legs), [Good, Doubt, Good, Good]);
+        assert_eq!(legs[1].says, "كان العطل هنا");
+        // It works again.
+        assert!(legs[1].harm.is_none() && legs[1].value.is_some());
+    }
+
+    #[test]
+    fn a_line_that_comes_and_goes_is_not_drawn_as_cut() {
+        let mut world = World::new(7, targets(false, true));
+        world.run(90.0);
+        for _ in 0..3 {
+            world.run_with(Fault::Cut(Segment::RouterProvider), 4.0);
+            world.run(6.0);
+        }
+        let legs = legs(&world.engine.snapshot());
+        assert_eq!(conditions(&legs), [Good, Bad, Behind, Behind]);
+        assert_eq!(legs[1].says, "يتقطع");
+        assert_eq!(legs[1].harm, Some(Harm::Loss));
+        assert_eq!(legs[1].value.as_ref().unwrap().unit, "%");
     }
 
     #[test]

@@ -185,7 +185,8 @@ fn a_long_evening_is_as_bad_as_it_was_on_average() {
 }
 
 /// What the window says after each of these many seconds, and what the log says in the end.
-fn sizes(mode: Mode, seed: u64, fault: Fault, looks: &[f64]) -> (Vec<FindingView>, Incident) {
+type Sizes = (Vec<Option<FindingView>>, Incident);
+fn sizes(mode: Mode, seed: u64, fault: Fault, looks: &[f64]) -> Sizes {
     let mut world = healthy(seed, mode);
     world.net.faults = vec![fault];
     let mut passed = 0.0;
@@ -193,7 +194,9 @@ fn sizes(mode: Mode, seed: u64, fault: Fault, looks: &[f64]) -> (Vec<FindingView
     for look in looks {
         world.run(look - passed);
         passed = *look;
-        said.extend(world.engine.snapshot().finding);
+        // When nothing gets lost for a while, it says that the fault has gone, but not its size.
+        let finding = world.engine.snapshot().finding;
+        said.push(finding.filter(|f| f.until.is_none()));
     }
     run(&mut world, &[], 60.0);
     (said, log(&world)[0].clone())
@@ -213,7 +216,8 @@ fn a_fault_is_said_to_be_as_large_as_it_is() {
         };
         let runs = all(Fault::Loss(Segment::RouterProvider, 0.3));
         for i in 0..LOOKS.len() {
-            let said = average(runs.iter().filter_map(|r| r.0.get(i)).map(|f| f.share_pct));
+            let shares = runs.iter().filter_map(|r| r.0[i].as_ref());
+            let said = average(shares.map(|f| f.share_pct));
             assert!((said - 30.0).abs() < 4.0, "{mode:?} look {i}: {said}%");
         }
         let logged = average(runs.iter().map(|r| r.1.loss_pct));
@@ -224,7 +228,7 @@ fn a_fault_is_said_to_be_as_large_as_it_is() {
 
         let runs = all(Fault::Delay(Segment::Provider, 90.0));
         for i in 0..LOOKS.len() {
-            let added = runs.iter().filter_map(|r| r.0.get(i)?.added_ms);
+            let added = runs.iter().filter_map(|r| r.0[i].as_ref()?.added_ms);
             let said = average(added);
             assert!((said - 90.0).abs() < 6.0, "{mode:?} look {i}: {said} ms");
         }

@@ -51,7 +51,8 @@ fn a_fault_shows_up_under_the_real_names_and_goes_away() {
     simulation.play(Scenario::Unplugged);
     wait_for(&simulation, 6, says("جهازك غير متصل بالشبكة"));
     simulation.play(Scenario::Fine);
-    wait_for(&simulation, 10, says("ممتاز"));
+    wait_for(&simulation, 5, says("عاد النت للتو"));
+    wait_for(&simulation, 14, says("ممتاز"));
 
     // The recorded events of the simulation are its own and can be looked at.
     let events = simulation
@@ -140,7 +141,7 @@ fn the_tour_goes_on_by_itself() {
     assert!(simulation.view().tour);
     let mut now = Instant::now();
     let mut seen = Vec::new();
-    for _ in 0..240 {
+    for _ in 0..300 {
         now += Duration::from_secs(1);
         simulation.tick(now);
         let scenario = simulation.view().scenario;

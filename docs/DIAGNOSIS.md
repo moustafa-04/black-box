@@ -37,6 +37,12 @@ beginning.
 How bad a fault is, the share of lost packets or the added milliseconds, is said for the time since
 it began. The log keeps the average over all of it, not the worst moment.
 
+A fault that has stopped may be back a moment later. So the window first says that it has just gone,
+and calls the line fine only after 10 quiet seconds. A fault that returns within that time is still
+the same incident. For the next minute the window keeps to one sentence about it, "النت يتقطع" where
+nothing got through at times, instead of changing with every pause. The pauses count in the share of
+lost packets, in the window as in the log, but not in the added milliseconds.
+
 When every ping to the internet vanishes, the app also opens two web pages. If they work, pings are
 blocked and the line is fine. Where pings used to work, they have to work twice, because one page
 can slip through a loose cable. Where no server outside has ever answered a ping, the app waits for
@@ -59,6 +65,7 @@ The tests run the real engine against a simulated network in virtual time. They 
 | A fault that moves is blamed on its new place, and recorded as two | all of `moving.rs` |
 | An outage is recorded as long as it was, whatever came before and after it | all of `outages.rs` |
 | The numbers are those of the fault | `a_fault_is_said_to_be_as_large_as_it_is`, `a_long_evening_is_as_bad_as_it_was_on_average` |
+| A fault that comes and goes is one incident, and the window does not blink | all of `returning.rs` |
 | Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
 | Show confidence, and "غير مؤكد" when evidence is weak | `confidence_grows_with_the_evidence`, `weak_evidence_is_called_uncertain` |
 | Sleep and shutdown are "no data", never an outage | all of `gaps.rs` |
@@ -96,7 +103,7 @@ A weak line takes time to notice. In normal mode, the window speaks of 30% loss 
 average and of 10% after 12, in match mode after 3 and 7. A cut takes 3 seconds at most.
 
 After a minute in normal mode, 30% loss is shown as 31% on average, give or take 4, and a delay of
-90 ms as 92 ms, give or take 3. A weak trickle looks worse at first, because it is noticed when it
+90 ms as 90 ms, give or take 2. A weak trickle looks worse at first, because it is noticed when it
 happens to be at its worst: 5% loss is shown as 9% after 20 seconds and as 6% after two minutes.
 
 These are results on a simulated network. A real line can behave in ways the simulation does not

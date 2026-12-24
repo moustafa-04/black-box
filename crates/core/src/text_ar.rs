@@ -77,6 +77,13 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
         ),
         (State::Problem, Some(finding)) => (problem(finding), Tone::Bad, explain(finding)),
         (State::Uncertain, Some(finding)) => ("غير مؤكد".to_owned(), Tone::Doubt, doubt(finding)),
+        (State::Settling, Some(finding)) => {
+            let title = match finding.kind {
+                FaultKind::Outage => "عاد النت للتو",
+                _ => "زالت المشكلة للتو",
+            };
+            (title.to_owned(), Tone::Doubt, settling(finding))
+        }
         (State::Healthy, _) => (
             "ممتاز".to_owned(),
             Tone::Good,
@@ -111,18 +118,23 @@ fn problem(finding: &FindingView) -> String {
     if finding.kind == FaultKind::Dns {
         return "المواقع لا تفتح، والمشكلة من الـDNS".to_owned();
     }
-    let outage = finding.kind == FaultKind::Outage;
+    let outage = (finding.kind == FaultKind::Outage).then_some(match finding.restless {
+        true => "النت يتقطع",
+        false => "النت مقطوع",
+    });
+    match (known_place(finding), outage) {
+        (Some(place), None) => format!("المشكلة {}", blame(place)),
+        (Some(place), Some(outage)) => format!("{outage}، والمشكلة {}", blame(place)),
+        (None, None) => "توجد مشكلة، ومكانها غير مؤكد".to_owned(),
+        (None, Some(outage)) => format!("{outage}، والمكان غير مؤكد"),
+    }
+}
+
+/// The place, if it deserves to be named without a "maybe".
+pub(crate) fn known_place(finding: &FindingView) -> Option<Segment> {
     match (&finding.segments[..], finding.level) {
-        ([place], Level::Medium | Level::High) => {
-            let place = blame(*place);
-            if outage {
-                format!("النت مقطوع، والمشكلة {place}")
-            } else {
-                format!("المشكلة {place}")
-            }
-        }
-        _ if outage => "النت مقطوع، والمكان غير مؤكد".to_owned(),
-        _ => "توجد مشكلة، ومكانها غير مؤكد".to_owned(),
+        ([place], Level::Medium | Level::High) => Some(*place),
+        _ => None,
     }
 }
 
@@ -154,6 +166,7 @@ fn explain(finding: &FindingView) -> Vec<String> {
         return details;
     }
     details.push(match finding.kind {
+        _ if finding.restless => restless(finding),
         FaultKind::Outage => "لا يصل أي رد من بعد هذه النقطة.".to_owned(),
         FaultKind::Delay => slow(finding),
         FaultKind::LargeLoss => format!(
@@ -162,13 +175,17 @@ fn explain(finding: &FindingView) -> Vec<String> {
         ),
         _ => format!("تضيع {} من الحزم.", percent(finding.share_pct)),
     });
-    if finding.level == Level::Low || finding.segments.len() > 1 {
+    if known_place(finding).is_none() {
         details.push(format!("الأقرب أنها {}.", places(&finding.segments)));
         return details;
     }
     use Segment::{Game, MiddleProvider, Provider, RouterProvider};
     let slow = finding.kind == FaultKind::Delay;
+    let flaps = finding.kind == FaultKind::Outage && finding.restless;
     let hint = match (finding.hint, &finding.segments[..]) {
+        (Some(Hint::Wifi), _) => Some("جهازك على الواي فاي، وقد تكون الإشارة هي السبب."),
+        (_, [Provider | Game]) if flaps => None,
+        _ if flaps => Some("هذا يشبه كبلًا مرتخيًا، أو جهازًا على الطريق يعيد التشغيل."),
         (Some(Hint::Cut), [RouterProvider | MiddleProvider]) => {
             Some("قد يكون الكبل مفصولًا، أو الراوتر الوسيط أو جهاز المزوّد نفسه مطفأ.")
         }
@@ -186,7 +203,6 @@ fn explain(finding: &FindingView) -> Vec<String> {
         (Some(Hint::Congestion), _) => {
             Some("البنق مرتفع أيضًا، وهذا يشبه ضغطًا على الخط من تحميل أو من أجهزة أخرى في البيت.")
         }
-        (Some(Hint::Wifi), _) => Some("جهازك على الواي فاي، وقد تكون الإشارة هي السبب."),
         _ => None,
     };
     details.extend(hint.map(str::to_owned));
@@ -207,6 +223,40 @@ fn doubt(finding: &FindingView) -> Vec<String> {
     ]
 }
 
+/// What it is like when it keeps stopping and coming back.
+fn restless(finding: &FindingView) -> String {
+    let lost = percent(finding.share_pct);
+    match (finding.kind, finding.added_ms) {
+        (FaultKind::Outage, _) => {
+            format!("ينقطع النت ثم يعود بعد ثوانٍ، وتضيع بسبب ذلك {lost} من الحزم.")
+        }
+        (FaultKind::Loss, _) => {
+            format!("تأتي المشكلة وتذهب، وتضيع بسببها {lost} من الحزم.")
+        }
+        (FaultKind::LargeLoss, _) => {
+            format!("تأتي المشكلة وتذهب، وتضيع بسببها {lost} من الحزم الكبيرة.")
+        }
+        (_, Some(added)) => {
+            format!("تأتي المشكلة وتذهب، ويتأخر الرد حينها بنحو {}.", ms(added))
+        }
+        _ => "تأتي المشكلة وتذهب.".to_owned(),
+    }
+}
+
+/// What is said right after a fault has stopped.
+fn settling(finding: &FindingView) -> Vec<String> {
+    vec![
+        match known_place(finding) {
+            Some(place) => format!("كانت المشكلة {}.", blame(place)),
+            None => format!(
+                "لم يكن مكان المشكلة مؤكدًا. الأقرب أنها كانت {}.",
+                places(&finding.segments)
+            ),
+        },
+        "ننتظر بضع ثوانٍ قبل أن نقول إن النت سليم.".to_owned(),
+    ]
+}
+
 fn slow(finding: &FindingView) -> String {
     match finding.added_ms {
         Some(added) if added >= 1.0 && comes_and_goes(finding) => format!(
@@ -221,7 +271,7 @@ fn slow(finding: &FindingView) -> String {
 
 /// Only some of the replies are late, and the others are as fast as ever.
 fn comes_and_goes(finding: &FindingView) -> bool {
-    finding.kind == FaultKind::Delay && finding.share_pct < 70.0
+    finding.kind == FaultKind::Delay && (finding.restless || finding.share_pct < 70.0)
 }
 
 fn percent(value: f64) -> String {
@@ -267,6 +317,8 @@ fn packets(count: u32) -> String {
 // ---- the path ---------------------------------------------------------------------------------
 
 pub const LINK_FINE: &str = "سليم";
+pub const WAS_HERE: &str = "كان العطل هنا";
+pub const MAY_HAVE_BEEN_HERE: &str = "ربما كان هنا";
 pub const BEHIND: &str = "خلف العطل";
 pub const NOT_MEASURED: &str = "لا يُقاس بعد";
 pub const IGNORES_PING: &str = "لا يرد على البنق";
@@ -276,6 +328,7 @@ pub const NAMES_FAIL: &str = "الـDNS لا يرد";
 pub fn damage(finding: &FindingView, certain: bool) -> &'static str {
     match finding.kind {
         _ if !certain => "ربما هنا",
+        FaultKind::Outage if finding.restless => "يتقطع",
         FaultKind::Outage => "مقطوع",
         FaultKind::Delay if comes_and_goes(finding) => "بطيء أحيانًا",
         FaultKind::Delay => "بطيء",
@@ -339,6 +392,7 @@ pub fn scenario(scenario: Scenario) -> &'static str {
         Scenario::RouterLoss => "ضعف قبل الراوتر",
         Scenario::CableWeak => "كبل ضعيف",
         Scenario::CableBusy => "ضغط على الخط",
+        Scenario::CableFlaps => "كبل يقطع ويعود",
         Scenario::CableCut => "كبل مقطوع",
         Scenario::ProviderSlow => "بطء عند المزوّد",
         Scenario::ProviderCut => "انقطاع عند المزوّد",
@@ -361,6 +415,7 @@ pub fn pretends(scenario: Scenario) -> &'static str {
         Scenario::RouterLoss => "يضيع نحو 40% من الحزم بين جهازك والراوتر.",
         Scenario::CableWeak => "يضيع نحو 40% من الحزم بين الراوتر وجهاز المزوّد.",
         Scenario::CableBusy => "يتأخر كل رد نحو 90 ms بعد الراوتر، كأن أحدًا يحمّل ملفات.",
+        Scenario::CableFlaps => "ينقطع الكبل بين الراوتر وجهاز المزوّد نحو 3 ثوانٍ، كل 9 ثوانٍ.",
         Scenario::CableCut => "لا يمر شيء بين الراوتر وجهاز المزوّد.",
         Scenario::ProviderSlow => "يتأخر كل رد نحو 120 ms بعد جهاز المزوّد.",
         Scenario::ProviderCut => "لا يمر شيء بعد جهاز المزوّد.",
@@ -497,6 +552,41 @@ mod tests {
     fn a_healthy_line_is_simply_excellent() {
         let said = after(&[], 10.0);
         assert_eq!((said.title.as_str(), said.tone), ("ممتاز", Tone::Good));
+    }
+
+    #[test]
+    fn the_moment_after_a_fault_is_not_called_excellent() {
+        for (fault, title) in [
+            (Fault::Cut(Segment::Provider), "عاد النت للتو"),
+            (Fault::Delay(Segment::Provider, 90.0), "زالت المشكلة للتو"),
+        ] {
+            let mut world = World::new(7, targets(false, true));
+            world.run(120.0);
+            world.run_with(fault, 20.0);
+            world.run(5.0);
+            let said = headline(&world.engine.snapshot());
+            assert_eq!((said.title.as_str(), said.tone), (title, Tone::Doubt));
+            assert_eq!(said.details[0], "كانت المشكلة من المزوّد.");
+        }
+    }
+
+    #[test]
+    fn a_line_that_keeps_cutting_out_has_its_own_sentence() {
+        let mut world = World::new(7, targets(false, true));
+        world.run(120.0);
+        for _ in 0..3 {
+            world.run_with(Fault::Cut(Segment::RouterProvider), 4.0);
+            world.run(6.0);
+            let said = headline(&world.engine.snapshot());
+            assert_ne!(said.tone, Tone::Good, "{said:#?}");
+        }
+        let said = headline(&world.engine.snapshot());
+        assert_eq!(
+            said.title,
+            "النت يتقطع، والمشكلة من الكبل أو الراوتر الوسيط"
+        );
+        assert!(said.details[0].starts_with("ينقطع النت ثم يعود"));
+        assert!(said.details[1].contains("كبلًا مرتخيًا"), "{said:#?}");
     }
 
     #[test]

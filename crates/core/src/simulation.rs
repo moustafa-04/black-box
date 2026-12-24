@@ -20,6 +20,7 @@ pub enum Scenario {
     RouterLoss,
     CableWeak,
     CableBusy,
+    CableFlaps,
     CableCut,
     ProviderSlow,
     ProviderCut,
@@ -35,11 +36,12 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 16] = [
+    pub const ALL: [Scenario; 17] = [
         Scenario::Fine,
         Scenario::RouterLoss,
         Scenario::CableWeak,
         Scenario::CableBusy,
+        Scenario::CableFlaps,
         Scenario::CableCut,
         Scenario::ProviderSlow,
         Scenario::ProviderCut,
@@ -66,6 +68,8 @@ impl Scenario {
             Scenario::RouterLoss => vec![Fault::Loss(Segment::PcRouter, 0.4)],
             Scenario::CableWeak => vec![Fault::Loss(cable, 0.4)],
             Scenario::CableBusy => vec![Fault::Delay(cable, 90.0)],
+            // About ten packets a second cross the cable.
+            Scenario::CableFlaps => vec![Fault::Hiccups(cable, 35, 90)],
             Scenario::CableCut => vec![Fault::Cut(cable)],
             Scenario::ProviderSlow => vec![Fault::Delay(Segment::Provider, 120.0)],
             Scenario::ProviderCut => vec![Fault::Cut(Segment::Provider)],
@@ -111,7 +115,7 @@ const TOUR: [Scenario; 9] = [
     Scenario::NamesFail,
     Scenario::SilentDevice,
 ];
-const TOUR_PAUSE: Duration = Duration::from_secs(9);
+const TOUR_PAUSE: Duration = Duration::from_secs(16);
 const TOUR_FAULT: Duration = Duration::from_secs(16);
 
 /// A new monitor sees a healthy line for this long before trouble starts, as in real life.
@@ -331,6 +335,10 @@ mod tests {
             (false, true) => "النت مقطوع، والمشكلة من الكبل أو الراوتر الوسيط",
             (true, true) => "النت مقطوع، والمشكلة بين الراوتر الوسيط وجهاز المزوّد",
         };
+        let flapping = match middle_router {
+            false => "النت يتقطع، والمشكلة من الكبل أو الراوتر الوسيط",
+            true => "النت يتقطع، والمشكلة بين الراوتر الوسيط وجهاز المزوّد",
+        };
         match scenario {
             Scenario::Fine | Scenario::Sleep | Scenario::FirstRun | Scenario::SilentDevice => {
                 ("ممتاز", 0.0)
@@ -338,6 +346,8 @@ mod tests {
             Scenario::RouterLoss => ("المشكلة بين جهازك والراوتر", 10.0),
             Scenario::CableWeak => (cable(false), 12.0),
             Scenario::CableBusy => (cable(false), 3.0),
+            // Cut at first, and then once more and once more.
+            Scenario::CableFlaps => (flapping, 12.0),
             Scenario::CableCut => (cable(true), 5.0),
             Scenario::ProviderSlow => ("المشكلة من المزوّد", 3.0),
             Scenario::ProviderCut => ("النت مقطوع، والمشكلة من المزوّد", 5.0),
@@ -385,7 +395,7 @@ mod tests {
                     // It takes a while to be sure that rare losses are over. Another one, as every
                     // line has now and then, would look as if they went on.
                     world.net.stray_loss = 0.0;
-                    let limit = if weak { 20.0 } else { 10.0 };
+                    let limit = if weak { 35.0 } else { 16.0 };
                     let recovered = says(&mut world, "ممتاز", limit);
                     assert!(recovered, "{scenario:?} {seed}: {:?}", title(&world));
                 }

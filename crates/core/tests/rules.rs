@@ -388,10 +388,11 @@ fn an_outage_is_recorded_once_with_the_right_times_and_place() {
     world.run_with(Fault::Cut(Segment::RouterProvider), 45.0);
     let end = world.now.wall;
     world.run(3.0);
-    // The headline is fine again, so the incident must not look as if it still goes on.
-    assert_eq!(world.engine.snapshot().state, State::Healthy);
+    // The headline says that it is back, so the incident must not look as if it still goes on.
+    assert_eq!(world.engine.snapshot().state, State::Settling);
     assert!(only_incident(&world).end.is_some());
     world.run(57.0);
+    assert_eq!(world.engine.snapshot().state, State::Healthy);
 
     let incident = only_incident(&world);
     assert_eq!(incident.kind, FaultKind::Outage);
@@ -476,8 +477,8 @@ fn a_fault_that_is_over_leaves_no_remarks_behind() {
         for _ in 0..60 {
             world.run(1.0);
             let snapshot = world.engine.snapshot();
-            if snapshot.state == State::Healthy {
-                healthy += 1;
+            if matches!(snapshot.state, State::Settling | State::Healthy) {
+                healthy += i32::from(snapshot.state == State::Healthy);
                 assert!(
                     snapshot.notes.is_empty(),
                     "{fault:?}: {:#?}",
@@ -485,7 +486,7 @@ fn a_fault_that_is_over_leaves_no_remarks_behind() {
                 );
             }
         }
-        assert!(healthy > 45, "{fault:?}: healthy for {healthy} s only");
+        assert!(healthy > 40, "{fault:?}: healthy for {healthy} s only");
     }
 }
 

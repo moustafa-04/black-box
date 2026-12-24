@@ -1,0 +1,171 @@
+//! A fault that has stopped may be back a moment later. The window must not blink because of that,
+//! and the log has to count the pauses.
+
+use blackbox_core::diagnosis::{FaultKind, Segment};
+use blackbox_core::engine::State;
+use blackbox_core::schedule::Mode;
+use blackbox_core::sim::{targets, Fault, World};
+use blackbox_core::text_ar::headline;
+
+const PLACE: Segment = Segment::RouterProvider;
+const MODES: [Mode; 2] = [Mode::Normal, Mode::Match];
+
+fn healthy(seed: u64, mode: Mode) -> World {
+    let mut world = World::new(seed, targets(false, true));
+    world.net.stray_loss = 0.0;
+    world.engine.set_mode(world.now, mode);
+    world.run(150.0);
+    world
+}
+
+/// So many seconds of trouble and so many without, again and again.
+fn flap(
+    world: &mut World,
+    fault: Fault,
+    (on, off): (u32, u32),
+    each_second: &mut dyn FnMut(&World),
+) {
+    for _ in 0..120 / (on + off) {
+        for second in 0..on + off {
+            world.net.faults = if second < on { vec![fault] } else { vec![] };
+            world.run(1.0);
+            each_second(world);
+        }
+    }
+}
+
+#[test]
+fn a_line_is_not_called_healthy_the_moment_a_fault_stops() {
+    for mode in MODES {
+        for fault in [Fault::Cut(PLACE), Fault::Delay(PLACE, 90.0)] {
+            for seed in 0..5 {
+                let mut world = healthy(seed, mode);
+                world.run_with(fault, 20.0);
+                let mut states = Vec::new();
+                for second in 1..=30 {
+                    world.run(1.0);
+                    let snapshot = world.engine.snapshot();
+                    if states.last().is_none_or(|(_, s)| *s != snapshot.state) {
+                        states.push((second, snapshot.state));
+                    }
+                    if snapshot.state == State::Settling {
+                        let finding = snapshot.finding.unwrap();
+                        assert_eq!(finding.segments, [PLACE]);
+                        let lasted = finding.until.unwrap() - finding.since;
+                        assert!((18_500..21_000).contains(&lasted), "{lasted} ms");
+                    }
+                }
+                let [.., (settling, State::Settling), (healthy, State::Healthy)] = states[..]
+                else {
+                    panic!("{mode:?} {fault:?} {seed}: {states:?}");
+                };
+                assert!(settling <= 5 && (10..=16).contains(&healthy), "{states:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_that_comes_and_goes_does_not_make_the_window_blink() {
+    for mode in MODES {
+        for fault in [Fault::Cut(PLACE), Fault::Delay(PLACE, 90.0)] {
+            for rhythm in [(1, 2), (2, 6), (3, 6)] {
+                for seed in 0..5 {
+                    let mut world = healthy(seed, mode);
+                    let mut titles: Vec<String> = Vec::new();
+                    flap(&mut world, fault, rhythm, &mut |world| {
+                        let snapshot = world.engine.snapshot();
+                        let title = headline(&snapshot).title;
+                        // It would sound as if nothing was certain.
+                        let remarks = snapshot.finding.is_some_and(|f| f.restless)
+                            && !snapshot.notes.is_empty();
+                        assert!(!remarks, "{:?}", snapshot.notes);
+                        if titles.last() != Some(&title) {
+                            titles.push(title);
+                        }
+                    });
+                    let case = format!("{mode:?} {fault:?} {rhythm:?} {seed}");
+                    assert!(titles.len() <= 6, "{case}: {titles:#?}");
+                    let healthy = titles.iter().rposition(|t| t == "ممتاز");
+                    assert!(healthy.is_none_or(|i| i <= 1), "{case}: {titles:#?}");
+                    // One ping a second is not enough to find the place of so short a spell.
+                    if mode == Mode::Match {
+                        let last = titles.last().unwrap();
+                        assert!(
+                            last.contains("المشكلة من الكبل أو الراوتر الوسيط"),
+                            "{case}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// On a weak line, every packet gets through for a moment now and then. That is no pause, and even
+/// less the end.
+#[test]
+fn a_weak_line_is_not_said_to_come_and_go() {
+    for mode in MODES {
+        let (mut seconds, mut wrong) = (0, 0);
+        for seed in 0..20 {
+            let mut world = healthy(seed, mode);
+            world.net.faults = vec![Fault::Loss(PLACE, 0.4)];
+            world.run(20.0);
+            for _ in 0..60 {
+                world.run(1.0);
+                let snapshot = world.engine.snapshot();
+                let finding = snapshot.finding.expect("the line is weak");
+                seconds += 1;
+                wrong += u32::from(finding.restless || snapshot.state != State::Problem);
+            }
+        }
+        assert!(wrong * 50 < seconds, "{mode:?}: {wrong} of {seconds} s");
+    }
+}
+
+#[test]
+fn the_log_counts_the_pauses() {
+    for mode in MODES {
+        for (rhythm, share) in [((2, 6), 25.0), ((3, 6), 33.0), ((4, 5), 44.0)] {
+            let mut added = Vec::new();
+            for seed in 0..8 {
+                let mut world = healthy(seed, mode);
+                flap(&mut world, Fault::Cut(PLACE), rhythm, &mut |_| {});
+                world.net.faults.clear();
+                world.run(30.0);
+                let log: Vec<_> = world.incidents.values().collect();
+                assert_eq!(log.len(), 1, "{log:#?}");
+                let off = (log[0].loss_pct - share).abs();
+                assert!(off < 7.0, "{mode:?} {rhythm:?} {seed}: {:#?}", log[0]);
+
+                // How late the late replies are has nothing to do with the pauses.
+                let mut world = healthy(seed, mode);
+                flap(&mut world, Fault::Delay(PLACE, 90.0), rhythm, &mut |_| {});
+                added.push(world.incidents.values().next().unwrap().added_ms);
+            }
+            let average = added.iter().sum::<f64>() / added.len() as f64;
+            assert!(
+                (average - 90.0).abs() < 8.0,
+                "{mode:?} {rhythm:?}: {added:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_restless_line_that_stays_dead_is_an_outage() {
+    for mode in MODES {
+        for seed in 0..5 {
+            let mut world = healthy(seed, mode);
+            flap(&mut world, Fault::Cut(PLACE), (2, 6), &mut |_| {});
+            world.net.faults = vec![Fault::Cut(PLACE)];
+            world.run(10.0);
+            let snapshot = world.engine.snapshot();
+            let finding = snapshot.finding.as_ref().unwrap();
+            assert_eq!(finding.kind, FaultKind::Outage, "{finding:#?}");
+            assert!(!finding.restless, "{finding:#?}");
+            assert!(headline(&snapshot).title.starts_with("النت مقطوع"));
+        }
+    }
+}

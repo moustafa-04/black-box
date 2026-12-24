@@ -14,6 +14,11 @@ const DOUBT_FOR_MS: i64 = 10_000;
 const FIRST_GUESS_MS: i64 = 20_000;
 /// How often a running incident is refreshed in storage.
 const REFRESH_MS: i64 = 15_000;
+/// Trouble that has stopped and come back within this time is expected to do so again.
+const RESTLESS_MS: i64 = 60_000;
+/// It is said to come and go if nothing was wrong for at least this share of the time. Even on a
+/// weak line, every packet gets through for a moment now and then.
+const PAUSES: f64 = 0.25;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Incident {
@@ -27,7 +32,8 @@ pub struct Incident {
     pub segments: Vec<Segment>,
     pub level: Level,
     pub confidence: f64,
-    /// Averages over the whole incident.
+    /// Averages over the whole incident. While the trouble pauses, nothing gets lost, but how much
+    /// was added is about the late replies alone.
     pub loss_pct: f64,
     pub added_ms: f64,
     pub hint: Option<Hint>,
@@ -77,40 +83,83 @@ impl Spell {
     }
 }
 
-/// The average of a number over an incident, of which every finding only knows the last part.
-#[derive(Debug, Clone, Copy, Default)]
-struct Average {
-    /// What it is since then, and what it was on average until then.
-    since: i64,
-    latest: f64,
-    before: f64,
+/// How bad the line was during a part of an incident.
+#[derive(Debug, Clone, Copy)]
+struct Part {
+    spell: Spell,
+    /// The percentage of lost packets and the added milliseconds, each times how long it was so.
+    lost: f64,
+    added: f64,
+    /// How long it is known how much was added.
+    timed: f64,
 }
 
-impl Average {
-    /// Takes note of what it has been during `spell`. Returns the average since `begin`.
-    fn update(&mut self, begin: i64, spell: Spell, value: f64) -> f64 {
-        let since = spell.first.max(begin);
-        if since > self.since {
-            self.before = blend(begin, self.before, self.since, self.latest, since);
+/// How bad an incident was from its beginning to its end, put together from the findings, each of
+/// which only knows the last part. What lies between two parts is a pause.
+#[derive(Debug, Clone, Default)]
+struct Course(VecDeque<Part>);
+
+impl Course {
+    /// More parts than there can be findings on the same packets. The oldest ones become one.
+    const PARTS: usize = 240;
+
+    fn add(&mut self, spell: Spell, lost_pct: f64, added_ms: Option<f64>) {
+        // The latest finding knows best what happened since it began.
+        while self.0.back().is_some_and(|p| p.spell.first >= spell.first) {
+            self.0.pop_back();
         }
-        self.since = since;
-        self.latest = value;
-        blend(begin, self.before, since, value, spell.last)
+        if let Some(before) = self.0.back_mut().filter(|p| p.spell.last > spell.first) {
+            let length = before.spell.length() as f64;
+            before.spell.last = spell.first;
+            let rest = before.spell.length() as f64 / length;
+            before.lost *= rest;
+            before.added *= rest;
+            before.timed *= rest;
+        }
+        let time = spell.length().max(1) as f64;
+        self.0.push_back(Part {
+            spell,
+            lost: lost_pct * time,
+            added: added_ms.unwrap_or(0.0) * time,
+            timed: added_ms.map_or(0.0, |_| time),
+        });
+        if self.0.len() > Self::PARTS {
+            if let (Some(first), Some(second)) = (self.0.pop_front(), self.0.front_mut()) {
+                second.spell.first = first.spell.first;
+                second.lost += first.lost;
+                second.added += first.added;
+                second.timed += first.timed;
+            }
+        }
     }
-}
 
-/// The average of something that was `a` from `begin` until `turn`, and `b` from there to `end`.
-fn blend(begin: i64, a: f64, turn: i64, b: f64, end: i64) -> f64 {
-    let first = (turn - begin).max(0) as f64;
-    let second = (end - turn.max(begin)).max(1) as f64;
-    (a * first + b * second) / (first + second)
+    /// The share of a time in which nothing was wrong.
+    fn pauses(&self, time: Spell) -> f64 {
+        let first = self.0.front().map_or(time.last, |p| p.spell.first);
+        let from = time.first.max(first);
+        let bad = |p: &Part| (p.spell.last.min(time.last) - p.spell.first.max(from)).max(0);
+        let bad: i64 = self.0.iter().map(bad).sum();
+        1.0 - bad as f64 / (time.last - from).max(1) as f64
+    }
+
+    /// The average percentage of lost packets, and by how much the late replies were late.
+    fn averages(&self) -> (f64, f64) {
+        let sum = |of: fn(&Part) -> f64| self.0.iter().map(of).sum::<f64>();
+        let length = match (self.0.front(), self.0.back()) {
+            (Some(first), Some(last)) => last.spell.last - first.spell.first,
+            _ => 0,
+        };
+        (
+            sum(|p| p.lost) / length.max(1) as f64,
+            sum(|p| p.added) / sum(|p| p.timed).max(1.0),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
 struct Open {
     incident: Incident,
-    loss_pct: Average,
-    added_ms: Average,
+    course: Course,
     /// Strength of the verdict that the place was taken from, and where its data begins.
     evidence: f64,
     judged_from: i64,
@@ -130,6 +179,10 @@ struct Open {
     /// What may become the next incident, or may turn out to be the end of this one.
     aside: Option<Spell>,
     quiet_since: Option<i64>,
+    /// When it last came back after it had been quiet.
+    returned: Option<i64>,
+    /// When there was last no answer at all.
+    dead_at: Option<i64>,
     written: i64,
 }
 
@@ -149,12 +202,13 @@ impl Open {
     /// is an incident of its own once it has lasted a while. Otherwise a weak evening with one short
     /// outage would be written down as an outage that lasted all evening.
     fn is_apart_from(&self, finding: &Finding) -> bool {
+        let was_dead = self.silence.is_some_and(|s| s.length() >= DEAD_MS);
         let later = finding.first_bad > self.lasted.last - TURN_MS;
         match (self.incident.kind, finding.kind) {
             (FaultKind::Outage, FaultKind::Outage) => {
-                later && Spell::of(finding).length() < DEAD_MS
+                was_dead && later && Spell::of(finding).length() < DEAD_MS
             }
-            (FaultKind::Outage, _) => later,
+            (FaultKind::Outage, _) => was_dead && later,
             (_, FaultKind::Outage) => {
                 self.noticed < finding.first_bad && finding.first_bad - self.lasted.first >= DEAD_MS
             }
@@ -259,16 +313,17 @@ impl Open {
         self.incident.start = now.wall_at(self.lasted.first);
         self.incident.kind = self.kind();
 
-        let (begin, spell) = (self.lasted.first, Spell::of(finding));
+        let spell = Spell {
+            first,
+            last: finding.last_bad.max(first),
+        };
         let lost = match finding.kind {
             FaultKind::Delay | FaultKind::Dns => 0.0,
             _ => finding.rate * 100.0,
         };
-        self.incident.loss_pct = self.loss_pct.update(begin, spell, lost);
-        if let Some(added) = finding.added_us {
-            let added = f64::from(added) / 1000.0;
-            self.incident.added_ms = self.added_ms.update(begin, spell, added);
-        }
+        let added = finding.added_us.map(|us| f64::from(us) / 1000.0);
+        self.course.add(spell, lost, added);
+        (self.incident.loss_pct, self.incident.added_ms) = self.course.averages();
     }
 }
 
@@ -302,6 +357,37 @@ impl Tracker {
         self.open.as_ref().is_some_and(|o| o.certain)
     }
 
+    /// The certain fault that has stopped, though not long enough ago to call it over.
+    pub fn lull(&self, now: Now) -> Option<Incident> {
+        let open = self.open.as_ref()?;
+        (open.certain && open.quiet_since.is_some()).then(|| open.finished(now))
+    }
+
+    /// The certain fault that has stopped and come back lately, and whether it really comes and
+    /// goes. As long as that may happen again, there is one thing to say about it, whether it
+    /// pauses at the moment or not.
+    pub fn restless(&self, now: Now) -> Option<(Incident, bool)> {
+        let open = self.open.as_ref()?;
+        let lately = |at: i64| now.mono - at < RESTLESS_MS;
+        if !open.certain || !open.returned.is_some_and(lately) {
+            return None;
+        }
+        let mut incident = open.incident.clone();
+        let was_dead = open.dead_at.is_some_and(lately);
+        if was_dead {
+            incident.kind = FaultKind::Outage;
+        }
+        if open.quiet_since.is_some() {
+            let since = (now.mono - open.lasted.first).max(1) as f64;
+            incident.loss_pct *= (open.lasted.length() as f64 / since).min(1.0);
+        }
+        let pauses = open.course.pauses(Spell {
+            first: now.mono - RESTLESS_MS,
+            last: now.mono,
+        });
+        Some((incident, was_dead || pauses >= PAUSES))
+    }
+
     /// Since when the line has been as bad as `finding` says, in wall-clock milliseconds, and the
     /// incident that knows its place better, if there is one.
     pub fn background(&self, now: Now, finding: &Finding) -> (i64, Option<&Incident>) {
@@ -320,7 +406,14 @@ impl Tracker {
         for finding in over {
             match &self.open {
                 Some(_) if finding.first_bad < self.not_before => continue,
-                Some(_) => self.take(now, finding),
+                Some(open) => {
+                    let back = open.quiet_since.is_some() && finding.first_bad > open.lasted.last;
+                    self.take(now, finding);
+                    if let Some(open) = self.open.as_mut().filter(|_| back) {
+                        open.quiet_since = None;
+                        open.returned = Some(now.mono);
+                    }
+                }
                 // It came and went between two evaluations.
                 None if finding.is_sure() => self.open = Some(self.begin(now, finding)),
                 None => {}
@@ -351,6 +444,9 @@ impl Tracker {
                 }
                 if let Some(open) = &mut self.open {
                     let resumed = open.quiet_since.take().is_some();
+                    if resumed {
+                        open.returned = Some(now.mono);
+                    }
                     let changed = said != Some(open.incident.statement());
                     if resumed || changed || now.mono - open.written >= REFRESH_MS {
                         open.written = now.mono;
@@ -407,6 +503,9 @@ impl Tracker {
         let Some(open) = &mut self.open else {
             return;
         };
+        if finding.kind == FaultKind::Outage {
+            open.dead_at = Some(finding.last_bad);
+        }
         if !open.is_apart_from(finding) {
             open.absorb(finding, now);
             self.past.push_back((now.mono, open.clone()));
@@ -425,6 +524,8 @@ impl Tracker {
                     certain: open.certain,
                     passed: open.passed,
                     quiet_since: open.quiet_since,
+                    returned: open.returned,
+                    dead_at: open.dead_at,
                     written: open.written,
                     ..before.clone()
                 };
@@ -442,6 +543,8 @@ impl Tracker {
         next.incident.start = now.wall_at(since);
         let mut changes = Vec::new();
         if let Some(open) = &mut self.open {
+            next.returned = open.returned;
+            next.dead_at = next.dead_at.or(open.dead_at);
             if open.knows_better_than(finding) {
                 next.incident.segments.clone_from(&open.incident.segments);
                 next.incident.level = open.incident.level;
@@ -474,8 +577,7 @@ impl Tracker {
                 added_ms: 0.0,
                 hint: finding.hint,
             },
-            loss_pct: Average::default(),
-            added_ms: Average::default(),
+            course: Course::default(),
             evidence: finding.evidence,
             judged_from: finding.first_bad,
             certain: false,
@@ -488,6 +590,8 @@ impl Tracker {
             weakness: None,
             aside: None,
             quiet_since: None,
+            returned: None,
+            dead_at: (finding.kind == FaultKind::Outage).then_some(finding.last_bad),
             written: now.mono,
         };
         open.absorb(finding, now);

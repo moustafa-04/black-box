@@ -3,11 +3,12 @@
 
   // The form of the line says what is wrong with it, for whoever cannot tell the colors apart:
   // whole, broken into pieces where packets get lost, wavy where they are late, cut in two.
+  // Where a fault has just gone, there is no harm any more.
   let { condition, harm }: { condition: Condition; harm: Harm | null } = $props();
 
   const id = $props.id();
   const form = $derived(
-    condition === 'bad' || condition === 'doubt' ? (harm ?? 'loss') : condition,
+    condition === 'bad' || condition === 'doubt' ? (harm ?? 'good') : condition,
   );
   const width = $derived({ loss: 58, delay: 26, behind: 10, unknown: 13 }[form as string] ?? 0);
 </script>

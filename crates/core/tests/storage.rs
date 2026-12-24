@@ -106,11 +106,11 @@ fn a_minute_is_summarized_once_it_is_over() {
     assert_eq!((m.minute, m.target), (T0 / MINUTE, 5));
     assert_eq!((m.sent, m.lost), (60, 6));
     assert_eq!((m.min_us, m.max_us), (Some(40_000), Some(98_000)));
-    // The 69 ms packet is among the lost ones.
-    assert_eq!(m.p50_us, Some(70_000));
+    // The packet of 69 ms is among the lost ones, so the middle lies between 68 and 70 ms.
+    assert_eq!(m.p50_us, Some(69_000));
     // 48 steps of 1 ms, and 5 of 2 ms across a lost packet.
     assert_eq!(m.jitter_us, Some((48 * 1_000 + 5 * 2_000) / 53));
-    assert_eq!(store.medians(5, T0).unwrap(), vec![70_000]);
+    assert_eq!(store.medians(5, T0).unwrap(), vec![69_000]);
 }
 
 #[test]

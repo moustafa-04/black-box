@@ -64,8 +64,17 @@ pub fn percentile(values: &mut [u32], fraction: f64) -> Option<u32> {
     Some(*values.select_nth_unstable(index).1)
 }
 
+/// Between the two values in the middle if their number is even. Taking the larger one of the two
+/// would make a few replies look later than they were.
 pub fn median(values: &mut [u32]) -> Option<u32> {
-    percentile(values, 0.5)
+    let middle = values.len() / 2;
+    if values.is_empty() {
+        return None;
+    }
+    let is_even = values.len().is_multiple_of(2);
+    let (smaller, upper, _) = values.select_nth_unstable(middle);
+    let lower = smaller.iter().max().filter(|_| is_even);
+    Some(lower.map_or(*upper, |lower| lower.midpoint(*upper)))
 }
 
 /// Mean absolute difference between consecutive replies: how unsteady the latency is.
@@ -124,8 +133,15 @@ mod tests {
 
     #[test]
     fn percentiles_pick_real_samples() {
-        assert_eq!(median(&mut [5, 1, 9]), Some(5));
         assert_eq!(percentile(&mut [1, 2, 3, 4, 100], 0.95), Some(100));
+        assert_eq!(percentile(&mut [], 0.95), None);
+    }
+
+    #[test]
+    fn the_median_leans_to_neither_side() {
+        assert_eq!(median(&mut [5, 1, 9]), Some(5));
+        assert_eq!(median(&mut [9, 1, 5, 100]), Some(7));
+        assert_eq!(median(&mut [4]), Some(4));
         assert_eq!(median(&mut []), None);
     }
 }
