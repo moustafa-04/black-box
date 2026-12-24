@@ -10,8 +10,11 @@ use blackbox_core::{log, logfile, report};
 use serde::Deserialize;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, PhysicalSize, RunEvent, State, Webview, WebviewWindowBuilder, WindowEvent,
+};
 
 const EVENTS: u32 = 100;
 
@@ -19,6 +22,7 @@ struct App {
     monitor: Monitor,
     folder: PathBuf,
     started: Instant,
+    minimized: AtomicBool,
 }
 
 /// What the user says about one hop of the route.
@@ -118,6 +122,20 @@ fn open_window(handle: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Windows keeps a minimized page running as if somebody looked at it. Hidden, it stops asking for
+/// numbers and drawing them, and starts again by itself when the window returns.
+fn on_resize(handle: &AppHandle, size: PhysicalSize<u32>) {
+    let minimized = size.width == 0 && size.height == 0;
+    let changed = |app: State<App>| app.minimized.swap(minimized, Ordering::Relaxed) != minimized;
+    if !handle.try_state().is_some_and(changed) {
+        return;
+    }
+    if let Some(window) = handle.get_webview_window("main") {
+        let page: &Webview = window.as_ref();
+        let _ = if minimized { page.hide() } else { page.show() };
+    }
+}
+
 fn show(handle: &AppHandle) {
     if let Some(window) = handle.get_webview_window("main") {
         let _ = window.show();
@@ -151,6 +169,7 @@ fn main() {
                 monitor: monitor(&folder),
                 folder,
                 started,
+                minimized: AtomicBool::new(false),
             });
             log!("window opens after {} ms", started.elapsed().as_millis());
             open_window(app.handle())?;
@@ -168,11 +187,16 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("the window can be created")
-        .run(|handle, event| {
-            if let RunEvent::Exit = event {
+        .run(|handle, event| match event {
+            RunEvent::WindowEvent {
+                event: WindowEvent::Resized(size),
+                ..
+            } => on_resize(handle, size),
+            RunEvent::Exit => {
                 if let Some(app) = handle.try_state::<App>() {
                     app.monitor.stop();
                 }
             }
+            _ => {}
         });
 }

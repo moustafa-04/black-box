@@ -12,7 +12,7 @@
     if (s.silent) return ['waiting', 'يتجاهل البنق'];
     if (s.down) return ['bad', 'لا يرد'];
     if (s.figures.last_us == null) return ['waiting', 'ننتظر الرد'];
-    if (loses(s)) return ['doubt', 'تضيع بعض ردوده'];
+    if (loses(s)) return ['doubt', 'ضاعت بعض ردوده'];
     return ['good', 'يرد'];
   }
 

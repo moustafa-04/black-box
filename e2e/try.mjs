@@ -1,6 +1,7 @@
 // Installs the finished app on a real Windows and uses it the way a person would.
 //   node e2e/try.mjs <installer.exe> <folder for pictures>
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -46,9 +47,8 @@ setTimeout(() => {
 
 let browser;
 let page;
-/** Starts the app and connects to the page inside its window. */
-async function start() {
-  console.log(`the window is there after ${windows.start(program, NAME)} ms`);
+/** Connects to the page inside the window. */
+async function connect() {
   for (let i = 0; ; i++) {
     try {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
@@ -64,8 +64,25 @@ async function start() {
   const context = browser.contexts()[0];
   page = context.pages()[0] ?? (await context.waitForEvent('page'));
   await page.locator('h1').waitFor();
+}
+
+async function start() {
+  console.log(`the window is there after ${windows.start(program, NAME)} ms`);
+  await connect();
   await sleep(500);
   console.log(readLog().match(/.* ready after .*/g)?.at(-1) ?? 'the page is not ready yet');
+}
+
+/** Asks the page itself. While Playwright is connected, every page believes that it is seen. */
+async function pageIsHidden() {
+  const pages = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+  const socket = new WebSocket(pages.find((p) => p.type === 'page').webSocketDebuggerUrl);
+  await once(socket, 'open');
+  const params = { expression: 'document.hidden' };
+  socket.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params }));
+  const [message] = await once(socket, 'message');
+  socket.close();
+  return JSON.parse(message.data).result.result.value;
 }
 
 async function stop(how, what) {
@@ -169,15 +186,26 @@ await step('killed, and started on a route that answers', async () => {
 await step('use of the machine', async () => {
   const measure = (what) =>
     console.log(`${what}: ${windows.usage(['blackbox', 'msedgewebview2'], 20)}`);
-  measure('window open');
-  windows.minimize(NAME);
-  await sleep(2_000);
-  measure('minimized');
-  windows.restore(NAME);
   await page.getByRole('switch').click();
-  await sleep(2_000);
+  await sleep(1_000);
   assert.equal(await page.getByRole('switch').isChecked(), true);
-  measure('match mode');
+  await browser.close();
+  try {
+    assert.equal(await pageIsHidden(), false);
+    measure('match mode');
+    windows.minimize(NAME);
+    await sleep(2_000);
+    assert.equal(await pageIsHidden(), true, 'the page does not rest');
+    measure('match mode, minimized');
+  } finally {
+    windows.restore(NAME);
+    await connect();
+  }
+  await sleep(1_000);
+  await browser.close();
+  assert.equal(await pageIsHidden(), false, 'the page still rests');
+  await connect();
+  await page.getByRole('switch').click();
 });
 
 await step('the copied report', async () => {
@@ -194,8 +222,9 @@ await step('frozen for 8 seconds, like a computer that sleeps without notice', a
   await waitForHeadline('ممتاز', 10);
 });
 
-await step('the network cable is pulled for 12 seconds', async () => {
-  windows.unplug(12);
+await step('the network cable is pulled for 15 seconds', async () => {
+  console.log(windows.adapters());
+  windows.unplug(15);
   const outage = 'انقطاع بين جهازك والراوتر';
   const running = (event) => event.includes('مستمر');
   await waitForHeadline('جهازك غير متصل بالشبكة', 15);
@@ -232,5 +261,7 @@ await step('its own log', () => {
   assert.doesNotMatch(log, /panicked/);
 });
 
+// The pictures have to leave this machine.
+windows.waitForWeb();
 console.log(failed.length ? `\nFAILED: ${failed.join('; ')}` : '\nEverything worked.');
 process.exit(failed.length ? 1 : 0);

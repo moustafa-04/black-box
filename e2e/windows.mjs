@@ -142,15 +142,32 @@ export function usage(names, seconds) {
   return lines.split(/\r?\n/).join('; ');
 }
 
-/** Takes the network away for a while, and returns at once. */
+export const adapters = () =>
+  powershell(`Get-NetAdapter -IncludeHidden | Where-Object Status -ne 'Not Present' |
+    Format-Table -AutoSize Name, InterfaceDescription, HardwareInterface, Status | Out-String -Width 200`);
+
+/**
+ * Takes the network away for a while, and returns at once. A virtual machine can have more than
+ * one real adapter.
+ */
 export const unplug = (seconds) =>
   powershell(
-    `$name = (Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Select-Object -First 1).Name
-    $work = "Disable-NetAdapter -Confirm:\`$false -Name '$name'; Start-Sleep ${seconds}; " +
-      "Enable-NetAdapter -Name '$name'"
+    `$names = (Get-NetAdapter -Physical | Where-Object Status -eq 'Up' |
+      ForEach-Object { "'$($_.Name)'" }) -join ','
+    $work = "Disable-NetAdapter -Confirm:\`$false -Name $names; Start-Sleep ${seconds}; " +
+      "Enable-NetAdapter -Name $names"
     Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile', '-Command', $work`,
     'ignore',
   );
+
+/** Waits until web pages open again. */
+export const waitForWeb = () =>
+  powershell(`
+    $end = (Get-Date).AddSeconds(60)
+    while (-not (Test-NetConnection github.com -Port 443 -InformationLevel Quiet)) {
+      if ((Get-Date) -gt $end) { throw 'the network did not come back' }
+      Start-Sleep 1
+    }`);
 
 /** The whole desktop, to see the real window with its title bar. */
 export const photograph = (file) =>
