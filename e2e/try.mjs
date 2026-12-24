@@ -19,25 +19,33 @@ const startMenu = join(profile, 'AppData/Roaming/Microsoft/Windows/Start Menu/Pr
 mkdirSync(pictures, { recursive: true });
 windows.openWebViews(PORT);
 
-const born = Date.now();
-const step = (text) =>
-  console.log(`\n== ${text} (after ${Math.round((Date.now() - born) / 1_000)} s)`);
 const readLog = () => {
   const file = join(data, 'blackbox.log');
   return existsSync(file) ? readFileSync(file, 'utf8') : 'it wrote no log';
 };
-process.on('uncaughtException', (error) => {
-  console.error(error);
-  console.log(windows.processes());
-  console.log(readLog());
-  windows.photograph(join(pictures, 'failed.png'));
-  process.exit(1);
-});
+
+const born = Date.now();
+const failed = [];
+let count = 0;
+/** Goes on after a failure, so that one trial tells as much as possible. */
+async function step(name, work) {
+  count += 1;
+  console.log(`\n== ${count}. ${name} (after ${Math.round((Date.now() - born) / 1_000)} s)`);
+  try {
+    await work();
+  } catch (error) {
+    failed.push(name);
+    console.log('FAILED', error);
+    windows.photograph(join(pictures, `${count}-failed.png`));
+  }
+}
 setTimeout(() => {
-  throw new Error('this takes far too long');
-}, 9 * 60_000).unref();
+  console.log('This takes far too long.');
+  process.exit(1);
+}, 10 * 60_000).unref();
 
 let browser;
+let page;
 /** Starts the app and connects to the page inside its window. */
 async function start() {
   console.log(`the window is there after ${windows.start(program)} ms`);
@@ -46,15 +54,18 @@ async function start() {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
       break;
     } catch (error) {
-      if (i > 150) throw error;
+      if (i > 150) {
+        console.log(windows.processes());
+        throw error;
+      }
       await sleep(200);
     }
   }
   const context = browser.contexts()[0];
-  const page = context.pages()[0] ?? (await context.waitForEvent('page'));
+  page = context.pages()[0] ?? (await context.waitForEvent('page'));
   await page.locator('h1').waitFor();
+  await sleep(500);
   console.log(readLog().match(/.* ready after .*/g)?.at(-1) ?? 'the page is not ready yet');
-  return page;
 }
 
 async function stop(how) {
@@ -67,22 +78,23 @@ async function stop(how) {
   await sleep(1_500);
 }
 
-const headline = (page) => page.locator('h1').innerText();
-const events = (page) => page.locator('main li:has(.time)').allInnerTexts();
+const save = (name) => page.screenshot({ path: join(pictures, name), fullPage: true });
+const headline = () => page.locator('h1').innerText();
+const events = () => page.locator('main li:has(.time)').allInnerTexts();
 
-async function waitForHeadline(page, wanted, seconds) {
+async function waitForHeadline(wanted, seconds) {
   const end = Date.now() + seconds * 1_000;
   let seen;
-  while ((seen = await headline(page)) !== wanted) {
+  while ((seen = await headline()) !== wanted) {
     assert(Date.now() < end, `waited for "${wanted}", but it says "${seen}"`);
     await sleep(250);
   }
 }
 
-async function waitForEvent(page, wanted, seconds) {
+async function waitForEvent(wanted, seconds) {
   const end = Date.now() + seconds * 1_000;
   let seen;
-  while (!(seen = await events(page)).some((e) => e.includes(wanted))) {
+  while (!(seen = await events()).some((e) => e.includes(wanted))) {
     assert(Date.now() < end, `waited for "${wanted}", but the events are ${JSON.stringify(seen)}`);
     await sleep(500);
   }
@@ -103,99 +115,117 @@ function useLocalRoute() {
   db.close();
 }
 
-step('install');
-const setup = join(process.env.PUBLIC, 'setup.exe');
-copyFileSync(installer, setup);
-const began = Date.now();
-windows.run(setup, ['/S']);
-console.log(`took ${((Date.now() - began) / 1_000).toFixed(1)} s`);
-console.log(readdirSync(home));
-assert(existsSync(program), 'the program is not where it should be');
-assert(existsSync(join(startMenu, `${NAME}.lnk`)), 'there is no entry in the start menu');
+await step('install', () => {
+  const setup = join(process.env.PUBLIC, 'setup.exe');
+  copyFileSync(installer, setup);
+  const began = Date.now();
+  windows.run(setup, ['/S']);
+  console.log(`took ${((Date.now() - began) / 1_000).toFixed(1)} s`);
+  console.log(readdirSync(home));
+  assert(existsSync(program), 'the program is not where it should be');
+  assert(existsSync(join(startMenu, `${NAME}.lnk`)), 'there is no entry in the start menu');
+});
 
-step('first start');
-let page = await start();
-assert.equal(windows.owner('blackbox'), 'tester');
-await sleep(2_000);
-windows.photograph(join(pictures, '1-first-start.png'));
-console.log(await headline(page));
-// Nothing outside answers pings here, although web pages open.
-await waitForHeadline(page, 'النت يعمل، لكن القياس محجوب', 60);
-await page.screenshot({ path: join(pictures, '2-pings-blocked.png'), fullPage: true });
-assert.deepEqual(await events(page), []);
+await step('first start', async () => {
+  await start();
+  assert.equal(windows.owner('blackbox'), 'tester');
+  windows.photograph(join(pictures, 'first-start.png'));
+  console.log(await headline());
+});
 
-step('starting it twice shows the same window');
-windows.minimize('blackbox');
-windows.start(program);
-await sleep(3_000);
-assert.equal(windows.count('blackbox'), 1);
-assert.equal(windows.isMinimized('blackbox'), false, 'the window did not come back');
+await step('pings are blocked here, although web pages open', async () => {
+  const said = new Set();
+  const end = Date.now() + 60_000;
+  while (!said.has('النت يعمل، لكن القياس محجوب')) {
+    assert(Date.now() < end, `it only said ${[...said]}`);
+    said.add(await headline());
+    assert.deepEqual(await events(), []);
+    await sleep(250);
+  }
+  console.log([...said]);
+  await save('pings-blocked.png');
+});
 
-step('killed, and started on a route that answers');
-await stop(windows.kill);
-useLocalRoute();
-page = await start();
-await waitForHeadline(page, 'ممتاز', 20);
-await waitForEvent(page, 'البرنامج أو الجهاز كان مغلقًا', 10);
-await sleep(5_000);
-await page.screenshot({ path: join(pictures, '3-healthy.png'), fullPage: true });
-windows.photograph(join(pictures, '4-window.png'));
+await step('starting it twice shows the same window', async () => {
+  windows.minimize('blackbox');
+  windows.start(program);
+  await sleep(1_000);
+  assert.equal(windows.count('blackbox'), 1);
+  assert.equal(windows.isMinimized('blackbox'), false, 'the window did not come back');
+});
 
-step('use of the machine');
-const measure = (what) =>
-  console.log(
-    `${what}: the app ${windows.usage('blackbox', 15)}; its page ${windows.usage('msedgewebview2', 15)}`,
-  );
-measure('window open');
-windows.minimize('blackbox');
-await sleep(2_000);
-measure('minimized');
-windows.restore('blackbox');
-await page.getByRole('switch').click();
-await sleep(2_000);
-assert.equal(await page.getByRole('switch').isChecked(), true);
-measure('match mode');
+await step('killed, and started on a route that answers', async () => {
+  await stop(windows.kill);
+  useLocalRoute();
+  await start();
+  await waitForHeadline('ممتاز', 20);
+  await waitForEvent('البرنامج أو الجهاز كان مغلقًا', 10);
+  await sleep(5_000);
+  await save('healthy.png');
+  windows.photograph(join(pictures, 'window.png'));
+});
 
-step('the copied report');
-await page.getByRole('button', { name: 'نسخ معلومات الفحص' }).click();
-await page.getByRole('button', { name: 'نُسخت' }).waitFor({ timeout: 3_000 });
-const report = windows.powershell('Get-Clipboard -Raw');
-assert.match(report, /targets, last minute/);
-console.log(report);
+await step('use of the machine', async () => {
+  const measure = (what) =>
+    console.log(
+      `${what}: the app ${windows.usage('blackbox', 15)}; its page ${windows.usage('msedgewebview2', 15)}`,
+    );
+  measure('window open');
+  windows.minimize('blackbox');
+  await sleep(2_000);
+  measure('minimized');
+  windows.restore('blackbox');
+  await page.getByRole('switch').click();
+  await sleep(2_000);
+  assert.equal(await page.getByRole('switch').isChecked(), true);
+  measure('match mode');
+});
 
-step('frozen for 8 seconds, like a computer that sleeps without notice');
-windows.freeze('blackbox', 8);
-await waitForEvent(page, 'الجهاز كان متوقفًا', 10);
-await waitForHeadline(page, 'ممتاز', 10);
+await step('the copied report', async () => {
+  await page.getByRole('button', { name: 'نسخ معلومات الفحص' }).click();
+  await page.getByRole('button', { name: 'نُسخت' }).waitFor({ timeout: 3_000 });
+  const report = windows.powershell('Get-Clipboard -Raw');
+  console.log(report);
+  assert.match(report, /targets, last minute/);
+});
 
-step('the network cable is pulled for 12 seconds');
-windows.powershell(`
-  $adapter = (Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Select-Object -First 1).Name
-  Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile', '-Command',
-    "Disable-NetAdapter -Confirm:\`$false -Name '$adapter'; Start-Sleep 12; Enable-NetAdapter -Name '$adapter'"`);
-await waitForHeadline(page, 'جهازك غير متصل بالشبكة', 15);
-await page.screenshot({ path: join(pictures, '5-unplugged.png'), fullPage: true });
-await waitForHeadline(page, 'ممتاز', 60);
-await waitForEvent(page, 'انقطاع بين جهازك والراوتر', 20);
-await page.screenshot({ path: join(pictures, '6-plugged-in-again.png'), fullPage: true });
-console.log(await events(page));
+await step('frozen for 8 seconds, like a computer that sleeps without notice', async () => {
+  windows.freeze('blackbox', 8);
+  await waitForEvent('الجهاز كان متوقفًا', 10);
+  await waitForHeadline('ممتاز', 10);
+});
 
-step('closed with its button');
-await stop(windows.close);
+await step('the network cable is pulled for 12 seconds', async () => {
+  windows.unplug(12);
+  await waitForHeadline('جهازك غير متصل بالشبكة', 15);
+  await save('unplugged.png');
+  await waitForHeadline('ممتاز', 60);
+  await waitForEvent('انقطاع بين جهازك والراوتر', 20);
+  await save('plugged-in-again.png');
+  console.log(await events());
+});
 
-step('uninstall');
-const uninstaller = join(home, 'uninstall.exe');
-// The uninstaller moves itself away first, so it returns before it is done.
-windows.run(uninstaller, ['/S']);
-for (let i = 0; existsSync(program); i++) {
-  assert(i < 50, 'the program is still there');
-  await sleep(200);
-}
-assert(existsSync(join(data, 'blackbox.db')), 'the measurements must survive an uninstall');
+await step('closed with its button', () => stop(windows.close));
 
-step('its own log');
-const log = readLog();
-console.log(log);
-assert.doesNotMatch(log, /panicked/);
-console.log('\nEverything worked.');
-process.exit(0);
+await step('started once more', start);
+
+await step('uninstalled while it runs', async () => {
+  await browser.close();
+  // The uninstaller moves itself away first, so it returns before it is done.
+  windows.run(join(home, 'uninstall.exe'), ['/S']);
+  for (let i = 0; existsSync(program); i++) {
+    assert(i < 50, 'the program is still there');
+    await sleep(200);
+  }
+  assert.equal(windows.count('blackbox'), 0);
+  assert(existsSync(join(data, 'blackbox.db')), 'the measurements must survive an uninstall');
+});
+
+await step('its own log', () => {
+  const log = readLog();
+  console.log(log);
+  assert.doesNotMatch(log, /panicked/);
+});
+
+console.log(failed.length ? `\nFAILED: ${failed.join('; ')}` : '\nEverything worked.');
+process.exit(failed.length ? 1 : 0);

@@ -131,6 +131,16 @@ export function usage(name, seconds) {
   return `${memory.toFixed(1)} MB, ${cpu.toFixed(2)}% CPU`;
 }
 
+/** Takes the network away for a while, and returns at once. */
+export const unplug = (seconds) =>
+  powershell(
+    `$name = (Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Select-Object -First 1).Name
+    $work = "Disable-NetAdapter -Confirm:\`$false -Name '$name'; Start-Sleep ${seconds}; " +
+      "Enable-NetAdapter -Name '$name'"
+    Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile', '-Command', $work`,
+    'ignore',
+  );
+
 /** The whole desktop, to see the real window with its title bar. */
 export const photograph = (file) =>
   powershell(`
