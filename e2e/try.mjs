@@ -160,6 +160,7 @@ await step('pings are blocked here, although web pages open', async () => {
     await sleep(250);
   }
   console.log([...said]);
+  assert.equal(await page.getByText('لا يرد على البنق').count(), 1);
   await save('pings-blocked.png');
 });
 

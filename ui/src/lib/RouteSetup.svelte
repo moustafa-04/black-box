@@ -131,7 +131,12 @@
           <span class="who">
             <bdi class="address">{row.address}</bdi>
             <span class="rtt">
-              {#if row.rtt !== null}<bdi dir="ltr">{ms(row.rtt)} ms</bdi>{:else}يرد على البنق{/if}
+              {#if row.rtt !== null}
+                <bdi dir="ltr">{ms(row.rtt)} ms</bdi>
+              {:else}
+                <!-- One that was added by hand has been tried out. -->
+                {row.ttl === null ? 'يرد على البنق' : 'لا يرد على البنق'}
+              {/if}
             </span>
           </span>
           {#if row.role === 'router'}
