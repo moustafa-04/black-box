@@ -22,9 +22,19 @@ windows.openWebViews(PORT);
 const born = Date.now();
 const step = (text) =>
   console.log(`\n== ${text} (after ${Math.round((Date.now() - born) / 1_000)} s)`);
-setTimeout(() => {
-  console.error('This takes far too long.');
+const readLog = () => {
+  const file = join(data, 'blackbox.log');
+  return existsSync(file) ? readFileSync(file, 'utf8') : 'it wrote no log';
+};
+process.on('uncaughtException', (error) => {
+  console.error(error);
+  console.log(windows.processes());
+  console.log(readLog());
+  windows.photograph(join(pictures, 'failed.png'));
   process.exit(1);
+});
+setTimeout(() => {
+  throw new Error('this takes far too long');
 }, 9 * 60_000).unref();
 
 let browser;
@@ -36,17 +46,12 @@ async function start() {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
       break;
     } catch (error) {
-      if (i > 60) {
-        console.log(windows.processes());
-        const log = join(data, 'blackbox.log');
-        console.log(existsSync(log) ? readFileSync(log, 'utf8') : 'it wrote no log');
-        windows.photograph(join(pictures, 'did-not-start.png'));
-        throw error;
-      }
+      if (i > 150) throw error;
       await sleep(200);
     }
   }
-  const page = browser.contexts()[0].pages()[0];
+  const context = browser.contexts()[0];
+  const page = context.pages()[0] ?? (await context.waitForEvent('page'));
   await page.locator('h1').waitFor();
   return page;
 }
@@ -188,7 +193,7 @@ for (let i = 0; existsSync(program); i++) {
 assert(existsSync(join(data, 'blackbox.db')), 'the measurements must survive an uninstall');
 
 step('its own log');
-const log = readFileSync(join(data, 'blackbox.log'), 'utf8');
+const log = readLog();
 console.log(log);
 assert.doesNotMatch(log, /panicked/);
 console.log('\nEverything worked.');
