@@ -5,11 +5,14 @@
 
   let { rows, now }: { rows: EventRow[]; now: number } = $props();
 
+  const FEW = 4;
   const levels = { low: 'غير مؤكد', medium: 'ثقة متوسطة', high: 'ثقة عالية' };
+
+  let all = $state(false);
 
   const days = $derived.by(() => {
     const groups: { name: string; rows: EventRow[] }[] = [];
-    for (const row of rows) {
+    for (const row of all ? rows : rows.slice(0, FEW)) {
       const name = day(row.start, now);
       const last = groups.at(-1);
       if (last?.name === name) last.rows.push(row);
@@ -19,35 +22,47 @@
   });
 </script>
 
-{#if rows.length === 0}
-  <p class="empty">لم يُسجَّل شيء حتى الآن.</p>
-{:else}
-  {#each days as group}
-    <h3>{group.name}</h3>
-    <ul>
-      {#each group.rows as row}
-        <li>
-          <span class="time">{clock(row.start)}</span>
-          <Mark
-            tone={row.level === null ? 'waiting' : row.level === 'low' ? 'doubt' : 'bad'}
-            size={18}
-          />
-          <span class="text">
-            {row.text}
-            <span class="more">
-              {row.end === null ? `مستمر منذ ${duration(now - row.start)}` : duration(row.end - row.start)}
-              {#if row.level && row.level !== 'low'}· {levels[row.level]}{/if}
+<section aria-labelledby="events">
+  <h2 id="events">آخر الأحداث</h2>
+  {#if rows.length === 0}
+    <p class="empty">
+      لم يُسجَّل شيء حتى الآن. كل عطل سيظهر هنا بوقته ومدته ومكانه، حتى لو حدث والنافذة مغلقة.
+    </p>
+  {:else}
+    {#each days as group (group.name)}
+      <h3>{group.name}</h3>
+      <ul>
+        {#each group.rows as row (row.start + row.text)}
+          <li>
+            <Mark
+              tone={row.level === null ? 'waiting' : row.level === 'low' ? 'doubt' : 'bad'}
+              size={18}
+            />
+            <span class="text">
+              {row.text}
+              {#if row.level && row.level !== 'low'}<small>{levels[row.level]}</small>{/if}
             </span>
-          </span>
-        </li>
-      {/each}
-    </ul>
-  {/each}
-{/if}
+            <span class="length">
+              {row.end === null
+                ? `مستمر منذ ${duration(now - row.start)}`
+                : duration(row.end - row.start)}
+            </span>
+            <span class="time">{clock(row.start)}</span>
+          </li>
+        {/each}
+      </ul>
+    {/each}
+    {#if rows.length > FEW}
+      <button type="button" class="plain" onclick={() => (all = !all)}>
+        {all ? 'عرض الأخيرة فقط' : `عرض الكل (${rows.length})`}
+      </button>
+    {/if}
+  {/if}
+</section>
 
 <style>
   h3 {
-    margin: 1.25rem 0 0.25rem;
+    margin: 0.75rem 0 0;
     color: var(--muted);
     font-size: 0.8125rem;
     font-weight: 400;
@@ -59,24 +74,36 @@
   }
   li {
     display: grid;
-    grid-template-columns: 7rem auto 1fr;
-    align-items: start;
+    grid-template-columns: auto minmax(0, 1fr) auto 6.5rem;
+    align-items: baseline;
     gap: 0.75rem;
     padding-block: 0.6rem;
     border-block-end: 1px solid var(--line);
   }
+  li :global(.mark) {
+    align-self: start;
+    margin-block-start: 0.3rem;
+  }
+  small {
+    margin-inline-start: 0.35rem;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    white-space: nowrap;
+  }
+  .length {
+    text-align: end;
+  }
   .time {
     color: var(--muted);
-  }
-  li :global(.mark) {
-    margin-block-start: 0.2rem;
-  }
-  .more {
-    display: block;
-    color: var(--muted);
-    font-size: 0.875rem;
+    text-align: end;
   }
   .empty {
+    max-width: 38rem;
+    margin: 0.35rem 0 0;
     color: var(--muted);
+  }
+  button {
+    margin-block-start: 0.5rem;
+    margin-inline-start: -0.9rem;
   }
 </style>

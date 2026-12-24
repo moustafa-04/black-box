@@ -153,7 +153,7 @@ await step('first start', async () => {
 await step('pings are blocked here, although web pages open', async () => {
   const said = new Set();
   const end = Date.now() + 60_000;
-  while (!said.has('النت يعمل، لكن القياس محجوب')) {
+  while (!said.has('القياس محجوب، والنت يعمل')) {
     assert(Date.now() < end, `it only said ${[...said]}`);
     said.add(await headline());
     assert.deepEqual(await events(), []);

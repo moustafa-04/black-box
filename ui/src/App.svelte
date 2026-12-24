@@ -1,23 +1,35 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { api, type EventRow, type Status } from './lib/api';
+  import { api, type About, type EventRow, type Status } from './lib/api';
+  import Closing from './lib/Closing.svelte';
+  import Confidence from './lib/Confidence.svelte';
   import Events from './lib/Events.svelte';
   import { clock, duration } from './lib/format';
   import Mark from './lib/Mark.svelte';
+  import Path from './lib/Path.svelte';
   import RouteSetup from './lib/RouteSetup.svelte';
+  import Search from './lib/Search.svelte';
+  import Settings from './lib/Settings.svelte';
+  import Simulation from './lib/Simulation.svelte';
   import Targets from './lib/Targets.svelte';
+  import Verdict from './lib/Verdict.svelte';
 
   let status = $state<Status | null>(null);
+  let about = $state<About | null>(null);
   let rows = $state<EventRow[]>([]);
   let missed = $state(0);
   let editing = $state(false);
-  let copied = $state<'' | 'copied' | 'failed'>('');
-
-  const levels = { low: 'غير مؤكد', medium: 'ثقة متوسطة', high: 'ثقة عالية' };
-  const mediums = { unknown: 'غير معروف', ethernet: 'كبل', wifi: 'واي فاي', tunnel: 'VPN' };
+  /** The user wants to confirm the route another time. */
+  let postponed = $state(false);
+  let closing: Closing;
 
   /** Changes only when another route is found, not with every new measurement. */
   const routeKey = $derived(status?.route?.hops.map((h) => h.address).join());
+  const setup = $derived(status !== null && (editing || !(status.route_confirmed || postponed)));
+  const found = $derived(status?.route?.hops.some((h) => h.address !== null) ?? false);
+  const outage = $derived(status?.state === 'disconnected' || status?.finding?.kind === 'outage');
+  /** What was measured last says nothing about now. */
+  const lost = $derived(missed > 3);
 
   async function refresh() {
     try {
@@ -25,6 +37,9 @@
       missed = next ? 0 : missed + 1;
       if (!next) return;
       const changed = next.headline.title !== status?.headline.title;
+      if (next.simulation?.scenario !== status?.simulation?.scenario) {
+        editing = postponed = false;
+      }
       status = next;
       // Otherwise the list would contradict the headline until its next turn.
       if (changed) await refreshEvents();
@@ -39,21 +54,20 @@
 
   async function editRoute() {
     if (!status?.route) await api.trace();
+    await refresh();
     editing = true;
   }
 
-  async function copyReport() {
-    try {
-      await navigator.clipboard.writeText(await api.debugReport());
-      copied = 'copied';
-    } catch {
-      copied = 'failed';
-    }
-    setTimeout(() => (copied = ''), 3000);
+  function leaveSetup() {
+    editing = false;
+    postponed = true;
+    refresh();
   }
 
   onMount(() => {
     refresh().then(tick).finally(api.ready);
+    api.about().then((a) => (about = a));
+    const explaining = api.onClosing(() => closing.show());
 
     const unlessHidden = (work: () => void) => () => document.hidden || work();
     const fast = setInterval(unlessHidden(refresh), 1000);
@@ -67,160 +81,182 @@
       clearInterval(fast);
       clearInterval(slow);
       document.removeEventListener('visibilitychange', back);
+      explaining.then((stop) => stop());
     };
   });
 </script>
 
-<main>
-  <header>
-    <p class="question">كيف النت الآن؟</p>
-    <div class="tools">
-      <label class="switch">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={status?.mode === 'match'}
-          onchange={(e) => api.setMatchMode(e.currentTarget.checked)}
-        />
-        وضع المباراة (قياس أسرع)
-      </label>
-      <button type="button" onclick={copyReport}>
-        {copied === 'copied' ? 'نُسخت' : copied === 'failed' ? 'تعذّر النسخ' : 'نسخ معلومات الفحص'}
-      </button>
-    </div>
-  </header>
+{#if status?.simulation && about}
+  <Simulation simulation={status.simulation} scenarios={about.scenarios} onchange={refresh} />
+{/if}
 
-  {#if status}
-    <section class="verdict" aria-live="polite">
-      <h1><Mark tone={status.headline.tone} size={44} />{status.headline.title}</h1>
-      {#if status.finding}
-        <p class="meta">
-          {levels[status.finding.level]} · منذ {clock(status.finding.since)} ({duration(
-            status.at - status.finding.since,
-          )})
+<main>
+  <div class={['stage', { outage: outage && !setup && !lost }]}>
+    <header>
+      <p class="question">{setup && !lost ? '' : 'كيف النت الآن؟'}</p>
+      {#if status && !status.simulation && !setup && !lost}
+        <label class="switch">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={status.mode === 'match'}
+            onchange={(e) => api.setMatchMode(e.currentTarget.checked)}
+          />
+          وضع المباراة
+        </label>
+      {/if}
+      {#if about}
+        <Settings bind:about {status} oneditroute={editRoute} onquit={api.quit} />
+      {/if}
+    </header>
+
+    {#if lost}
+      <Verdict tone="doubt" title="القياس لا يرد">
+        <p>لذلك لا أعرف حال النت الآن. أنهِ البرنامج من الإعدادات وافتحه من جديد.</p>
+      </Verdict>
+    {:else if !status}
+      <div class="late"><Verdict tone="waiting" title="جارٍ التشغيل" /></div>
+    {:else if setup}
+      {const later = $derived(editing ? 'إلغاء' : 'ليس الآن')}
+      {#if found && status.route}
+        {#key routeKey}
+          <RouteSetup
+            hops={status.route.hops}
+            stations={status.stations}
+            tracing={status.tracing}
+            confirmed={status.route_confirmed}
+            {later}
+            onsave={leaveSetup}
+            onlater={leaveSetup}
+          >
+            {#if about && !status.route_confirmed}
+              <label class="switch start">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={about.starts_with_windows}
+                  onchange={async (e) => {
+                    const starts = await api.startWithWindows(e.currentTarget.checked);
+                    if (about) about.starts_with_windows = starts;
+                  }}
+                />
+                شغّل البرنامج مع ويندوز، حتى لا يفوته شيء
+              </label>
+            {/if}
+          </RouteSetup>
+        {/key}
+      {:else}
+        <Search
+          searching={status.tracing || !status.route}
+          link={status.link.state}
+          {later}
+          onlater={leaveSetup}
+        />
+      {/if}
+    {:else}
+      <Verdict tone={status.headline.tone} title={status.headline.title}>
+        {#if status.finding}
+          <p class="meta">
+            <!-- Windows itself says when there is no connection. -->
+            {#if status.state !== 'disconnected'}<Confidence level={status.finding.level} />{/if}
+            <span class={{ long: outage }}>منذ {duration(status.at - status.finding.since)}</span>
+            <span>بدأت {clock(status.finding.since)}</span>
+          </p>
+        {/if}
+        {#each status.headline.details as line}<p>{line}</p>{/each}
+        {#if status.storage_error}
+          <p class="warn">
+            <Mark tone="doubt" size={18} />القياسات لا تُحفظ على القرص:
+            <bdi>{status.storage_error}</bdi>
+          </p>
+        {/if}
+      </Verdict>
+
+      <Path legs={status.legs} />
+      {#if !status.route_confirmed}
+        <p class="unconfirmed">
+          لم تؤكد المسار بعد، فالأسماء والأدوار تخمين.
+          <button type="button" onclick={() => (postponed = false)}>تأكيد المسار</button>
         </p>
       {/if}
-      {#each status.headline.details as line}<p>{line}</p>{/each}
-      {#if missed > 3}<p class="warn">توقّف القياس عن الرد. أغلق البرنامج وافتحه من جديد.</p>{/if}
-      {#if status.storage_error}
-        <p class="warn">التخزين لا يعمل، والقياسات لن تُحفظ: <bdi>{status.storage_error}</bdi></p>
-      {/if}
-    </section>
-
-    {#if status.route && (editing || !status.route_confirmed)}
-      {#key routeKey}
-        <RouteSetup
-          hops={status.route.hops}
-          stations={status.stations}
-          confirmed={status.route_confirmed}
-          tracing={status.tracing}
-          onclose={() => (editing = false)}
-        />
-      {/key}
-    {:else if status.tracing}
-      <p class="note">جاري فحص المسار…</p>
     {/if}
+  </div>
 
-    <section>
-      <div class="title">
-        <h2>القياسات</h2>
-        {#if status.link.state === 'up'}
-          <span class="note">
-            اتصال جهازك: {mediums[status.link.medium]}
-            {#if status.link.speed_mbps}<bdi dir="ltr">{status.link.speed_mbps} Mbps</bdi>{/if}
-          </span>
-        {/if}
-        {#if status.route_confirmed && !editing}
-          <button type="button" class="plain" onclick={editRoute}>تعديل المسار</button>
-        {/if}
-      </div>
-      <Targets {status} />
-    </section>
-
-    <section>
-      <div class="title"><h2>الأحداث</h2></div>
+  {#if status && !setup && !lost}
+    <div class="more">
       <Events {rows} now={status.at} />
-    </section>
-
-    <footer>
-      هذه شاشة أرقام مؤقتة لتجربة القياس. في هذه المرحلة يتوقف القياس عند إغلاق النافذة، فصغّرها إذا
-      أردت أن يستمر.
-    </footer>
-  {:else}
-    <section class="verdict">
-      <h1><Mark tone="waiting" size={44} />{missed > 3 ? 'القياس لا يرد' : 'جاري التشغيل'}</h1>
-    </section>
+      <Targets {status} />
+    </div>
   {/if}
 </main>
 
+<Closing bind:this={closing} />
+
 <style>
-  main {
-    display: grid;
-    gap: 2.25rem;
-    max-width: 60rem;
-    margin-inline: auto;
-    padding: 1.75rem 2.5rem 2.5rem;
+  :global(:root) {
+    /* The content keeps its width, the fields behind it reach the edges of the window. */
+    --side: max(2.25rem, (100vw - 60rem) / 2);
   }
-  header,
-  .title {
+  .stage {
+    padding: 1.25rem var(--side) 2.25rem;
+    transition: background-color 160ms ease-out;
+  }
+  .outage {
+    background: var(--alarm);
+  }
+  .more {
+    display: grid;
+    gap: 1.5rem;
+    padding: 1.5rem var(--side) 2.5rem;
+    border-block-start: 1px solid var(--line);
+  }
+  header {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem 1.25rem;
+    gap: 1.5rem;
+    min-height: 2.5rem;
   }
   .question {
     margin: 0;
+    margin-inline-end: auto;
     color: var(--muted);
-    font-size: 1.0625rem;
+    font-size: 1.25rem;
   }
-  .tools {
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 1.5rem;
+    margin-block-end: 0.35rem !important;
+    color: var(--muted);
+  }
+  /* How long it has been out is what matters most then. */
+  .long {
+    color: var(--text);
+    font-weight: 600;
+  }
+  /* Usually the first numbers are there before anybody could read this. */
+  .late {
+    animation: appear 140ms 400ms ease-out backwards;
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+  .warn {
     display: flex;
     align-items: center;
-    gap: 1.25rem;
-    margin-inline-start: auto;
-  }
-  .switch {
-    display: inline-flex;
-    align-items: center;
     gap: 0.5rem;
-    color: var(--muted);
-    font-size: 0.875rem;
+    color: var(--doubt);
   }
-  .verdict {
-    margin-block-start: -1rem;
-  }
-  h1 {
+  .unconfirmed {
     display: flex;
     align-items: center;
     gap: 1rem;
-    margin: 0 0 0.75rem;
-    font-size: clamp(1.9rem, 4.4vw, 2.9rem);
-    font-weight: 700;
-    line-height: 1.35;
-    text-wrap: balance;
-  }
-  .verdict p {
-    margin: 0.2rem 0;
-    font-size: 1.0625rem;
-  }
-  .verdict .meta,
-  .note {
+    margin: 1.5rem 0 0;
     color: var(--muted);
   }
-  .verdict .warn {
-    color: var(--doubt);
-  }
-  .title {
-    margin-block-end: 0.5rem;
-  }
-  .title .plain {
-    margin-inline-start: auto;
-  }
-  .note {
-    font-size: 0.875rem;
-  }
-  footer {
-    color: var(--muted);
-    font-size: 0.875rem;
+  .start {
+    margin-block-start: 1.5rem;
   }
 </style>

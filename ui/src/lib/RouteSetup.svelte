@@ -1,16 +1,22 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { api, type Choice, type Hop, type Role, type Station } from './api';
+  import Device from './Device.svelte';
   import { ms } from './format';
 
   interface Props {
     hops: Hop[];
     stations: Station[];
-    confirmed: boolean;
     tracing: boolean;
-    onclose: () => void;
+    /** The user has said yes to a route before and only wants to change it. */
+    confirmed: boolean;
+    /** Shown above the buttons. */
+    children?: Snippet;
+    later: string;
+    onsave: () => void;
+    onlater: () => void;
   }
-  let { hops, stations, confirmed, tracing, onclose }: Props = $props();
+  let { hops, stations, tracing, confirmed, children, later, onsave, onlater }: Props = $props();
 
   interface Row {
     ttl: number | null;
@@ -60,10 +66,11 @@
     if (row.name === '' || standard.includes(row.name)) row.name = names[row.role] ?? '';
   }
 
-  async function add() {
+  async function add(event: SubmitEvent) {
+    event.preventDefault();
     const wanted = address.trim();
     if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(wanted)) {
-      message = 'اكتب العنوان بهذا الشكل: 192.168.1.1';
+      message = 'اكتب العنوان كاملًا، مثل 192.168.1.1';
       return;
     }
     if (rows.some((r) => r.address === wanted)) {
@@ -107,50 +114,52 @@
       role === 'other' || address === null ? [] : [{ ttl, address, role, name }],
     );
     await api.saveRoute(choices);
-    onclose();
+    onsave();
   }
 </script>
 
-<section aria-labelledby="route-title">
-  <h2 id="route-title">أكّد الطريق من جهازك إلى الإنترنت</h2>
-  {#if rows.some((r) => r.address !== null)}
-    <p>
-      هذه الأجهزة التي وجدتها بالترتيب. غالبًا الأول راوترك والثاني جهاز المزوّد. عدّل ما تعرف أنه
-      مختلف، وسمّ كل جهاز كما تحب.
-    </p>
-  {:else}
-    <p>لم أجد أي جهاز على الطريق. تأكد من أن جهازك متصل ثم أعد الفحص.</p>
-  {/if}
+<section aria-labelledby="route">
+  <h1 id="route">{confirmed ? 'طريقك إلى الإنترنت' : 'هل هذا طريقك إلى الإنترنت؟'}</h1>
+  <p>هذه الأجهزة بالترتيب من جهازك إلى المزوّد. صحّح ما تعرف أنه مختلف، وسمّ كل جهاز كما تحب.</p>
 
   <ol>
+    <li class="end"><span class="device"><Device role="pc" size={22} /></span>جهازك</li>
     {#each rows as row (row)}
-      <li>
+      <li class={{ unused: row.role === 'other' }}>
+        <span class="device">
+          <Device role={row.role === 'other' ? 'unknown' : row.role} size={22} />
+        </span>
         {#if row.address === null}
-          <span class="hidden">هنا جهاز لا يكشف عن نفسه، فلا يمكن قياسه وحده.</span>
+          <span class="hidden">جهاز لا يكشف عن نفسه، فلا يمكن قياسه وحده.</span>
         {:else}
           <span class="who">
             <bdi class="address">{row.address}</bdi>
-            <span class="rtt">
+            <small>
               {#if row.rtt !== null}
-                <bdi dir="ltr">{ms(row.rtt)} ms</bdi>
+                يرد خلال <bdi dir="ltr">{ms(row.rtt)} ms</bdi>
               {:else}
                 <!-- One that was added by hand has been tried out. -->
                 {row.ttl === null ? 'يرد على البنق' : 'لا يرد على البنق'}
               {/if}
-            </span>
+            </small>
           </span>
           {#if row.role === 'router'}
             <span class="fixed">راوترك</span>
           {:else}
-            <select
-              bind:value={row.role}
-              onchange={() => rename(row)}
-              aria-label="دور الجهاز {row.address}"
-            >
-              <option value="provider">جهاز المزوّد</option>
-              <option value="middle">راوتر وسيط</option>
-              <option value="other">لا يهم</option>
-            </select>
+            <span class="choice">
+              <select
+                bind:value={row.role}
+                onchange={() => rename(row)}
+                aria-label="دور الجهاز {row.address}"
+              >
+                <option value="provider">جهاز المزوّد</option>
+                <option value="middle">راوتر وسيط</option>
+                <option value="other">جهاز آخر</option>
+              </select>
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.75" />
+              </svg>
+            </span>
           {/if}
           <input
             bind:value={row.name}
@@ -162,92 +171,134 @@
         {/if}
       </li>
     {/each}
+    <li class="end"><span class="device"><Device role="internet" size={22} /></span>الإنترنت</li>
   </ol>
 
-  <div class="add">
-    <label for="middle">الراوتر الوسيط لا يظهر هنا؟ إذا كنت تعرف عنوانه فأضفه:</label>
+  <form onsubmit={add}>
+    <label for="middle">الراوتر الوسيط لا يظهر؟ إذا كنت تعرف عنوانه فأضفه:</label>
     <input id="middle" class="ltr" bind:value={address} placeholder="192.168.1.1" />
-    <button type="button" onclick={add} disabled={trying}>{trying ? 'أجرّبه…' : 'أضف'}</button>
-  </div>
+    <button disabled={trying}>{trying ? 'أجرّبه…' : 'أضف'}</button>
+  </form>
+
+  {@render children?.()}
 
   <p class="message" role="status">{message}</p>
-
   <div class="actions">
-    <button type="button" class="primary" onclick={save}>تأكيد المسار</button>
-    <button type="button" onclick={() => api.trace()} disabled={tracing}>
-      {tracing ? 'جاري الفحص…' : 'إعادة الفحص'}
+    <button type="button" class="primary" onclick={save}>
+      {confirmed ? 'حفظ المسار' : 'تأكيد المسار'}
     </button>
-    {#if confirmed}<button type="button" class="plain" onclick={onclose}>إلغاء</button>{/if}
+    <button type="button" onclick={() => api.trace()} disabled={tracing}>
+      {tracing ? 'جارٍ الفحص…' : 'إعادة الفحص'}
+    </button>
+    <button type="button" class="plain" onclick={onlater}>{later}</button>
   </div>
 </section>
 
 <style>
-  section {
-    padding: 1.5rem;
-    border: 1px solid var(--edge);
-    border-radius: 10px;
-    background: var(--raised);
-  }
-  h2 {
-    margin: 0 0 0.35rem;
+  h1 {
+    margin: 0.75rem 0 0.5rem;
+    font-size: 2.25rem;
+    font-weight: 700;
+    line-height: 1.35;
   }
   p {
+    max-width: 44rem;
     margin: 0;
+    text-wrap: pretty;
     color: var(--muted);
   }
   ol {
-    margin: 1rem 0;
+    margin: 1.75rem 0 1.25rem;
     padding: 0;
     list-style: none;
   }
   li {
+    position: relative;
     display: grid;
-    grid-template-columns: minmax(11rem, 1fr) 10rem minmax(9rem, 1fr);
+    grid-template-columns: 2.75rem 11rem 10.5rem minmax(9rem, 20rem);
     align-items: center;
-    gap: 0.75rem;
-    padding-block: 0.5rem;
-    border-block-end: 1px solid var(--line);
+    gap: 0.9rem;
+    padding-block: 0.45rem;
+  }
+  /* The way from one device to the next. */
+  li:not(:last-child)::before {
+    content: '';
+    position: absolute;
+    inset-block: 50% -50%;
+    inset-inline-start: calc(1.375rem - 1.5px);
+    width: 3px;
+    background: var(--edge);
+  }
+  .end {
+    font-weight: 600;
+  }
+  .device {
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border: 1.5px solid var(--edge);
+    border-radius: 0.875rem;
+    background: var(--raised);
+  }
+  .unused .device {
+    border-style: dashed;
+    color: var(--muted);
+    background: var(--ground);
   }
   .who {
-    display: flex;
-    align-items: baseline;
-    gap: 0.75rem;
+    line-height: 1.4;
   }
   .address {
     font-weight: 600;
   }
-  .rtt {
+  small {
+    display: block;
     color: var(--muted);
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
   }
   .hidden {
-    grid-column: 1 / -1;
-    padding-block: 0.4rem;
+    grid-column: 2 / -1;
     color: var(--muted);
   }
   .fixed {
-    padding-inline: 0.75rem;
+    padding-inline: 0.9rem;
   }
-  .add {
+  .choice {
+    position: relative;
+    display: grid;
+  }
+  select {
+    padding-inline-end: 2.25rem;
+    appearance: none;
+  }
+  .choice svg {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0.9rem;
+    margin-block: auto;
+    pointer-events: none;
+  }
+  form {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.75rem;
   }
-  .add label {
+  form label {
     color: var(--muted);
-    font-size: 0.875rem;
+    font-size: 0.9375rem;
   }
-  .add input {
+  form input {
     width: 9.5rem;
   }
   .ltr {
     direction: ltr;
-    text-align: start;
   }
   .message {
-    min-height: 1.6em;
-    margin-block: 0.5rem;
+    min-height: 1.7em;
+    margin-block: 0.75rem;
     color: var(--doubt);
   }
   .actions {

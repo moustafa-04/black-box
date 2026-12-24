@@ -1,19 +1,24 @@
 :root {
   color-scheme: dark;
   --ground: #0d1013;
-  --raised: #14181c;
+  --raised: #171c21;
   --line: #20262c;
-  --edge: #37414a;
-  --text: #e9edf0;
+  --edge: #3a454f;
+  --text: #edf1f4;
   --muted: #9aa6b1;
   --good: #4fd18f;
   --doubt: #f3c54e;
   --bad: #ff7462;
+  /** Text on a filled spot of one of these colors. */
+  --ink: #14090a;
+  --alarm: #201211;
   font-family: 'IBM Plex Sans Arabic', 'Segoe UI', sans-serif;
   font-size: 16px;
+  font-variant-numeric: tabular-nums;
   line-height: 1.65;
   color: var(--text);
   background: var(--ground);
+  scrollbar-color: var(--edge) transparent;
 }
 
 * {
@@ -23,21 +28,23 @@
 body {
   margin: 0;
   cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 h2 {
   margin: 0;
-  font-size: 1.1875rem;
+  font-size: 1.125rem;
   font-weight: 600;
 }
 
 button,
 input,
 select {
-  height: 2.375rem;
-  padding-inline: 0.875rem;
+  height: 2.5rem;
+  padding-inline: 0.9rem;
   border: 1px solid var(--edge);
-  border-radius: 7px;
+  border-radius: 8px;
   color: inherit;
   background: transparent;
   font: inherit;
@@ -48,7 +55,7 @@ button {
   transition: background-color 120ms ease-out;
 
   &:hover:not(:disabled) {
-    background: #ffffff12;
+    background: #ffffff14;
   }
 }
 
@@ -68,14 +75,52 @@ button {
   color: var(--muted);
 }
 
-input[type='checkbox'] {
-  width: 1.05rem;
-  height: 1.05rem;
-  accent-color: var(--text);
-}
-
 select option {
   background: var(--raised);
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+
+  & input {
+    position: relative;
+    flex: none;
+    width: 2.5rem;
+    height: 1.375rem;
+    margin: 0;
+    padding: 0;
+    border: 1.5px solid var(--muted);
+    border-radius: 99px;
+    appearance: none;
+    transition: background-color 120ms ease-out;
+  }
+  & input::before {
+    content: '';
+    position: absolute;
+    inset-block: 3px;
+    inset-inline-start: 3px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: var(--muted);
+    transition: translate 120ms ease-out;
+  }
+  & input:checked {
+    border-color: var(--text);
+    background: var(--text);
+  }
+  & input:checked::before {
+    background: var(--ground);
+    /* The thumb moves towards the end of the line, which is on the left in Arabic. */
+    translate: -1.125rem 0;
+  }
+}
+
+.address,
+.selectable {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 :disabled {
@@ -89,6 +134,7 @@ select option {
 
 @media (prefers-reduced-motion: reduce) {
   * {
+    animation: none !important;
     transition: none !important;
   }
 }

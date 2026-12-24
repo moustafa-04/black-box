@@ -49,19 +49,29 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
         (State::Waking, _) => (
             "لا توجد بيانات بعد".to_owned(),
             Tone::Waiting,
-            vec!["ننتظر أول رد من الشبكة. هذا لا يعني أن النت مقطوع.".to_owned()],
-        ),
-        (State::Disconnected, _) => (
-            "جهازك غير متصل بالشبكة".to_owned(),
-            Tone::Bad,
             vec![match snapshot.link.state {
-                LinkState::NoGateway => "جهازك متصل، لكنه لم يحصل على عنوان من الراوتر.",
-                _ => "الكبل مفصول، أو الراوتر مطفأ، أو الواي فاي متوقف.",
+                LinkState::Down | LinkState::NoGateway => {
+                    "جهازك لم يتصل بالشبكة بعد. يحتاج هذا لحظات بعد التشغيل أو السكون."
+                }
+                _ => "ننتظر أول رد من الشبكة. هذا لا يعني أن النت مقطوع.",
             }
             .to_owned()],
         ),
+        (State::Disconnected, _) => {
+            let (title, detail) = match snapshot.link.state {
+                LinkState::NoGateway => (
+                    "الراوتر لم يعطِ جهازك عنوانًا",
+                    "جهازك موصول، لكنه بلا عنوان على الشبكة. جرّب إعادة تشغيل الراوتر.",
+                ),
+                _ => (
+                    "جهازك غير متصل بالشبكة",
+                    "الكبل مفصول، أو الراوتر مطفأ، أو الواي فاي متوقف.",
+                ),
+            };
+            (title.to_owned(), Tone::Bad, vec![detail.to_owned()])
+        }
         (State::PingBlocked, _) => (
-            "النت يعمل، لكن القياس محجوب".to_owned(),
+            "القياس محجوب، والنت يعمل".to_owned(),
             Tone::Doubt,
             vec!["مواقع الويب تفتح بينما البنق لا يمر، لذلك لا يمكن الحكم على الخط.".to_owned()],
         ),
@@ -73,7 +83,7 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
             vec!["الطريق سليم من جهازك إلى الإنترنت.".to_owned()],
         ),
         _ => (
-            "جاري القياس".to_owned(),
+            "جارٍ القياس".to_owned(),
             Tone::Waiting,
             vec!["نحتاج بضع ثوانٍ قبل الحكم.".to_owned()],
         ),
@@ -88,7 +98,8 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
         let station = snapshot.stations.iter().find(|s| s.target.id == id);
         isolate(station.map_or("جهاز على الطريق", |s| &s.target.name))
     };
-    details.extend(snapshot.notes.iter().map(|n| note(n, name)));
+    let fault = snapshot.finding.as_ref();
+    details.extend(snapshot.notes.iter().map(|n| note(n, fault, name)));
     Headline {
         title,
         details,
@@ -98,7 +109,7 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
 
 fn problem(finding: &FindingView) -> String {
     if finding.kind == FaultKind::Dns {
-        return "النت يعمل، لكن أسماء المواقع لا تُفتح (DNS)".to_owned();
+        return "المواقع لا تفتح، والمشكلة من الـDNS".to_owned();
     }
     let outage = finding.kind == FaultKind::Outage;
     match (&finding.segments[..], finding.level) {
@@ -137,7 +148,8 @@ fn explain(finding: &FindingView) -> Vec<String> {
     let mut details = Vec::new();
     if finding.kind == FaultKind::Dns {
         details.push(
-            "الخط سليم، لكن خادم الأسماء لا يرد. جرّب إعادة تشغيل الراوتر أو تغيير الـDNS.".to_owned(),
+            "الخط سليم، لكن خادم أسماء المواقع لا يرد. جرّب إعادة تشغيل الراوتر أو تغيير الـDNS."
+                .to_owned(),
         );
         return details;
     }
@@ -152,22 +164,29 @@ fn explain(finding: &FindingView) -> Vec<String> {
     });
     if finding.level == Level::Low || finding.segments.len() > 1 {
         details.push(format!("الأقرب أنها {}.", places(&finding.segments)));
+        return details;
     }
-    let hint = match (finding.hint, finding.kind, &finding.segments[..]) {
-        (Some(Hint::Cut), _, [Segment::RouterProvider | Segment::MiddleProvider]) => {
+    use Segment::{Game, MiddleProvider, Provider, RouterProvider};
+    let slow = finding.kind == FaultKind::Delay;
+    let hint = match (finding.hint, &finding.segments[..]) {
+        (Some(Hint::Cut), [RouterProvider | MiddleProvider]) => {
             Some("قد يكون الكبل مفصولًا، أو الراوتر الوسيط أو جهاز المزوّد نفسه مطفأ.")
         }
-        (Some(Hint::WeakLink), _, [Segment::Provider | Segment::Game]) => None,
-        (Some(Hint::WeakLink), _, _) => {
+        (Some(Hint::WeakLink), [Provider | Game]) | (Some(Hint::Congestion), [Game]) => None,
+        (Some(Hint::WeakLink), _) => {
             Some("الحزم تضيع دون أن يرتفع البنق، وهذا يشبه كبلًا أو طرف كبل ضعيفًا.")
         }
-        (Some(Hint::Congestion), FaultKind::Loss | FaultKind::LargeLoss, _) => {
-            Some("البنق مرتفع أيضًا، وهذا يشبه ضغطًا على الخط من تحميل أو من أجهزة أخرى في البيت.")
+        // The provider's own queue is where a large download at home piles up.
+        (Some(Hint::Congestion), [Provider]) => {
+            Some("هذا يشبه ازدحامًا، إما عند المزوّد أو من تحميل كبير في البيت.")
         }
-        (Some(Hint::Congestion), _, _) => {
+        (Some(Hint::Congestion), _) if slow => {
             Some("هذا يشبه ضغطًا على الخط من تحميل أو من أجهزة أخرى في البيت.")
         }
-        (Some(Hint::Wifi), _, _) => Some("جهازك على الواي فاي، وقد تكون الإشارة هي السبب."),
+        (Some(Hint::Congestion), _) => {
+            Some("البنق مرتفع أيضًا، وهذا يشبه ضغطًا على الخط من تحميل أو من أجهزة أخرى في البيت.")
+        }
+        (Some(Hint::Wifi), _) => Some("جهازك على الواي فاي، وقد تكون الإشارة هي السبب."),
         _ => None,
     };
     details.extend(hint.map(str::to_owned));
@@ -203,12 +222,16 @@ fn ms(value: f64) -> String {
     isolate(&format!("{} ms", value.round()))
 }
 
-fn note(note: &Note, name: impl Fn(TargetId) -> String) -> String {
+fn note(note: &Note, fault: Option<&FindingView>, name: impl Fn(TargetId) -> String) -> String {
     match note {
-        Note::IgnoresPing { target } => format!(
-            "{} لا يرد على البنق وما بعده سليم، فهذا ليس عطلًا.",
-            name(*target)
-        ),
+        Note::IgnoresPing { target } => {
+            let consequence = match fault {
+                None => " وما بعده سليم، فهذا ليس عطلًا.",
+                Some(f) if f.segments.len() > 1 => "، فلا يمكن تحديد المكان أدق من ذلك.",
+                Some(_) => "، وهذا وحده ليس عطلًا.",
+            };
+            format!("{} لا يرد على البنق{consequence}", name(*target))
+        }
         Note::NeglectsPing { target } => format!(
             "{} يتأخر في الرد على البنق أو يتجاهل بعضه وما بعده سليم، فهذا ليس عطلًا.",
             name(*target)
@@ -234,10 +257,10 @@ fn packets(count: u32) -> String {
 // ---- the path ---------------------------------------------------------------------------------
 
 pub const LINK_FINE: &str = "سليم";
-pub const BEHIND: &str = "متأثر";
+pub const BEHIND: &str = "خلف العطل";
 pub const NOT_MEASURED: &str = "لا يُقاس بعد";
 pub const IGNORES_PING: &str = "لا يرد على البنق";
-pub const NAMES_FAIL: &str = "أسماء المواقع لا تُفتح";
+pub const NAMES_FAIL: &str = "الـDNS لا يرد";
 
 /// What is wrong with a link, in a word or two.
 pub fn damage(kind: FaultKind, certain: bool) -> &'static str {
@@ -417,6 +440,7 @@ pub fn role(role: Role) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::LinkInfo;
     use crate::sim::{targets, Fault, World, SERVER_A};
 
     fn after(faults: &[Fault], seconds: f64) -> Headline {
@@ -461,11 +485,50 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_connection_is_named_while_waiting_and_after() {
+        for (state, later) in [
+            (LinkState::Down, "جهازك غير متصل بالشبكة"),
+            (LinkState::NoGateway, "الراوتر لم يعطِ جهازك عنوانًا"),
+        ] {
+            let mut world = World::new(4, targets(false, true));
+            world.net.faults.push(Fault::Unplugged);
+            let link = LinkInfo {
+                state,
+                ..LinkInfo::default()
+            };
+            world.engine.on_link(world.now, link);
+            world.run(5.0);
+            let said = headline(&world.engine.snapshot());
+            assert_eq!(said.title, "لا توجد بيانات بعد");
+            assert!(said.details[0].contains("لم يتصل"), "{said:#?}");
+            world.run(60.0);
+            assert_eq!(headline(&world.engine.snapshot()).title, later);
+        }
+    }
+
+    #[test]
     fn a_quiet_device_is_explained_by_name() {
         let said = after(&[Fault::IgnoresPing(Role::Router)], 60.0);
         assert_eq!(said.title, "ممتاز");
         assert!(said.details[1].contains("router"), "{said:#?}");
         assert!(said.details[1].contains("ليس عطلًا"));
+    }
+
+    #[test]
+    fn a_quiet_device_is_never_called_healthy_behind_a_fault() {
+        let mut known = targets(false, true);
+        known[1].answers_ping = false;
+        let mut world = World::new(5, known);
+        world.net.faults = vec![
+            Fault::IgnoresPing(Role::Provider),
+            Fault::Loss(Segment::Provider, 0.4),
+        ];
+        world.run(60.0);
+        let said = headline(&world.engine.snapshot());
+        assert_eq!(said.title, "توجد مشكلة، ومكانها غير مؤكد");
+        assert!(said.details[1].starts_with("الأقرب"), "{said:#?}");
+        assert!(said.details[2].contains("فلا يمكن تحديد المكان أدق"));
+        assert_eq!(said.details.len(), 3);
     }
 
     #[test]

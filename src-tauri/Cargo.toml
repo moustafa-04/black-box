@@ -12,5 +12,5 @@ tauri-build = { version = "2", features = [] }
 blackbox-core = { path = "../crates/core" }
 blackbox-platform = { path = "../crates/platform" }
 serde.workspace = true
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"

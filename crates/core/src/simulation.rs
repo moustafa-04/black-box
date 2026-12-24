@@ -341,8 +341,8 @@ mod tests {
             Scenario::ProviderCut => ("النت مقطوع، والمشكلة من المزوّد", 5.0),
             Scenario::GameSlow => ("المشكلة من سيرفر اللعبة أو طريقه", 5.0),
             Scenario::Unplugged => ("جهازك غير متصل بالشبكة", 4.0),
-            Scenario::NamesFail => ("النت يعمل، لكن أسماء المواقع لا تُفتح (DNS)", 15.0),
-            Scenario::PingsBlocked => ("النت يعمل، لكن القياس محجوب", 11.0),
+            Scenario::NamesFail => ("المواقع لا تفتح، والمشكلة من الـDNS", 15.0),
+            Scenario::PingsBlocked => ("القياس محجوب، والنت يعمل", 11.0),
             Scenario::UnclearPlace => ("توجد مشكلة، ومكانها غير مؤكد", 9.0),
             Scenario::WeakEvidence => ("غير مؤكد", 20.0),
         }

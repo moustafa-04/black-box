@@ -75,6 +75,7 @@ pub fn legs(snapshot: &Snapshot) -> Vec<Leg> {
             leg.condition = Condition::Bad;
             leg.harm = Some(Harm::Cut);
             leg.says = text_ar::unlinked(snapshot.link.state).to_owned();
+            leg.value = None;
         }),
         (State::Problem | State::Uncertain, Some(finding)) => {
             let certain = snapshot.state == State::Problem
@@ -320,7 +321,7 @@ mod tests {
         let legs = legs(&after(targets(false, true), &[Fault::DnsDown], 60.0));
         assert_eq!(conditions(&legs), [Good; 4]);
         let internet = &legs[2];
-        assert_eq!(internet.remark.as_deref(), Some("أسماء المواقع لا تُفتح"));
+        assert_eq!(internet.remark.as_deref(), Some("الـDNS لا يرد"));
         assert!(internet.trouble);
     }
 
@@ -369,6 +370,7 @@ mod tests {
             let legs = legs(&world.engine.snapshot());
             assert_eq!(conditions(&legs), [Bad, Behind, Behind, Behind]);
             assert_eq!(legs[0].says, says);
+            assert!(legs.iter().all(|l| l.value.is_none()));
         }
     }
 

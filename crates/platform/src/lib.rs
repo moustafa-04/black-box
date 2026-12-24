@@ -2,6 +2,8 @@
 //! no packet capture, no administrator rights.
 #![cfg(windows)]
 
+pub mod autostart;
+pub mod desktop;
 mod dns;
 mod icmp;
 mod link;

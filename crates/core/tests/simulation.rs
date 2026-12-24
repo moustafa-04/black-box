@@ -66,7 +66,7 @@ fn a_failing_name_service_is_not_waited_for() {
     let simulation = Simulation::start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::NamesFail);
-    let wanted = "النت يعمل، لكن أسماء المواقع لا تُفتح (DNS)";
+    let wanted = "المواقع لا تفتح، والمشكلة من الـDNS";
     wait_for(&simulation, 12, says(wanted));
     simulation.play(Scenario::Fine);
     wait_for(&simulation, 5, says("ممتاز"));

@@ -2,7 +2,7 @@
   import type { Tone } from './api';
 
   // Every tone has its own shape, so the state is readable without seeing the color.
-  let { tone, size = 24 }: { tone: Tone; size?: number } = $props();
+  let { tone, size = 24 }: { tone: Tone; size?: number | string } = $props();
 </script>
 
 <svg

@@ -6,7 +6,7 @@ use blackbox_core::diagnosis::Note;
 use blackbox_core::engine::State;
 use blackbox_core::model::{LinkState, Outcome, Role, Target};
 use blackbox_core::route::{self, Echo};
-use blackbox_core::runner::{Monitor, Platform, Status};
+use blackbox_core::runner::{Monitor, Platform, Status, Storage};
 use blackbox_core::schedule::Mode;
 use blackbox_core::store::Store;
 use blackbox_platform::Windows;

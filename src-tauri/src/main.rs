@@ -1,205 +1,174 @@
-//! The window around the monitor. Everything it knows, it asks the monitor.
+//! The window and the icon around the monitor. Everything they know, they ask the monitor.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use blackbox_core::model::{Role, Target};
-use blackbox_core::route::{self, Hop};
-use blackbox_core::runner::{Monitor, Status, Storage};
-use blackbox_core::schedule::Mode;
-use blackbox_core::text_ar::{self, EventRow};
-use blackbox_core::{log, logfile, report};
-use serde::Deserialize;
-use std::net::Ipv4Addr;
+mod commands;
+mod icon;
+mod system;
+mod tray;
+mod window;
+
+use blackbox_core::runner::{Monitor, Storage};
+use blackbox_core::simulation::Simulation;
+use blackbox_core::{log, logfile};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tauri::{
-    AppHandle, Manager, PhysicalSize, RunEvent, State, Webview, WebviewWindowBuilder, WindowEvent,
-};
+use tauri::{Manager, RunEvent, WindowEvent};
 
-const EVENTS: u32 = 100;
+const CLOSE_EXPLAINED: &str = "close_explained";
 
 struct App {
-    monitor: Monitor,
+    real: Arc<Monitor>,
+    /// While there is one, the window and the icon show it instead of the real thing.
+    simulation: Mutex<Option<Arc<Simulation>>>,
     folder: PathBuf,
-    started: Instant,
+    opened: Mutex<Instant>,
+    page_ready: AtomicBool,
     minimized: AtomicBool,
+    /// The user knows that closing the window does not end the measurements.
+    close_explained: AtomicBool,
+    bounds: Mutex<Option<window::Bounds>>,
 }
 
-/// What the user says about one hop of the route.
-#[derive(Deserialize)]
-struct Choice {
-    ttl: Option<u8>,
-    address: Ipv4Addr,
-    role: Role,
-    name: String,
-}
+impl App {
+    fn simulation(&self) -> Option<Arc<Simulation>> {
+        self.simulation.lock().unwrap().clone()
+    }
 
-#[tauri::command(async)]
-fn status(app: State<App>) -> Option<Status> {
-    app.monitor.status()
-}
+    /// The monitor that the window and the icon show.
+    fn shown(&self) -> Arc<Monitor> {
+        self.simulation()
+            .map_or_else(|| self.real.clone(), |s| s.monitor())
+    }
 
-#[tauri::command(async)]
-fn events(app: State<App>) -> Vec<EventRow> {
-    match app.monitor.query(|store| text_ar::events(store, EVENTS)) {
-        Some(Ok(rows)) => rows,
-        Some(Err(error)) => {
-            log!("the events cannot be read: {error}");
-            Vec::new()
+    /// The simulation, which starts now if it is not running yet.
+    fn simulate(&self) -> Arc<Simulation> {
+        let start = || {
+            log!("simulation starts");
+            let stations = self.real.status().map(|s| s.snapshot.stations);
+            let route: Vec<_> = stations
+                .into_iter()
+                .flatten()
+                .map(|station| station.target)
+                .collect();
+            Arc::new(Simulation::start(&route))
+        };
+        let mut running = self.simulation.lock().unwrap();
+        running.get_or_insert_with(start).clone()
+    }
+
+    fn end_simulation(&self) {
+        // Taken out first, so that nobody waits for the lock while it stops.
+        let ended = self.simulation.lock().unwrap().take();
+        if ended.is_some() {
+            log!("simulation ends");
         }
-        None => Vec::new(),
     }
-}
 
-#[tauri::command(async)]
-fn save_route(app: State<App>, choices: Vec<Choice>) {
-    let hops = app
-        .monitor
-        .status()
-        .and_then(|s| s.route)
-        .map_or_else(Vec::new, |r| r.hops);
-    let mut targets: Vec<Target> = choices
-        .into_iter()
-        .filter(|c| c.role.is_chain())
-        .filter_map(|choice| {
-            let seen = hops.iter().find(|h| Some(h.ttl) == choice.ttl).cloned();
-            let hop = seen.unwrap_or(Hop {
-                ttl: 0,
-                address: Some(choice.address),
-                rtt_us: None,
-                answers_ping: true,
-            });
-            let mut target = route::target(&hop, choice.role)?;
-            if !choice.name.trim().is_empty() {
-                target.name = choice.name.trim().to_owned();
+    fn remember_close_explained(&self) {
+        self.close_explained.store(true, Ordering::Relaxed);
+        self.real.query(|store| {
+            if let Err(error) = store.set_setting(CLOSE_EXPLAINED, "1") {
+                log!("could not remember that closing was explained: {error}");
             }
-            Some(target)
-        })
-        .collect();
-    targets.extend(route::comparison_servers());
-    app.monitor.save_route(targets);
-}
-
-#[tauri::command(async)]
-fn trace(app: State<App>) {
-    app.monitor.trace();
-}
-
-/// Whether a device answers, for one that does not show up on the route by itself.
-#[tauri::command(async)]
-fn answers(app: State<App>, address: Ipv4Addr) -> bool {
-    app.monitor.answers(address)
-}
-
-#[tauri::command(async)]
-fn set_match_mode(app: State<App>, on: bool) {
-    app.monitor
-        .set_mode(if on { Mode::Match } else { Mode::Normal });
-}
-
-#[tauri::command(async)]
-fn debug_report(app: State<App>) -> String {
-    let about = format!(
-        "blackbox {} on {} {}",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    );
-    report::write(&app.monitor, &app.folder, &about)
-}
-
-/// The page shows its first numbers.
-#[tauri::command(async)]
-fn ready(app: State<App>) {
-    log!("page ready after {} ms", app.started.elapsed().as_millis());
-}
-
-/// Opened by hand and not by Tauri, because the page asks for the monitor right away. The window
-/// appears at once, in the color of the page, and the page follows when the browser has started.
-fn open_window(handle: &AppHandle) -> tauri::Result<()> {
-    let config = &handle.config().app.windows[0];
-    WebviewWindowBuilder::from_config(handle, config)?.build()?;
-    Ok(())
-}
-
-/// Windows keeps a minimized page running as if somebody looked at it. Hidden, it stops asking for
-/// numbers and drawing them, and starts again by itself when the window returns.
-fn on_resize(handle: &AppHandle, size: PhysicalSize<u32>) {
-    let minimized = size.width == 0 && size.height == 0;
-    let changed = |app: State<App>| app.minimized.swap(minimized, Ordering::Relaxed) != minimized;
-    if !handle.try_state().is_some_and(changed) {
-        return;
+        });
     }
-    if let Some(window) = handle.get_webview_window("main") {
-        let page: &Webview = window.as_ref();
-        let _ = if minimized { page.hide() } else { page.show() };
-    }
-}
 
-fn show(handle: &AppHandle) {
-    if let Some(window) = handle.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+    /// Does not keep the window waiting for the answer.
+    fn recall_close_explained(handle: tauri::AppHandle) {
+        std::thread::spawn(move || {
+            let app = handle.state::<App>();
+            let known = app.real.query(|store| store.setting(CLOSE_EXPLAINED));
+            if let Some(Ok(Some(_))) = known {
+                app.close_explained.store(true, Ordering::Relaxed);
+            }
+        });
     }
 }
 
 #[cfg(windows)]
-fn monitor(folder: &std::path::Path) -> Monitor {
-    Monitor::start(
-        Storage::Folder(folder.to_owned()),
-        blackbox_platform::Windows::new,
-    )
+fn monitor(folder: PathBuf) -> Monitor {
+    Monitor::start(Storage::Folder(folder), blackbox_platform::Windows::new)
 }
 
 /// Elsewhere there is nothing to measure with, so the pretend network stands in.
 #[cfg(not(windows))]
-fn monitor(folder: &std::path::Path) -> Monitor {
-    Monitor::start(Storage::Folder(folder.to_owned()), |events| {
+fn monitor(folder: PathBuf) -> Monitor {
+    Monitor::start(Storage::Folder(folder), |events| {
         blackbox_core::sim::Pretend::new(1, events)
     })
 }
 
 fn main() {
     let started = Instant::now();
+    let in_background = std::env::args().any(|a| a == system::BACKGROUND);
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| {
-            show(handle);
+            window::show(handle);
         }))
         .setup(move |app| {
             let folder = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&folder)?;
             logfile::open(&folder);
             app.manage(App {
-                monitor: monitor(&folder),
+                real: Arc::new(monitor(folder.clone())),
+                simulation: Mutex::default(),
                 folder,
-                started,
+                opened: Mutex::new(started),
+                page_ready: AtomicBool::new(false),
                 minimized: AtomicBool::new(false),
+                close_explained: AtomicBool::new(false),
+                bounds: Mutex::default(),
             });
-            log!("window opens after {} ms", started.elapsed().as_millis());
-            open_window(app.handle())?;
+            let ms = started.elapsed().as_millis();
+            if in_background {
+                log!("starts in the background after {ms} ms");
+            } else {
+                log!("window opens after {ms} ms");
+                window::open(app.handle())?;
+            }
+            if let Err(error) = tray::create(app.handle()) {
+                log!("no icon beside the clock: {error}");
+            }
+            App::recall_close_explained(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            status,
-            events,
-            save_route,
-            trace,
-            answers,
-            set_match_mode,
-            debug_report,
-            ready
+            commands::about,
+            commands::status,
+            commands::events,
+            commands::save_route,
+            commands::trace,
+            commands::answers,
+            commands::set_match_mode,
+            commands::start_with_windows,
+            commands::simulate,
+            commands::set_tour,
+            commands::end_simulation,
+            commands::debug_report,
+            commands::ready,
+            commands::close_window,
+            commands::quit
         ])
         .build(tauri::generate_context!())
-        .expect("the window can be created")
+        .expect("the app can be created")
         .run(|handle, event| match event {
-            RunEvent::WindowEvent {
-                event: WindowEvent::Resized(size),
-                ..
-            } => on_resize(handle, size),
+            RunEvent::WindowEvent { event, .. } => match event {
+                WindowEvent::Resized(size) => window::on_resize(handle, size),
+                WindowEvent::CloseRequested { api, .. } if window::on_close(handle) => {
+                    api.prevent_close();
+                }
+                _ => {}
+            },
+            // The last window is gone, and the measurements go on without it.
+            RunEvent::ExitRequested {
+                code: None, api, ..
+            } => api.prevent_exit(),
             RunEvent::Exit => {
                 if let Some(app) = handle.try_state::<App>() {
-                    app.monitor.stop();
+                    app.end_simulation();
+                    app.real.stop();
                 }
             }
             _ => {}

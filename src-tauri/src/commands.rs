@@ -1,0 +1,187 @@
+//! Everything the page can ask for.
+
+use crate::{system, window, App};
+use blackbox_core::model::{Role, Target};
+use blackbox_core::route::{self, Hop};
+use blackbox_core::runner::Status;
+use blackbox_core::schedule::Mode;
+use blackbox_core::simulation::{self, Scenario};
+use blackbox_core::text_ar::{self, EventRow};
+use blackbox_core::{log, report};
+use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, State};
+
+const EVENTS: u32 = 100;
+
+/// What the window shows, and whether it is real.
+#[derive(Serialize)]
+pub struct View {
+    #[serde(flatten)]
+    status: Status,
+    simulation: Option<simulation::View>,
+}
+
+#[derive(Serialize)]
+pub struct Named {
+    id: Scenario,
+    name: &'static str,
+}
+
+/// What stays the same while the page is open, or only changes when the page asks for it.
+#[derive(Serialize)]
+pub struct About {
+    version: &'static str,
+    starts_with_windows: bool,
+    scenarios: Vec<Named>,
+}
+
+/// What the user says about one hop of the route.
+#[derive(Deserialize)]
+pub struct Choice {
+    ttl: Option<u8>,
+    address: Ipv4Addr,
+    role: Role,
+    name: String,
+}
+
+#[tauri::command(async)]
+pub fn about() -> About {
+    About {
+        version: env!("CARGO_PKG_VERSION"),
+        starts_with_windows: system::starts_with_windows(),
+        scenarios: Scenario::ALL
+            .into_iter()
+            .map(|id| Named {
+                id,
+                name: text_ar::scenario(id),
+            })
+            .collect(),
+    }
+}
+
+#[tauri::command(async)]
+pub fn status(app: State<App>) -> Option<View> {
+    let simulation = app.simulation();
+    let status = match &simulation {
+        Some(simulation) => simulation.monitor().status(),
+        None => app.real.status(),
+    };
+    Some(View {
+        status: status?,
+        simulation: simulation.map(|s| s.view()),
+    })
+}
+
+#[tauri::command(async)]
+pub fn events(app: State<App>) -> Vec<EventRow> {
+    match app.shown().query(|store| text_ar::events(store, EVENTS)) {
+        Some(Ok(rows)) => rows,
+        Some(Err(error)) => {
+            log!("the events cannot be read: {error}");
+            Vec::new()
+        }
+        None => Vec::new(),
+    }
+}
+
+#[tauri::command(async)]
+pub fn save_route(app: State<App>, choices: Vec<Choice>) {
+    let monitor = app.shown();
+    let hops = monitor
+        .status()
+        .and_then(|s| s.route)
+        .map_or_else(Vec::new, |r| r.hops);
+    let mut targets: Vec<Target> = choices
+        .into_iter()
+        .filter(|c| c.role.is_chain())
+        .filter_map(|choice| {
+            let seen = hops.iter().find(|h| Some(h.ttl) == choice.ttl).cloned();
+            let hop = seen.unwrap_or(Hop {
+                ttl: 0,
+                address: Some(choice.address),
+                rtt_us: None,
+                answers_ping: true,
+            });
+            let mut target = route::target(&hop, choice.role)?;
+            if !choice.name.trim().is_empty() {
+                target.name = choice.name.trim().to_owned();
+            }
+            Some(target)
+        })
+        .collect();
+    targets.extend(route::comparison_servers());
+    monitor.save_route(targets);
+}
+
+#[tauri::command(async)]
+pub fn trace(app: State<App>) {
+    app.shown().trace();
+}
+
+/// Whether a device answers, for one that does not show up on the route by itself.
+#[tauri::command(async)]
+pub fn answers(app: State<App>, address: Ipv4Addr) -> bool {
+    app.shown().answers(address)
+}
+
+#[tauri::command(async)]
+pub fn set_match_mode(app: State<App>, on: bool) {
+    app.real
+        .set_mode(if on { Mode::Match } else { Mode::Normal });
+}
+
+/// Returns whether the app starts with Windows from now on.
+#[tauri::command(async)]
+pub fn start_with_windows(on: bool) -> bool {
+    system::start_with_windows(on)
+}
+
+#[tauri::command(async)]
+pub fn simulate(app: State<App>, scenario: Scenario) {
+    app.simulate().play(scenario);
+}
+
+/// Lets the simulation go through the faults by itself.
+#[tauri::command(async)]
+pub fn set_tour(app: State<App>, on: bool) {
+    app.simulate().set_tour(on);
+}
+
+#[tauri::command(async)]
+pub fn end_simulation(app: State<App>) {
+    app.end_simulation();
+}
+
+/// Always about the real measurements.
+#[tauri::command(async)]
+pub fn debug_report(app: State<App>) -> String {
+    let about = format!(
+        "blackbox {} on {} {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    report::write(&app.real, &app.folder, &about)
+}
+
+/// The page shows its first numbers.
+#[tauri::command(async)]
+pub fn ready(app: State<App>) {
+    app.page_ready.store(true, Ordering::Relaxed);
+    let opened = app.opened.lock().unwrap().elapsed().as_millis();
+    log!("page ready {opened} ms after opening the window");
+}
+
+/// The user has read what closing the window means.
+#[tauri::command(async)]
+pub fn close_window(app: State<App>, handle: AppHandle) {
+    app.remember_close_explained();
+    window::close(&handle);
+}
+
+#[tauri::command(async)]
+pub fn quit(handle: AppHandle) {
+    handle.exit(0);
+}

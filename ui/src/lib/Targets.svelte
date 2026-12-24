@@ -1,9 +1,14 @@
 <script lang="ts">
+  import { slide } from 'svelte/transition';
+  import { prefersReducedMotion } from 'svelte/motion';
   import Mark from './Mark.svelte';
   import type { Station, Status, Tone } from './api';
   import { ms, percent } from './format';
 
   let { status }: { status: Status } = $props();
+
+  const mediums = { unknown: 'غير معروف', ethernet: 'كبل', wifi: 'واي فاي', tunnel: 'VPN' };
+  let open = $state(false);
 
   /** One lost packet means nothing. */
   const loses = (s: Station) => s.figures.lost >= 3;
@@ -32,56 +37,93 @@
   });
 </script>
 
-<table>
-  <thead>
-    <tr>
-      <th scope="col">الجهاز</th>
-      <th scope="col">الحالة</th>
-      <th scope="col" class="n">الآن</th>
-      <th scope="col" class="n">المعتاد</th>
-      <th scope="col" class="n">التذبذب</th>
-      <th scope="col" class="n">الفقد</th>
-    </tr>
-  </thead>
-  <tbody>
-    {#each status.stations as s (s.id)}
-      {const [tone, text] = $derived(answer(s))}
-      <tr>
-        <th scope="row">
-          <span class="who">
-            <bdi class="name">{s.name}</bdi>
-            <bdi class="address">{s.address}</bdi>
-          </span>
-        </th>
-        <td><span class="state"><Mark {tone} size={16} />{text}</span></td>
-        <td class="n">{s.down ? '–' : ms(s.figures.last_us)}</td>
-        <td class="n quiet">{ms(s.baseline_us)}</td>
-        <td class="n quiet">{ms(s.figures.jitter_us)}</td>
-        <td class={['n', { lossy: loses(s) && !s.silent }]}>
-          {percent(s.figures.lost, s.figures.sent)}
-        </td>
-      </tr>
-    {/each}
-    <tr>
-      <th scope="row">
-        <span class="who">
-          <span class="name">أسماء المواقع</span>
-          <bdi class="address">DNS</bdi>
-        </span>
-      </th>
-      <td><span class="state"><Mark tone={dns[0]} size={16} />{dns[1]}</span></td>
-      <td class="n">
-        {status.dns.state === 'works' && dns[0] === 'good' ? ms(status.dns.rtt_us) : '–'}
-      </td>
-      <td class="n quiet">–</td>
-      <td class="n quiet">–</td>
-      <td class="n quiet">–</td>
-    </tr>
-  </tbody>
-</table>
-<p class="hint">الأزمنة بالملي ثانية (ms)، والفقد خلال آخر دقيقة.</p>
+<section aria-labelledby="numbers">
+  <button
+    type="button"
+    class="plain"
+    id="numbers"
+    aria-expanded={open}
+    onclick={() => (open = !open)}
+  >
+    <svg class={{ open }} width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+      <path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.75" />
+    </svg>
+    القياسات بالأرقام
+  </button>
+  {#if open}
+    <div transition:slide={{ duration: prefersReducedMotion.current ? 0 : 160 }}>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">الجهاز</th>
+            <th scope="col">الحالة</th>
+            <th scope="col" class="n">الآن</th>
+            <th scope="col" class="n">المعتاد</th>
+            <th scope="col" class="n">التذبذب</th>
+            <th scope="col" class="n">الفقد</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each status.stations as s (s.id)}
+            {const [tone, text] = $derived(answer(s))}
+            <tr>
+              <th scope="row">
+                <span class="who">
+                  <bdi class="name">{s.name}</bdi>
+                  <bdi class="address">{s.address}</bdi>
+                </span>
+              </th>
+              <td><span class="state"><Mark {tone} size={16} />{text}</span></td>
+              <td class="n">{s.down ? '–' : ms(s.figures.last_us)}</td>
+              <td class="n quiet">{ms(s.baseline_us)}</td>
+              <td class="n quiet">{ms(s.figures.jitter_us)}</td>
+              <td class={['n', { lossy: loses(s) && !s.silent }]}>
+                {percent(s.figures.lost, s.figures.sent)}
+              </td>
+            </tr>
+          {/each}
+          <tr>
+            <th scope="row">
+              <span class="who">
+                <span class="name">أسماء المواقع</span>
+                <bdi class="address">DNS</bdi>
+              </span>
+            </th>
+            <td><span class="state"><Mark tone={dns[0]} size={16} />{dns[1]}</span></td>
+            <td class="n">
+              {status.dns.state === 'works' && dns[0] === 'good' ? ms(status.dns.rtt_us) : '–'}
+            </td>
+            <td class="n quiet">–</td>
+            <td class="n quiet">–</td>
+            <td class="n quiet">–</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="hint">
+        الأزمنة بالملي ثانية (ms)، والفقد خلال آخر دقيقة.
+        {#if status.link.state === 'up'}
+          اتصال جهازك: {mediums[status.link.medium]}{#if status.link.speed_mbps}{' '}بسرعة
+            <bdi dir="ltr">{status.link.speed_mbps} Mbps</bdi>{/if}.
+        {/if}
+      </p>
+    </div>
+  {/if}
+</section>
 
 <style>
+  button {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-inline-start: -0.9rem;
+  }
+  svg {
+    transition: rotate 160ms ease-out;
+    rotate: 90deg;
+  }
+  .open {
+    rotate: 0deg;
+  }
   table {
     width: 100%;
     border-collapse: collapse;
