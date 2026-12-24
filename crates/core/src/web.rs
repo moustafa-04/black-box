@@ -55,10 +55,9 @@ fn answers(address: SocketAddr, host: &str, path: &str, proof: &str) -> bool {
         let mut stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
-        write!(
-            stream,
-            "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-        )?;
+        // In one piece: a server that answers the first piece at once would close on the rest.
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes())?;
         let mut answer = Vec::new();
         // An error after the first bytes does not matter; they are enough.
         let _ = stream.take(4_096).read_to_end(&mut answer);
