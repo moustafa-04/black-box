@@ -1,6 +1,6 @@
 // The few things about Windows that Node cannot do by itself.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -119,24 +119,65 @@ export const desktop = () =>
       "explorer: $(if ($all) { $all -join '; ' } else { 'none' })"`);
 
 const DESKTOP = 'C:\\Windows\\explorer.exe';
+/** Starts a program with the rights that an administrator's programs have before they ask for more. */
+const LOWERED = `
+  Add-Type -TypeDefinition @'
+    using System; using System.ComponentModel; using System.Runtime.InteropServices;
+    using System.Text;
+    public static class Lowered {
+      [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+      public struct Startup {
+        public int size; public string reserved, desktop, title;
+        public int x, y, width, height, columns, rows, fill, flags; public short show, none;
+        public IntPtr nothing, input, output, error;
+      }
+      [StructLayout(LayoutKind.Sequential)]
+      public struct Started { public IntPtr process, thread; public int processId, threadId; }
+      [StructLayout(LayoutKind.Sequential)]
+      public struct Label { public IntPtr sid; public int flags; }
+      [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+      [DllImport("advapi32.dll", SetLastError = true)]
+      static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+      [DllImport("advapi32.dll", SetLastError = true)]
+      static extern bool DuplicateTokenEx(
+        IntPtr token, uint access, IntPtr security, int level, int kind, out IntPtr copy);
+      [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+      static extern bool ConvertStringSidToSid(string text, out IntPtr sid);
+      [DllImport("advapi32.dll")] static extern int GetLengthSid(IntPtr sid);
+      [DllImport("advapi32.dll", SetLastError = true)]
+      static extern bool SetTokenInformation(IntPtr token, int what, ref Label label, int size);
+      [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+      static extern bool CreateProcessWithTokenW(
+        IntPtr token, int logon, string program, StringBuilder command, int flags,
+        IntPtr variables, string folder, ref Startup startup, out Started started);
+      static void Must(bool done) { if (!done) throw new Win32Exception(); }
+      public static void Start(string program) {
+        IntPtr mine, copy, sid; Started started;
+        Must(OpenProcessToken(GetCurrentProcess(), 0xF01FF, out mine));
+        Must(DuplicateTokenEx(mine, 0xF01FF, IntPtr.Zero, 2, 1, out copy));
+        Must(ConvertStringSidToSid("S-1-16-8192", out sid));
+        var label = new Label { sid = sid, flags = 0x20 };
+        Must(SetTokenInformation(copy, 25, ref label, Marshal.SizeOf(label) + GetLengthSid(sid)));
+        var startup = new Startup();
+        startup.size = Marshal.SizeOf(startup);
+        Must(CreateProcessWithTokenW(copy, 0, program, null, 0, IntPtr.Zero, "C:\\\\Windows",
+          ref startup, out started));
+      }
+    }
+'@
+`;
 /**
- * The machines of GitHub have no desktop. The one that gets started here must not run as
- * administrator, because Windows lets no ordinary program talk to such a one.
+ * The desktop of these machines runs as administrator, and Windows lets no ordinary program talk to
+ * such a one, not even to show an icon.
  */
 const WAYS = {
-  'by a task': `
-      $me = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
-      $settings = New-ScheduledTaskSettingsSet -Priority 5
-      $action = New-ScheduledTaskAction -Execute ${DESKTOP}
-      Register-ScheduledTask desktop -Force -Action $action -Principal $me -Settings $settings
-      Start-ScheduledTask desktop`,
-  'as administrator': `Start-Process ${DESKTOP}`,
+  'with fewer rights': `${LOWERED}
+    [Lowered]::Start('${DESKTOP}')`,
   'as the ordinary user': asUser(DESKTOP, [], false),
-  'with fewer rights': `cmd.exe /c "runas.exe /trustlevel:0x20000 /machine:amd64 ${DESKTOP}"`,
 };
 let ways = Object.keys(WAYS);
 
-/** Starts the desktop, anew if there is one, so that it takes the icons of the ordinary user. */
+/** Starts the desktop anew, so that it takes the icons of the ordinary user. */
 export function startDesktop(report) {
   for (const way of ways) {
     let seen;
@@ -156,43 +197,58 @@ export function startDesktop(report) {
 
 /** Returns what is beside the clock after an ordinary program has shown its icon. */
 function takesIcons(way) {
+  const log = join(tmpdir(), 'desktop.txt');
   // What it starts inherits the output, and reading a pipe would last until that ends.
   powershell(
     `$logon = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
-    Set-ItemProperty $logon Shell explorer.exe
     Set-ItemProperty $logon AutoRestartShell 0
     Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep 2
-    ${WAYS[way]}`,
+    try { ${WAYS[way]}
+      'started' | Set-Content '${log}' } catch { "$_" | Set-Content '${log}' }`,
     'ignore',
   );
+  console.log(way, readFileSync(log, 'utf8').trim());
   powershell(`${NATIVE}
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
       Start-Sleep -Milliseconds 200
       $taskbar = [Native.Api]::FindKind('Shell_TrayWnd', [IntPtr]::Zero)
     } until ([Native.Api]::IsWindowVisible($taskbar) -or $clock.Elapsed.TotalSeconds -gt 20)
-    Start-Sleep 5`);
-  const args = ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', SMALL_ICON];
-  powershell(`${asUser('powershell.exe', args, false)} Start-Sleep 6`, 'ignore');
-  return powershell(`${seek('^a small icon$')}
-    if ($none) { $none } else { $icon.Current.Name }`);
+    Start-Sleep 3`);
+  const icon = join(process.env.PUBLIC, 'icon.ps1');
+  writeFileSync(icon, SMALL_ICON);
+  const args = [
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-WindowStyle',
+    'Hidden',
+    '-File',
+    icon,
+  ];
+  powershell(asUser('powershell.exe', args, false), 'ignore');
+  let seen;
+  for (let i = 0; i < 8; i++) {
+    seen = powershell(`Start-Sleep 3; ${seek('^a small icon$')}
+      if ($none) { $none } else { $icon.Current.Name }`);
+    if (seen === 'a small icon') break;
+  }
+  return seen;
 }
 
 /** A program that shows an icon for a while, to tell a bad taskbar from a bad app. */
-const SMALL_ICON = Buffer.from(
-  `Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+const SMALL_ICON = `
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $icon = New-Object Windows.Forms.NotifyIcon
   $icon.Icon = [Drawing.SystemIcons]::Information
   $icon.Text = 'a small icon'
   $icon.Visible = $true
   $end = New-Object Windows.Forms.Timer
-  $end.Interval = 20000
+  $end.Interval = 50000
   $end.add_Tick({ $icon.Dispose(); [Windows.Forms.Application]::Exit() })
   $end.Start()
-  [Windows.Forms.Application]::Run()`,
-  'utf16le',
-).toString('base64');
+  [Windows.Forms.Application]::Run()`;
 
 /** The command with which Windows starts this program for the ordinary user, if it does. */
 export function startsWithWindows(name) {

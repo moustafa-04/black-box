@@ -215,14 +215,12 @@ const startDesktop = () =>
     console.log(`-- ${way}: ${how}`);
     windows.photograph(join(pictures, `desktop-${count}-${way.replaceAll(' ', '-')}.png`));
   });
-await step('an ordinary desktop', async () => {
+await step('an ordinary desktop', () => {
   console.log(windows.describe());
-  for (let i = 0; i < 4; i++) {
-    console.log(windows.desktop());
-    await sleep(4_000);
-  }
+  console.log(windows.desktop());
   startDesktop();
 });
+if (failed.length) process.exit(1);
 
 let known = 0;
 if (older) {
