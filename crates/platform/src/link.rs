@@ -10,7 +10,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     IF_TYPE_IEEE80211, IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IF_TYPE_WWANPP,
     IF_TYPE_WWANPP2, MIB_IF_ROW2, MIB_IPFORWARD_ROW2,
 };
-use windows_sys::Win32::NetworkManagement::Ndis::MediaConnectStateConnected;
+use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, MediaConnectStateConnected};
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_INET};
 
 /// First bit of `InterfaceAndOperStatusFlags`: a real device, not a virtual one.
@@ -73,6 +73,7 @@ fn any_adapter_connected() -> bool {
         let connected = rows.iter().any(|row| {
             row.InterfaceAndOperStatusFlags._bitfield & HARDWARE != 0
                 && row.MediaConnectState == MediaConnectStateConnected
+                && row.OperStatus == IfOperStatusUp
                 && matches!(
                     row.Type,
                     IF_TYPE_ETHERNET_CSMACD | IF_TYPE_IEEE80211 | IF_TYPE_WWANPP | IF_TYPE_WWANPP2

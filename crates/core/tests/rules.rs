@@ -357,7 +357,11 @@ fn an_outage_is_recorded_once_with_the_right_times_and_place() {
     let start = world.now.wall;
     world.run_with(Fault::Cut(Segment::RouterProvider), 45.0);
     let end = world.now.wall;
-    world.run(60.0);
+    world.run(3.0);
+    // The headline is fine again, so the incident must not look as if it still goes on.
+    assert_eq!(world.engine.snapshot().state, State::Healthy);
+    assert!(only_incident(&world).end.is_some());
+    world.run(57.0);
 
     let incident = only_incident(&world);
     assert_eq!(incident.kind, FaultKind::Outage);

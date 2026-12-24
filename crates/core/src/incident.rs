@@ -94,9 +94,9 @@ impl Tracker {
             Some(finding) => {
                 if let Some(open) = &mut self.open {
                     absorb(open, finding, now);
-                    open.quiet_since = None;
+                    let resumed = open.quiet_since.take().is_some();
                     let changed = said.is_some_and(|said| said != open.incident.statement());
-                    if changed || now.mono - open.written >= REFRESH_MS {
+                    if resumed || changed || now.mono - open.written >= REFRESH_MS {
                         open.written = now.mono;
                         changes.push(Change::Write(open.incident.clone()));
                     }
@@ -113,9 +113,16 @@ impl Tracker {
             None => {
                 self.doubt_since = None;
                 if let Some(open) = &mut self.open {
-                    let quiet = *open.quiet_since.get_or_insert(now.mono);
-                    if now.mono - quiet >= CLOSE_AFTER_MS {
-                        changes.extend(self.close(now));
+                    match open.quiet_since {
+                        // Written as finished at once, and taken back if it returns soon.
+                        None => {
+                            open.quiet_since = Some(now.mono);
+                            changes.push(Change::Write(finished(open, now)));
+                        }
+                        Some(quiet) if now.mono - quiet >= CLOSE_AFTER_MS => {
+                            changes.extend(self.close(now));
+                        }
+                        Some(_) => {}
                     }
                 }
             }
@@ -123,12 +130,10 @@ impl Tracker {
         changes
     }
 
-    /// Ends the running incident at its last bad packet.
+    /// Ends the running incident.
     pub fn close(&mut self, now: Now) -> Option<Change> {
-        let mut open = self.open.take()?;
-        let end = now.wall_at(open.last_bad);
-        open.incident.end = Some(end.max(open.incident.start));
-        Some(Change::Write(open.incident))
+        let open = self.open.take()?;
+        Some(Change::Write(finished(&open, now)))
     }
 
     /// Drops the running incident, because it was a false alarm.
@@ -160,6 +165,14 @@ impl Tracker {
         };
         absorb(&mut open, finding, now);
         open
+    }
+}
+
+/// The incident as it looks when its last bad packet stays the last one.
+fn finished(open: &Open, now: Now) -> Incident {
+    Incident {
+        end: Some(now.wall_at(open.last_bad).max(open.incident.start)),
+        ..open.incident.clone()
     }
 }
 
@@ -216,27 +229,34 @@ mod tests {
 
     const CABLE: &[Segment] = &[Segment::RouterProvider];
 
+    #[track_caller]
+    fn written(changes: &[Change]) -> Incident {
+        let [Change::Write(incident)] = changes else {
+            panic!("expected one incident, got {changes:?}");
+        };
+        incident.clone()
+    }
+
     #[test]
     fn short_pauses_belong_to_the_same_incident() {
         let mut t = Tracker::default();
-        let first = t.update(at(5), Some(&finding(2, 5, CABLE, 0.99)), &[]);
-        assert_eq!(first.len(), 1);
-        for s in 6..14 {
+        let first = written(&t.update(at(5), Some(&finding(2, 5, CABLE, 0.99)), &[]));
+        assert_eq!(first.end, None);
+        // It looks finished as soon as it is quiet, and goes on when the fault returns.
+        let quiet = written(&t.update(at(6), None, &[]));
+        assert_eq!((quiet.key, quiet.end), (first.key, Some(at(5).wall)));
+        for s in 7..14 {
             assert!(t.update(at(s), None, &[]).is_empty());
         }
-        t.update(at(14), Some(&finding(13, 14, CABLE, 0.99)), &[]);
-        let mut closed = None;
-        for s in 15..40 {
-            for change in t.update(at(s), None, &[]) {
-                closed = Some(change);
-            }
-        }
-        let Some(Change::Write(incident)) = closed else {
-            panic!("the incident never closed");
-        };
-        assert_eq!(incident.start, at(2).wall);
-        assert_eq!(incident.end, Some(at(14).wall));
-        assert_eq!(incident.segments, CABLE);
+        let again = written(&t.update(at(14), Some(&finding(13, 14, CABLE, 0.99)), &[]));
+        assert_eq!((again.key, again.end), (first.key, None));
+        let last = (15..40).flat_map(|s| t.update(at(s), None, &[])).last();
+        let last = written(&[last.expect("the incident never closed")]);
+        assert_eq!(last.key, first.key);
+        assert_eq!(last.start, at(2).wall);
+        assert_eq!(last.end, Some(at(14).wall));
+        assert_eq!(last.segments, CABLE);
+        assert!(t.current().is_none());
     }
 
     #[test]
@@ -262,10 +282,7 @@ mod tests {
     #[test]
     fn a_fault_that_ended_before_it_was_judged_is_still_recorded() {
         let mut t = Tracker::default();
-        let changes = t.update(at(9), None, &[finding(3, 5, CABLE, 0.99)]);
-        let [Change::Write(incident)] = &changes[..] else {
-            panic!("expected one incident, got {changes:?}");
-        };
+        let incident = written(&t.update(at(9), None, &[finding(3, 5, CABLE, 0.99)]));
         assert_eq!(incident.end, Some(at(5).wall));
         assert!(t.current().is_none());
     }
@@ -292,10 +309,7 @@ mod tests {
             kind: FaultKind::Outage,
             ..finding(0, 5, CABLE, 0.99)
         };
-        let changes = t.update(at(5), Some(&outage), &[]);
-        let [Change::Write(incident)] = &changes[..] else {
-            panic!("expected one change, got {changes:?}");
-        };
+        let incident = written(&t.update(at(5), Some(&outage), &[]));
         assert_eq!(incident.kind, FaultKind::Outage);
         assert_eq!(incident.level, Level::High);
     }
