@@ -1,0 +1,327 @@
+//! Every Arabic sentence the app says about the network, in one place.
+
+use crate::diagnosis::{FaultKind, Hint, Level, Note, Segment};
+use crate::engine::{FindingView, Snapshot, State};
+use crate::incident::Incident;
+use crate::model::{GapReason, LinkState, Role, TargetId};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    Good,
+    Waiting,
+    Doubt,
+    Bad,
+}
+
+/// The answer to "how is the internet right now?".
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Headline {
+    pub title: String,
+    pub details: Vec<String>,
+    pub tone: Tone,
+}
+
+/// Keeps a name in Latin letters from disturbing the order of the Arabic text around it.
+pub fn isolate(text: &str) -> String {
+    format!("\u{2068}{text}\u{2069}")
+}
+
+pub fn headline(snapshot: &Snapshot) -> Headline {
+    let (title, tone, mut details) = match (&snapshot.state, &snapshot.finding) {
+        (State::Waking, _) => (
+            "في انتظار الشبكة".to_owned(),
+            Tone::Waiting,
+            vec!["ننتظر أول رد بعد التشغيل.".to_owned()],
+        ),
+        (State::Disconnected, _) => (
+            "جهازك غير متصل بالشبكة".to_owned(),
+            Tone::Bad,
+            vec![match snapshot.link.state {
+                LinkState::NoGateway => "جهازك متصل، لكنه لم يحصل على عنوان من الراوتر.",
+                _ => "الكبل مفصول أو الواي فاي مطفأ.",
+            }
+            .to_owned()],
+        ),
+        (State::PingBlocked, _) => (
+            "النت يعمل، لكن القياس محجوب".to_owned(),
+            Tone::Doubt,
+            vec!["مواقع الويب تفتح بينما البنق لا يمر، لذلك لا يمكن الحكم على الخط.".to_owned()],
+        ),
+        (State::Problem, Some(finding)) => (problem(finding), Tone::Bad, explain(finding)),
+        (State::Uncertain, Some(finding)) => ("غير مؤكد".to_owned(), Tone::Doubt, doubt(finding)),
+        (State::Healthy, _) => (
+            "ممتاز".to_owned(),
+            Tone::Good,
+            vec!["كل الأجهزة على الطريق ترد بشكل طبيعي.".to_owned()],
+        ),
+        _ => (
+            "جاري القياس".to_owned(),
+            Tone::Waiting,
+            vec!["نحتاج بضع ثوانٍ قبل الحكم.".to_owned()],
+        ),
+    };
+    if snapshot.gateway_changed && snapshot.state != State::Disconnected {
+        details.push(
+            "جهازك يستخدم الآن راوتر أو VPN غير الذي حفظته، فأعد فحص المسار إذا كان التغيير دائمًا."
+                .to_owned(),
+        );
+    }
+    let name = |id: TargetId| {
+        let station = snapshot.stations.iter().find(|s| s.target.id == id);
+        isolate(station.map_or("جهاز على الطريق", |s| &s.target.name))
+    };
+    details.extend(snapshot.notes.iter().map(|n| note(n, name)));
+    Headline {
+        title,
+        details,
+        tone,
+    }
+}
+
+fn problem(finding: &FindingView) -> String {
+    if finding.kind == FaultKind::Dns {
+        return "النت يعمل، لكن أسماء المواقع لا تُفتح (DNS)".to_owned();
+    }
+    let outage = finding.kind == FaultKind::Outage;
+    match (&finding.segments[..], finding.level) {
+        ([place], Level::Medium | Level::High) => {
+            let place = blame(*place);
+            if outage {
+                format!("النت مقطوع، والمشكلة {place}")
+            } else {
+                format!("المشكلة {place}")
+            }
+        }
+        _ if outage => "النت مقطوع، والمكان غير مؤكد".to_owned(),
+        _ => "توجد مشكلة، ومكانها غير مؤكد".to_owned(),
+    }
+}
+
+/// Completes the sentence "the problem is ...".
+pub fn blame(segment: Segment) -> &'static str {
+    match segment {
+        Segment::PcRouter => "بين جهازك والراوتر",
+        Segment::RouterProvider => "من الكبل أو الراوتر الوسيط",
+        Segment::RouterMiddle => "بين الراوتر والراوتر الوسيط",
+        Segment::MiddleProvider => "بين الراوتر الوسيط وجهاز المزوّد",
+        Segment::Provider => "من المزوّد",
+        Segment::Game => "من سيرفر اللعبة أو طريقه",
+        Segment::Dns => "من خدمة أسماء المواقع (DNS)",
+    }
+}
+
+fn places(segments: &[Segment]) -> String {
+    let list: Vec<&str> = segments.iter().map(|s| blame(*s)).collect();
+    list.join("، أو ")
+}
+
+fn explain(finding: &FindingView) -> Vec<String> {
+    let mut details = Vec::new();
+    if finding.kind == FaultKind::Dns {
+        details.push(
+            "الخط سليم، لكن خادم الأسماء لا يرد. جرّب إعادة تشغيل الراوتر أو تغيير الـDNS.".to_owned(),
+        );
+        return details;
+    }
+    details.push(match finding.kind {
+        FaultKind::Outage => "لا يصل أي رد من بعد هذه النقطة.".to_owned(),
+        FaultKind::Delay => slow(finding),
+        FaultKind::LargeLoss => format!(
+            "تضيع {} من الحزم الكبيرة بينما تصل الصغيرة.",
+            percent(finding.loss_pct)
+        ),
+        _ => format!("تضيع {} من الحزم.", percent(finding.loss_pct)),
+    });
+    if finding.level == Level::Low || finding.segments.len() > 1 {
+        details.push(format!("الأقرب أنها {}.", places(&finding.segments)));
+    }
+    let hint = match (finding.hint, finding.kind, &finding.segments[..]) {
+        (Some(Hint::Cut), _, [Segment::RouterProvider | Segment::MiddleProvider]) => {
+            Some("قد يكون الكبل مفصولًا، أو الراوتر الوسيط أو جهاز المزوّد نفسه مطفأ.")
+        }
+        (Some(Hint::WeakLink), _, [Segment::Provider | Segment::Game]) => None,
+        (Some(Hint::WeakLink), _, _) => {
+            Some("الحزم تضيع دون أن يرتفع البنق، وهذا يشبه كبلًا أو طرف كبل ضعيفًا.")
+        }
+        (Some(Hint::Congestion), FaultKind::Loss | FaultKind::LargeLoss, _) => {
+            Some("البنق مرتفع أيضًا، وهذا يشبه ضغطًا على الخط من تحميل أو من أجهزة أخرى في البيت.")
+        }
+        (Some(Hint::Congestion), _, _) => {
+            Some("هذا يشبه ضغطًا على الخط من تحميل أو من أجهزة أخرى في البيت.")
+        }
+        (Some(Hint::Wifi), _, _) => Some("جهازك على الواي فاي، وقد تكون الإشارة هي السبب."),
+        _ => None,
+    };
+    details.extend(hint.map(str::to_owned));
+    details
+}
+
+fn doubt(finding: &FindingView) -> Vec<String> {
+    let seen = match finding.kind {
+        FaultKind::Delay => slow(finding),
+        _ => format!("تضيع {} من الحزم.", percent(finding.loss_pct)),
+    };
+    vec![
+        seen,
+        format!(
+            "الدليل ما زال ضعيفًا. الأقرب أن المشكلة {}.",
+            places(&finding.segments)
+        ),
+    ]
+}
+
+fn slow(finding: &FindingView) -> String {
+    match finding.added_ms {
+        Some(ms) if ms >= 1.0 => format!("الرد أبطأ من المعتاد بنحو {} ms.", ms.round()),
+        _ => "الرد أبطأ من المعتاد.".to_owned(),
+    }
+}
+
+fn percent(value: f64) -> String {
+    if value < 9.95 {
+        format!("{value:.1}%")
+    } else {
+        format!("{value:.0}%")
+    }
+}
+
+fn note(note: &Note, name: impl Fn(TargetId) -> String) -> String {
+    match note {
+        Note::IgnoresPing { target } => format!(
+            "{} لا يرد على البنق وما بعده سليم، فهذا ليس عطلًا.",
+            name(*target)
+        ),
+        Note::NeglectsPing { target } => format!(
+            "{} يتأخر في الرد على البنق أو يتجاهل بعضه وما بعده سليم، فهذا ليس عطلًا.",
+            name(*target)
+        ),
+        Note::DestinationOnly { target } => {
+            format!("المشكلة عند {} وحده، وباقي النت سليم.", name(*target))
+        }
+        Note::TooFewToJudge { lost } => {
+            format!("ضاعت {} فقط، وهذا لا يكفي للحكم.", packets(*lost))
+        }
+    }
+}
+
+fn packets(count: u32) -> String {
+    match count {
+        1 => "حزمة واحدة".to_owned(),
+        2 => "حزمتان".to_owned(),
+        3..=10 => format!("{count} حزم"),
+        _ => format!("{count} حزمة"),
+    }
+}
+
+/// One line for the list of events.
+pub fn incident(incident: &Incident) -> String {
+    let what = match incident.kind {
+        FaultKind::Outage => "انقطاع".to_owned(),
+        FaultKind::Loss => format!("فقد حزم حتى {}", percent(incident.loss_pct)),
+        FaultKind::LargeLoss => format!("فقد حزم كبيرة حتى {}", percent(incident.loss_pct)),
+        FaultKind::Delay => format!("بطء بنحو {} ms", incident.added_ms.round()),
+        FaultKind::Dns => return "أسماء المواقع لا تُفتح (DNS)".to_owned(),
+    };
+    match (&incident.segments[..], incident.level) {
+        ([place], Level::Medium | Level::High) => format!("{what} {}", blame(*place)),
+        (all, _) => format!("{what}، والمكان غير مؤكد. الأقرب {}", places(all)),
+    }
+}
+
+pub fn gap(reason: GapReason) -> &'static str {
+    match reason {
+        GapReason::AppClosed => "لا توجد بيانات: البرنامج أو الجهاز كان مغلقًا",
+        GapReason::Sleep => "لا توجد بيانات: الجهاز كان في وضع السكون",
+        GapReason::Paused => "لا توجد بيانات: الجهاز كان متوقفًا",
+        GapReason::ClockChange => "لا توجد بيانات: تغيّر وقت الجهاز",
+    }
+}
+
+pub fn level(level: Level) -> &'static str {
+    match level {
+        Level::Low => "غير مؤكد",
+        Level::Medium => "ثقة متوسطة",
+        Level::High => "ثقة عالية",
+    }
+}
+
+pub fn role(role: Role) -> &'static str {
+    crate::route::default_name(role)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::{targets, Fault, World, SERVER_A};
+
+    fn after(faults: &[Fault], seconds: f64) -> Headline {
+        let mut world = World::new(7, targets(false, true));
+        world.run(120.0);
+        world.net.faults.extend(faults);
+        world.run(seconds);
+        headline(&world.engine.snapshot())
+    }
+
+    #[test]
+    fn every_rule_has_its_sentence() {
+        for (fault, title) in [
+            (
+                Fault::Loss(Segment::PcRouter, 0.3),
+                "المشكلة بين جهازك والراوتر",
+            ),
+            (
+                Fault::Loss(Segment::RouterProvider, 0.3),
+                "المشكلة من الكبل أو الراوتر الوسيط",
+            ),
+            (Fault::Loss(Segment::Provider, 0.3), "المشكلة من المزوّد"),
+            (
+                Fault::Loss(Segment::Game, 0.4),
+                "المشكلة من سيرفر اللعبة أو طريقه",
+            ),
+            (
+                Fault::Cut(Segment::Provider),
+                "النت مقطوع، والمشكلة من المزوّد",
+            ),
+            (Fault::ServerDown(SERVER_A), "ممتاز"),
+        ] {
+            let said = after(&[fault], 60.0);
+            assert_eq!(said.title, title, "{fault:?} {said:#?}");
+        }
+    }
+
+    #[test]
+    fn a_healthy_line_is_simply_excellent() {
+        let said = after(&[], 10.0);
+        assert_eq!((said.title.as_str(), said.tone), ("ممتاز", Tone::Good));
+    }
+
+    #[test]
+    fn a_quiet_device_is_explained_by_name() {
+        let said = after(&[Fault::IgnoresPing(Role::Router)], 60.0);
+        assert_eq!(said.title, "ممتاز");
+        assert!(said.details[1].contains("router"), "{said:#?}");
+        assert!(said.details[1].contains("ليس عطلًا"));
+    }
+
+    #[test]
+    fn an_unknown_place_is_admitted() {
+        let mut world = World::new(5, targets(false, false));
+        world.net.faults.push(Fault::IgnoresPing(Role::Provider));
+        world.run(120.0);
+        world.net.faults.push(Fault::Cut(Segment::Provider));
+        world.run(10.0);
+        let said = headline(&world.engine.snapshot());
+        assert_eq!(said.title, "النت مقطوع، والمكان غير مؤكد");
+        assert!(said.details[1].contains("من الكبل أو الراوتر الوسيط، أو من المزوّد"));
+    }
+
+    #[test]
+    fn counted_words_follow_arabic_grammar() {
+        assert_eq!(packets(1), "حزمة واحدة");
+        assert_eq!(packets(2), "حزمتان");
+        assert_eq!(packets(7), "7 حزم");
+        assert_eq!(packets(12), "12 حزمة");
+    }
+}

@@ -26,6 +26,11 @@ impl Baseline {
         }
     }
 
+    /// Nothing learned from whole minutes yet.
+    pub fn is_new(&self) -> bool {
+        self.minutes.is_empty()
+    }
+
     pub fn push_sample(&mut self, rtt_us: u32) {
         if self.minutes.len() < ENOUGH_MINUTES && self.early.len() < KEEP_EARLY {
             self.early.push(rtt_us);
@@ -42,8 +47,8 @@ impl Baseline {
         }
         if self.minutes.len() >= ENOUGH_MINUTES {
             self.early = Vec::new();
-            self.value =
-                stats::percentile(self.minutes.make_contiguous().to_vec().as_mut(), FRACTION);
+            let mut minutes: Vec<u32> = self.minutes.iter().copied().collect();
+            self.value = stats::percentile(&mut minutes, FRACTION);
         }
     }
 

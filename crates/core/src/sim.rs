@@ -7,10 +7,15 @@ use crate::diagnosis::Segment;
 use crate::engine::{Effect, Engine, Record};
 use crate::incident::{Change, Incident};
 use crate::model::*;
+use crate::route::Echo;
+use crate::runner::{Events, Platform};
 use crate::schedule::LARGE_PAYLOAD;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::net::Ipv4Addr;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 pub const ROUTER: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 1);
 pub const MIDDLE: Ipv4Addr = Ipv4Addr::new(192, 168, 10, 1);
@@ -18,6 +23,8 @@ pub const PROVIDER: Ipv4Addr = Ipv4Addr::new(10, 20, 0, 1);
 pub const SERVER_A: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 pub const SERVER_B: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
 pub const GAME: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
+/// A router deeper inside the provider's network, seen only when exploring the route.
+pub const UPSTREAM: Ipv4Addr = Ipv4Addr::new(100, 64, 9, 1);
 pub const DNS_ID: TargetId = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -328,5 +335,97 @@ impl World {
                     .retain(|s| s.ts < since || matches!(s.outcome, Outcome::Reply { .. })),
             }
         }
+    }
+}
+
+/// The pretend network in real time, in the place of Windows.
+#[derive(Debug, Clone)]
+pub struct Pretend {
+    net: Arc<Mutex<Network>>,
+    replies: Sender<(Instant, u64, u32)>,
+}
+
+impl Pretend {
+    pub fn new(seed: u64, events: Events) -> Self {
+        let (replies, inbox) = channel();
+        std::thread::spawn(move || {
+            let mut waiting: BinaryHeap<Reverse<(Instant, u64, u32)>> = BinaryHeap::new();
+            loop {
+                let wait = waiting.peek().map_or(Duration::from_secs(60), |next| {
+                    next.0 .0.saturating_duration_since(Instant::now())
+                });
+                match inbox.recv_timeout(wait) {
+                    Ok(reply) => waiting.push(Reverse(reply)),
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Some(Reverse((_, token, rtt_us))) = waiting.pop() {
+                            events.probe(token, Outcome::Reply { rtt_us });
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+        });
+        Pretend {
+            net: Arc::new(Mutex::new(Network::new(seed))),
+            replies,
+        }
+    }
+
+    /// For switching faults on and off while it runs.
+    pub fn network(&self) -> MutexGuard<'_, Network> {
+        self.net.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn role_of(address: Ipv4Addr) -> Role {
+    match address {
+        ROUTER => Role::Router,
+        MIDDLE => Role::Middle,
+        PROVIDER => Role::Provider,
+        GAME => Role::Game,
+        _ => Role::Internet,
+    }
+}
+
+impl Platform for Pretend {
+    fn send(&self, request: ProbeRequest) {
+        let large = request.payload >= LARGE_PAYLOAD;
+        let role = role_of(request.address);
+        if let Some(rtt_us) = self.network().ping(role, request.address, large) {
+            let at = Instant::now() + Duration::from_micros(rtt_us.into());
+            let _ = self.replies.send((at, request.token, rtt_us));
+        }
+    }
+
+    fn resolve(&self) -> Option<u32> {
+        self.network().resolve()
+    }
+
+    fn link(&self) -> LinkInfo {
+        LinkInfo {
+            state: LinkState::Up,
+            medium: Medium::Ethernet,
+            gateway: Some(ROUTER),
+            speed_mbps: Some(1_000),
+        }
+    }
+
+    fn echo(&self, address: Ipv4Addr, ttl: Option<u8>, _timeout_ms: u32) -> Echo {
+        let mut net = self.network();
+        let path = [ROUTER, PROVIDER, UPSTREAM];
+        let hop = ttl.and_then(|ttl| path.get(usize::from(ttl) - 1));
+        let role = hop.map_or(role_of(address), |h| role_of(*h));
+        match (net.ping(role, *hop.unwrap_or(&address), false), hop) {
+            (Some(rtt_us), Some(from)) => Echo::Expired {
+                from: *from,
+                rtt_us,
+            },
+            (Some(rtt_us), None) => Echo::Reply { rtt_us },
+            (None, _) => Echo::Nothing,
+        }
+    }
+
+    fn web_works(&self) -> bool {
+        self.network().web_works()
     }
 }

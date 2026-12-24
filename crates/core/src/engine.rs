@@ -271,7 +271,9 @@ impl Engine {
     /// Teaches a target's usual latency from stored per-minute medians, oldest first.
     pub fn seed_baseline(&mut self, target: TargetId, medians: impl IntoIterator<Item = u32>) {
         if let Some(s) = self.stations.iter_mut().find(|s| s.target.id == target) {
-            s.baseline.seed(medians);
+            if s.baseline.is_new() {
+                s.baseline.seed(medians);
+            }
         }
     }
 
@@ -289,8 +291,7 @@ impl Engine {
     /// Runs everything that is due.
     pub fn poll(&mut self, now: Now) -> Vec<Effect> {
         let mut out = Vec::new();
-        self.notice_pause(now, &mut out);
-        self.last = now;
+        self.tick(now, &mut out);
         if matches!(self.phase, Phase::Asleep { .. }) {
             return out;
         }
@@ -336,6 +337,7 @@ impl Engine {
 
     pub fn on_probe(&mut self, now: Now, token: u64, outcome: Outcome) -> Vec<Effect> {
         let mut out = Vec::new();
+        self.tick(now, &mut out);
         // Unknown tokens are answers that came after their deadline or from before a gap.
         if let Some(i) = self.inflight.iter().position(|p| p.token == token) {
             let probe = self.inflight.swap_remove(i);
@@ -347,6 +349,7 @@ impl Engine {
     /// `rtt_us` is `None` when the lookup failed.
     pub fn on_dns(&mut self, now: Now, token: u64, rtt_us: Option<u32>) -> Vec<Effect> {
         let mut out = Vec::new();
+        self.tick(now, &mut out);
         if let Some((asked, sent)) = self.dns.asked {
             if asked == token {
                 self.finish_dns(now, sent, rtt_us, &mut out);
@@ -371,14 +374,16 @@ impl Engine {
 
     /// Windows is about to sleep. What is still on its way will never be answered.
     pub fn on_suspend(&mut self, now: Now) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        self.tick(now, &mut effects);
         if matches!(self.phase, Phase::Asleep { .. }) {
-            return Vec::new();
+            return effects;
         }
         let gap = match self.phase {
             Phase::Waking { gap: Some(gap), .. } => gap,
             _ => (now.wall, GapReason::Sleep),
         };
-        let effects = self.close_incidents(now);
+        effects.extend(self.close_incidents(now));
         self.inflight.clear();
         self.dns.asked = None;
         self.phase = Phase::Asleep {
@@ -387,7 +392,6 @@ impl Engine {
         };
         self.state = State::Waking;
         self.finding = None;
-        self.last = now;
         effects
     }
 
@@ -445,6 +449,12 @@ impl Engine {
     }
 
     // ---- time and sleep -------------------------------------------------------------------
+
+    /// Comes first in every call that brings news, whatever order the news arrives in after sleep.
+    fn tick(&mut self, now: Now, out: &mut Vec<Effect>) {
+        self.notice_pause(now, out);
+        self.last = now;
+    }
 
     /// Notices sleep, freezes and clock changes from the time that passed since the last call.
     fn notice_pause(&mut self, now: Now, out: &mut Vec<Effect>) {

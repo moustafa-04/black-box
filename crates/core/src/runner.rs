@@ -1,0 +1,493 @@
+//! Runs the engine on a thread of its own and connects it to the network, the disk and the window.
+
+use crate::engine::{Effect, Engine, Snapshot};
+use crate::log;
+use crate::model::*;
+use crate::route::{self, Echo, Route};
+use crate::schedule::Mode;
+use crate::store::{Store, DAY_MS, DNS_TARGET};
+use crate::text_ar::{self, Headline};
+use serde::Serialize;
+use std::net::Ipv4Addr;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::Arc;
+use std::thread::{Builder, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const FLUSH_EVERY_MS: i64 = 10_000;
+const LINK_EVERY_MS: i64 = 1_000;
+const TRACE_AGAIN_MS: i64 = 30_000;
+const ROUTE_CONFIRMED: &str = "route_confirmed";
+
+/// Everything that needs the operating system.
+pub trait Platform: Send + Sync + 'static {
+    /// Starts a probe and returns at once. The result comes back through `Events::probe`.
+    fn send(&self, request: ProbeRequest);
+    /// Looks up a name past every cache, and returns how long it took. May block for seconds.
+    fn resolve(&self) -> Option<u32>;
+    /// The network connection that leads to the internet.
+    fn link(&self) -> LinkInfo;
+    /// One ping that waits for its answer. Used to explore the route.
+    fn echo(&self, address: Ipv4Addr, ttl: Option<u8>, timeout_ms: u32) -> Echo;
+    fn web_works(&self) -> bool {
+        crate::web::works()
+    }
+}
+
+/// How the platform reports back.
+#[derive(Debug, Clone)]
+pub struct Events(Sender<Event>);
+
+impl Events {
+    pub fn probe(&self, token: u64, outcome: Outcome) {
+        let _ = self.0.send(Event::Probe { token, outcome });
+    }
+
+    /// Returns when everything measured so far is stored, or after half a second.
+    pub fn suspend(&self) {
+        let (done, wait) = sync_channel(1);
+        if self.0.send(Event::Suspend(done)).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_millis(500));
+        }
+    }
+
+    pub fn resume(&self) {
+        let _ = self.0.send(Event::Resume);
+    }
+}
+
+type Query = Box<dyn FnOnce(&mut Store) + Send>;
+
+enum Event {
+    Probe { token: u64, outcome: Outcome },
+    Dns { token: u64, rtt_us: Option<u32> },
+    Web(bool),
+    Route(Route),
+    Suspend(SyncSender<()>),
+    Resume,
+    SetMode(Mode),
+    SaveRoute(Vec<Target>),
+    Trace,
+    Status(SyncSender<Status>),
+    Query(Query),
+    Quit,
+}
+
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Event")
+    }
+}
+
+/// What the window shows.
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    #[serde(flatten)]
+    pub snapshot: Snapshot,
+    pub headline: Headline,
+    /// The latest look at the route, if there was one during this run.
+    pub route: Option<Route>,
+    pub tracing: bool,
+    pub route_confirmed: bool,
+    pub storage_error: Option<String>,
+}
+
+/// The running monitor. Dropping it stops the measurements and stores what is left.
+#[derive(Debug)]
+pub struct Monitor {
+    events: Sender<Event>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Monitor {
+    pub fn start<P: Platform>(folder: &Path, platform: impl FnOnce(Events) -> P) -> Monitor {
+        let (events, inbox) = channel();
+        let platform = Arc::new(platform(Events(events.clone())));
+        let folder = folder.to_owned();
+        let own = events.clone();
+        let thread = Builder::new()
+            .name("monitor".into())
+            .spawn(move || supervise(&platform, &own, &inbox, &folder))
+            .expect("the system can start a thread");
+        Monitor {
+            events,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn status(&self) -> Option<Status> {
+        let (answer, wait) = sync_channel(1);
+        self.events.send(Event::Status(answer)).ok()?;
+        wait.recv_timeout(Duration::from_secs(2)).ok()
+    }
+
+    pub fn set_mode(&self, mode: Mode) {
+        let _ = self.events.send(Event::SetMode(mode));
+    }
+
+    /// Stores the route as the user confirmed it and measures it from now on.
+    pub fn save_route(&self, targets: Vec<Target>) {
+        let _ = self.events.send(Event::SaveRoute(targets));
+    }
+
+    /// Looks at the route again. The result shows up in the status.
+    pub fn trace(&self) {
+        let _ = self.events.send(Event::Trace);
+    }
+
+    /// Runs a question against the storage, with everything measured so far included.
+    pub fn query<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&mut Store) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (answer, wait) = sync_channel(1);
+        let query: Query = Box::new(move |store| {
+            let _ = answer.send(ask(store));
+        });
+        self.events.send(Event::Query(query)).ok()?;
+        wait.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = self.events.send(Event::Quit);
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Restarts the measurements if a bug ever makes them crash. A black box must keep recording.
+fn supervise<P: Platform>(
+    platform: &Arc<P>,
+    events: &Sender<Event>,
+    inbox: &Receiver<Event>,
+    folder: &Path,
+) {
+    let mut pause = Duration::from_secs(1);
+    loop {
+        let run = AssertUnwindSafe(|| Runner::new(platform, events, folder).run(inbox));
+        match catch_unwind(run) {
+            Ok(()) => return,
+            Err(_) => {
+                log!("the monitor crashed and starts again in {pause:?}");
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_secs(60));
+            }
+        }
+    }
+}
+
+struct Clock(Instant);
+
+impl Clock {
+    fn now(&self) -> Now {
+        Now {
+            mono: self.0.elapsed().as_millis() as i64,
+            wall: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+        }
+    }
+}
+
+struct Runner<P> {
+    platform: Arc<P>,
+    events: Sender<Event>,
+    clock: Clock,
+    engine: Engine,
+    store: Store,
+    /// Set when the database could not be opened and everything is lost at the end of the run.
+    memory_only: Option<String>,
+    write_error: Option<String>,
+    targets: Vec<Target>,
+    route: Option<Route>,
+    route_confirmed: bool,
+    tracing: bool,
+    /// When to look for the route by itself, until the user has confirmed it.
+    next_trace: Option<i64>,
+    next_link: i64,
+    next_flush: i64,
+}
+
+impl<P: Platform> Runner<P> {
+    fn new(platform: &Arc<P>, events: &Sender<Event>, folder: &Path) -> Self {
+        let clock = Clock(Instant::now());
+        let now = clock.now();
+        let path = folder.join("blackbox.db");
+        let (store, memory_only) = open_store(&path, now.wall);
+
+        let link = platform.link();
+        let last_seen = readable(store.last_seen()).flatten();
+        let confirmed = readable(store.setting(ROUTE_CONFIRMED)).flatten();
+        let known = readable(store.targets()).unwrap_or_default();
+        let mut runner = Runner {
+            engine: Engine::new(
+                now,
+                Vec::new(),
+                DNS_TARGET,
+                last_seen.filter(|t| *t < now.wall),
+            ),
+            platform: platform.clone(),
+            events: events.clone(),
+            clock,
+            store,
+            memory_only,
+            write_error: None,
+            targets: Vec::new(),
+            route: None,
+            route_confirmed: confirmed.is_some(),
+            tracing: false,
+            next_trace: confirmed.is_none().then_some(now.mono),
+            next_link: now.mono + LINK_EVERY_MS,
+            next_flush: now.mono + FLUSH_EVERY_MS,
+        };
+        runner.engine.on_link(now, link);
+        if known.is_empty() {
+            runner.measure(now, route::router_only(link.gateway));
+        } else {
+            runner.use_targets(now, known);
+        }
+        log!("monitoring started: {link:?}, last sample {last_seen:?}");
+        runner
+    }
+
+    fn run(mut self, inbox: &Receiver<Event>) {
+        loop {
+            let now = self.clock.now();
+            let due = self.engine.next_wakeup().min(self.next_link);
+            let wait = Duration::from_millis((due - now.mono).max(0) as u64);
+            let mut event = match inbox.recv_timeout(wait) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(Event::Quit),
+            };
+            while let Some(e) = event {
+                if matches!(e, Event::Quit) {
+                    self.quit();
+                    return;
+                }
+                self.handle(e);
+                event = inbox.try_recv().ok();
+            }
+
+            let now = self.clock.now();
+            if now.mono >= self.next_link {
+                self.next_link = now.mono + LINK_EVERY_MS;
+                self.check_link(now);
+            }
+            let effects = self.engine.poll(now);
+            self.carry_out(effects);
+            if now.mono >= self.next_flush {
+                self.next_flush = now.mono + FLUSH_EVERY_MS;
+                self.flush(now);
+            }
+        }
+    }
+
+    fn handle(&mut self, event: Event) {
+        let now = self.clock.now();
+        let effects = match event {
+            Event::Probe { token, outcome } => self.engine.on_probe(now, token, outcome),
+            Event::Dns { token, rtt_us } => self.engine.on_dns(now, token, rtt_us),
+            Event::Web(worked) => {
+                log!("pings fail everywhere, web works: {worked}");
+                self.engine.on_web(now, worked);
+                Vec::new()
+            }
+            Event::Suspend(done) => {
+                let effects = self.engine.on_suspend(now);
+                self.carry_out(effects);
+                self.flush(now);
+                log!("the PC goes to sleep");
+                let _ = done.send(());
+                Vec::new()
+            }
+            Event::Resume => {
+                self.engine.on_resume(now);
+                log!("the PC woke up");
+                Vec::new()
+            }
+            Event::Route(route) => {
+                self.found_route(now, route);
+                Vec::new()
+            }
+            Event::SetMode(mode) => {
+                self.engine.set_mode(now, mode);
+                Vec::new()
+            }
+            Event::SaveRoute(targets) => {
+                self.measure(now, targets);
+                self.route_confirmed = true;
+                self.next_trace = None;
+                let saved = self.store.set_setting(ROUTE_CONFIRMED, "1");
+                self.note_storage(saved);
+                Vec::new()
+            }
+            Event::Trace => {
+                self.trace();
+                Vec::new()
+            }
+            Event::Status(answer) => {
+                let _ = answer.send(self.status());
+                Vec::new()
+            }
+            Event::Query(query) => {
+                self.flush(now);
+                query(&mut self.store);
+                Vec::new()
+            }
+            Event::Quit => Vec::new(),
+        };
+        self.carry_out(effects);
+    }
+
+    fn status(&self) -> Status {
+        let snapshot = self.engine.snapshot();
+        Status {
+            headline: text_ar::headline(&snapshot),
+            snapshot,
+            route: self.route.clone(),
+            tracing: self.tracing,
+            route_confirmed: self.route_confirmed,
+            storage_error: self.memory_only.clone().or(self.write_error.clone()),
+        }
+    }
+
+    fn carry_out(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Send(request) => self.platform.send(request),
+                Effect::ResolveDns { token } => self.background("dns", move |platform| {
+                    let rtt_us = platform.resolve();
+                    Event::Dns { token, rtt_us }
+                }),
+                Effect::CheckWeb => {
+                    self.background("web", |platform| Event::Web(platform.web_works()));
+                }
+                storage => self.store.apply(storage),
+            }
+        }
+    }
+
+    /// Runs something slow elsewhere and sends the result back as an event.
+    fn background(&self, name: &str, work: impl FnOnce(&P) -> Event + Send + 'static) {
+        let (platform, events) = (self.platform.clone(), self.events.clone());
+        let thread = Builder::new().name(name.into()).spawn(move || {
+            let _ = events.send(work(&platform));
+        });
+        if let Err(error) = thread {
+            log!("could not start a thread for {name}: {error}");
+        }
+    }
+
+    // ---- the route ------------------------------------------------------------------------
+
+    fn check_link(&mut self, now: Now) {
+        let link = self.platform.link();
+        self.engine.on_link(now, link);
+        let due = self.next_trace.is_some_and(|t| now.mono >= t);
+        if due && link.gateway.is_some() && !self.tracing {
+            self.next_trace = Some(now.mono + TRACE_AGAIN_MS);
+            self.trace();
+        }
+    }
+
+    fn trace(&mut self) {
+        if self.tracing {
+            return;
+        }
+        self.tracing = true;
+        let gateway = self.platform.link().gateway;
+        self.background("route", move |platform| {
+            let echo = |address: Ipv4Addr, ttl, timeout_ms| platform.echo(address, ttl, timeout_ms);
+            Event::Route(route::trace(&echo, gateway))
+        });
+    }
+
+    fn found_route(&mut self, now: Now, route: Route) {
+        log!("route: {route:?}");
+        self.tracing = false;
+        if !self.route_confirmed {
+            let targets = route::suggest(&route);
+            let devices = |targets: &[Target]| targets.iter().filter(|t| t.role.is_chain()).count();
+            // While the internet is down only part of the route shows up. Better than nothing.
+            if route.complete || devices(&targets) > devices(&self.targets) {
+                self.measure(now, targets);
+            }
+            if route.complete {
+                self.next_trace = None;
+            }
+        }
+        self.route = Some(route);
+    }
+
+    /// Stores these targets and measures them from now on.
+    fn measure(&mut self, now: Now, targets: Vec<Target>) {
+        match self.store.set_targets(&targets) {
+            Ok(saved) => self.use_targets(now, saved),
+            Err(error) => self.note_storage(Err(error)),
+        }
+    }
+
+    fn use_targets(&mut self, now: Now, targets: Vec<Target>) {
+        let effects = self.engine.set_targets(now, targets.clone());
+        self.carry_out(effects);
+        for target in &targets {
+            let medians = readable(self.store.medians(target.id, now.wall - DAY_MS));
+            self.engine
+                .seed_baseline(target.id, medians.unwrap_or_default());
+        }
+        self.targets = targets;
+    }
+
+    // ---- storage --------------------------------------------------------------------------
+
+    fn flush(&mut self, now: Now) {
+        let result = self.store.flush(now.wall);
+        self.note_storage(result);
+    }
+
+    fn note_storage(&mut self, result: crate::store::Result<()>) {
+        let error = result.err().map(|e| e.to_string());
+        if error != self.write_error {
+            log!("storage: {}", error.as_deref().unwrap_or("works again"));
+            self.write_error = error;
+        }
+    }
+
+    fn quit(&mut self) {
+        let now = self.clock.now();
+        // The same as before sleep: end what is running and store the rest.
+        let effects = self.engine.on_suspend(now);
+        self.carry_out(effects);
+        self.flush(now);
+        log!("monitoring stopped");
+    }
+}
+
+fn open_store(path: &Path, now: i64) -> (Store, Option<String>) {
+    match Store::open_or_replace(path, now) {
+        Ok((store, None)) => (store, None),
+        Ok((store, Some(aside))) => {
+            log!("the database was damaged and is now {}", aside.display());
+            (store, None)
+        }
+        Err(error) => {
+            log!("no database, recording to memory only: {error}");
+            let store = Store::in_memory().expect("a database in memory always opens");
+            (store, Some(error.to_string()))
+        }
+    }
+}
+
+fn readable<T>(result: crate::store::Result<T>) -> Option<T> {
+    result.map_err(|e| log!("could not read: {e}")).ok()
+}
