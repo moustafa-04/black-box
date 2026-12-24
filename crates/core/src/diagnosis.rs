@@ -37,6 +37,12 @@ const MIN_BAD: usize = 3;
 const SAME_INSTANT_MS: i64 = 100;
 
 const WINDOWS_MS: [i64; 6] = [6_000, 15_000, 40_000, 100_000, 300_000, 900_000];
+/// A fault can be much shorter than that. Where it was shows best in what was sent while it lasted,
+/// because the good packets from before and after only blur the picture.
+const BURSTS_MS: [i64; 4] = [500, 1_000, 2_000, 4_000];
+/// How much better such a burst must explain the losses, as a logarithm. By chance, a weak trickle
+/// of loss has moments that look like a short cut somewhere else.
+const BURST_MARGIN: f64 = 7.0;
 
 const SURE_FAULT: f64 = 0.95;
 const MAYBE_FAULT: f64 = 0.5;
@@ -415,7 +421,7 @@ impl Search<'_> {
         if (bad as usize) < MIN_BAD {
             return None;
         }
-        let (from, posterior) = (0..starts.len())
+        let (mut from, posterior) = (0..starts.len())
             .map(|w| {
                 let pick = |t: &[[Counts; WINDOWS_MS.len()]]| -> Vec<Counts> {
                     t.iter().map(|t| t[w]).collect()
@@ -424,10 +430,22 @@ impl Search<'_> {
                 (starts[w], posterior)
             })
             .max_by(|a, b| a.1.evidence.total_cmp(&b.1.evidence))?;
-        let evidence = posterior.evidence;
-        let place = locate(&posterior, &self.chain_roles, &self.leaf_roles);
+        let mut evidence = posterior.evidence;
+        let mut place = locate(&posterior, &self.chain_roles, &self.leaf_roles);
         if place.p_fault < MAYBE_FAULT {
             return None;
+        }
+        if let Some((start, burst)) = self.burst(kind, from) {
+            if burst.evidence > evidence + BURST_MARGIN {
+                let p_fault = place.p_fault;
+                place = locate(&burst, &self.chain_roles, &self.leaf_roles);
+                // Whether there is a fault at all remains for the longer windows to say. Looking
+                // for the worst moment always finds one.
+                let share = (p_fault / place.p_fault).min(1.0);
+                place.p_fault *= share;
+                place.p_here *= share;
+                (from, evidence) = (start, burst.evidence);
+            }
         }
 
         let affected = self.affected(&place);
@@ -490,6 +508,42 @@ impl Search<'_> {
             last_bad,
         };
         Some((finding, over))
+    }
+
+    /// The spell up to the last bad packet that a fault explains best, and since when.
+    fn burst(&self, kind: Kind, from: i64) -> Option<(i64, Posterior)> {
+        let mut bad: Vec<i64> = self
+            .chain
+            .iter()
+            .chain(&self.leaves)
+            .filter(|s| !s.silent)
+            .flat_map(|s| s.window.between(from, self.horizon))
+            .filter(|e| kind.is_bad(e) == Some(true))
+            .map(|e| e.at)
+            .collect();
+        bad.sort_unstable();
+        let last = *bad.last()?;
+        BURSTS_MS
+            .iter()
+            .map(|length| {
+                let start = bad[bad.partition_point(|at| *at < last - length)] - 1;
+                let counts = |stations: &[&Station]| -> Vec<Counts> {
+                    stations
+                        .iter()
+                        .map(|s| match s.silent {
+                            true => Counts::default(),
+                            false => s.window.counts(kind, start, last),
+                        })
+                        .collect()
+                };
+                let posterior = explain(
+                    &counts(&self.chain),
+                    &counts(&self.leaves),
+                    background(kind),
+                );
+                (start, posterior)
+            })
+            .max_by(|a, b| a.1.evidence.total_cmp(&b.1.evidence))
     }
 
     fn affected(&self, place: &Place) -> Vec<&Station<'_>> {
@@ -613,8 +667,12 @@ pub fn judge(stations: &[Station], horizon: i64, floor: i64) -> Verdict {
     let loss = search.settle(Kind::Loss, floor, &mut over);
     let late = search.settle(Kind::Late, floor, &mut over);
     // Long packets only matter on their own when short ones get through.
+    let short_ones_fine = over
+        .iter()
+        .filter(|f| f.kind == FaultKind::Loss)
+        .fold(floor, |from, f| from.max(f.last_bad));
     let large = match loss {
-        None => search.settle(Kind::LargeLoss, floor, &mut over),
+        None => search.settle(Kind::LargeLoss, short_ones_fine, &mut over),
         Some(_) => None,
     };
     let slowed = late.as_ref().is_some_and(Finding::is_sure)

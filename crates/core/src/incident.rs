@@ -81,11 +81,7 @@ impl Tracker {
             match &mut self.open {
                 Some(open) => absorb(open, finding, now),
                 // It came and went between two evaluations.
-                None if finding.is_sure() => {
-                    let mut open = self.begin(now, finding);
-                    open.incident.end = Some(now.wall_at(finding.last_bad));
-                    changes.push(Change::Write(open.incident));
-                }
+                None if finding.is_sure() => self.open = Some(self.begin(now, finding)),
                 None => {}
             }
         }
@@ -95,7 +91,7 @@ impl Tracker {
                 if let Some(open) = &mut self.open {
                     absorb(open, finding, now);
                     let resumed = open.quiet_since.take().is_some();
-                    let changed = said.is_some_and(|said| said != open.incident.statement());
+                    let changed = said != Some(open.incident.statement());
                     if resumed || changed || now.mono - open.written >= REFRESH_MS {
                         open.written = now.mono;
                         changes.push(Change::Write(open.incident.clone()));
@@ -284,7 +280,22 @@ mod tests {
         let mut t = Tracker::default();
         let incident = written(&t.update(at(9), None, &[finding(3, 5, CABLE, 0.99)]));
         assert_eq!(incident.end, Some(at(5).wall));
+        let last = written(&t.update(at(20), None, &[]));
+        assert_eq!(last, incident);
         assert!(t.current().is_none());
+    }
+
+    #[test]
+    fn one_bad_moment_is_one_incident_whatever_went_wrong_in_it() {
+        let mut t = Tracker::default();
+        let slow = Finding {
+            kind: FaultKind::Delay,
+            ..finding(3, 6, CABLE, 0.99)
+        };
+        let incident = written(&t.update(at(9), None, &[finding(4, 5, CABLE, 0.99), slow]));
+        assert_eq!(incident.kind, FaultKind::Loss);
+        assert_eq!(incident.start, at(3).wall);
+        assert_eq!(incident.end, Some(at(6).wall));
     }
 
     #[test]

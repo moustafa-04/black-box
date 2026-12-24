@@ -19,7 +19,8 @@ probability of the best one is the confidence that the user sees:
 
 Nothing is said before at least 3 bad results, 100 ms apart. Until it is 95% certain that there is
 a fault at all, the headline itself is "غير مؤكد". Windows from 6 seconds to 15 minutes are judged
-side by side, so a short cut and a weak trickle are both found.
+side by side, so a short cut and a weak trickle are both found. Where a cut of a second was shows
+best in the packets sent while it lasted, so these are judged on their own as well.
 
 When every ping to the internet vanishes, the app also opens two web pages. If they work, pings are
 blocked and the line is fine. Where pings used to work, they have to work twice, because one page
@@ -55,6 +56,8 @@ place was named, how often the place was left open, and how often a wrong one wa
 
 | Fault | Right, normal mode | Right, match mode |
 |---|---|---|
+| Cut for 1 s | 33% | 83% |
+| Cut for 2 s | 33% | 100% |
 | Cut for 5 or 30 s | 100% | 100% |
 | 40 or 100 ms slower | 100% | 100% |
 | 30% loss for 1 min | 100% | 100% |
@@ -62,10 +65,11 @@ place was named, how often the place was left open, and how often a wrong one wa
 | 5% loss for 3 min | 84% | 99% |
 | 2% loss for 10 min | 71% | 97% |
 
-The rest was almost always left open. "High confidence" named a wrong place in 2 of about 990
-incidents in normal mode and in none of about 1,190 in match mode. The test fails if that share
-ever exceeds 1%. Four simulated days on a healthy line with a stray loss in every thousand packets
-raise no alarm.
+The rest was left open or not noticed at all, but almost never put in a wrong place. One ping per
+second is too few to place a cut of a second or two, so only match mode can do that. "High
+confidence" named a wrong place in 2 of about 1,040 incidents in normal mode and in none of about
+1,410 in match mode. The test fails if that share ever exceeds 1%. Four simulated days on a healthy
+line with a stray loss in every thousand packets raise no alarm.
 
 These are results on a simulated network. A real line can behave in ways the simulation does not
 know.

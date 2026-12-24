@@ -424,6 +424,42 @@ fn a_new_fault_is_not_confused_with_the_previous_one() {
 }
 
 #[test]
+fn a_short_cut_is_not_blamed_on_long_packets_afterwards() {
+    for mode in [Mode::Normal, Mode::Match] {
+        for step in 0..60 {
+            let mut world = World::new(37, targets(false, true));
+            world.engine.set_mode(world.now, mode);
+            world.run(120.0 + 0.1 * f64::from(step));
+            world.run_with(Fault::Cut(Segment::RouterProvider), 3.0);
+            for _ in 0..40 {
+                world.run(0.25);
+                let kind = world.engine.snapshot().finding.map(|f| f.kind);
+                assert_ne!(kind, Some(FaultKind::LargeLoss), "{mode:?}, step {step}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_of_one_second_is_located_in_match_mode() {
+    for place in [Segment::PcRouter, Segment::RouterProvider] {
+        for step in 0..20 {
+            let mut world = World::new(41, targets(false, true));
+            world.engine.set_mode(world.now, Mode::Match);
+            world.run(120.0 + 0.05 * f64::from(step));
+            world.run_with(Fault::Cut(place), 1.0);
+            world.run(20.0);
+            let incident = only_incident(&world);
+            assert_eq!(incident.segments, [place], "step {step}: {incident:#?}");
+            assert!(
+                incident.level >= Level::Medium,
+                "step {step}: {incident:#?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_fault_that_is_over_leaves_no_remarks_behind() {
     let faults = [
         Fault::Cut(Segment::PcRouter),

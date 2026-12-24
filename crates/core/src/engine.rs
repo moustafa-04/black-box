@@ -465,10 +465,6 @@ impl Engine {
         }
     }
 
-    pub fn current_incident(&self) -> Option<&Incident> {
-        self.path_faults.current().or(self.dns_faults.current())
-    }
-
     // ---- time and sleep -------------------------------------------------------------------
 
     /// Comes first in every call that brings news, whatever order the news arrives in after sleep.

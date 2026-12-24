@@ -12,18 +12,51 @@ const PLACES: [Segment; 3] = [
     Segment::Provider,
 ];
 
-/// Name, fault, seconds, and the share of runs that must name the right place. The rest may stay
-/// open: a few stray losses do not always tell where they happen.
-fn faults(place: Segment) -> [(&'static str, Fault, f64, f64); 8] {
+/// Name, fault, seconds, and the share of runs that must name the right place in normal and in match
+/// mode. The rest may stay open: a few losses do not always tell where they happen. With one ping
+/// per second, a cut of a second or two rarely does.
+fn faults(place: Segment) -> [(&'static str, Fault, f64, [f64; 2]); 10] {
     [
-        ("cut 5 s", Fault::Cut(place), 5.0, 0.99),
-        ("cut 30 s", Fault::Cut(place), 30.0, 0.99),
-        ("loss 30% 60 s", Fault::Loss(place, 0.30), 60.0, 0.98),
-        ("loss 10% 120 s", Fault::Loss(place, 0.10), 120.0, 0.90),
-        ("loss 5% 180 s", Fault::Loss(place, 0.05), 180.0, 0.75),
-        ("loss 2% 600 s", Fault::Loss(place, 0.02), 600.0, 0.60),
-        ("delay 100 ms 30 s", Fault::Delay(place, 100.0), 30.0, 0.99),
-        ("delay 40 ms 60 s", Fault::Delay(place, 40.0), 60.0, 0.99),
+        ("cut 1 s", Fault::Cut(place), 1.0, [0.30, 0.80]),
+        ("cut 2 s", Fault::Cut(place), 2.0, [0.30, 0.99]),
+        ("cut 5 s", Fault::Cut(place), 5.0, [0.99, 0.99]),
+        ("cut 30 s", Fault::Cut(place), 30.0, [0.99, 0.99]),
+        (
+            "loss 30% 60 s",
+            Fault::Loss(place, 0.30),
+            60.0,
+            [0.98, 0.98],
+        ),
+        (
+            "loss 10% 120 s",
+            Fault::Loss(place, 0.10),
+            120.0,
+            [0.90, 0.98],
+        ),
+        (
+            "loss 5% 180 s",
+            Fault::Loss(place, 0.05),
+            180.0,
+            [0.75, 0.95],
+        ),
+        (
+            "loss 2% 600 s",
+            Fault::Loss(place, 0.02),
+            600.0,
+            [0.60, 0.90],
+        ),
+        (
+            "delay 100 ms 30 s",
+            Fault::Delay(place, 100.0),
+            30.0,
+            [0.99, 0.99],
+        ),
+        (
+            "delay 40 ms 60 s",
+            Fault::Delay(place, 40.0),
+            60.0,
+            [0.99, 0.99],
+        ),
     ]
 }
 
@@ -69,7 +102,7 @@ fn score(mode: Mode, seeds: std::ops::Range<u64>) -> Table {
                 world.run(20.0);
 
                 let mut run = Score {
-                    wanted,
+                    wanted: wanted[usize::from(mode == Mode::Match)],
                     runs: 1,
                     ..Score::default()
                 };
