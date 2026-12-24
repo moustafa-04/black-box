@@ -333,6 +333,36 @@ fn pings_that_get_blocked_later_are_told_apart_from_an_outage() {
 }
 
 #[test]
+fn a_loose_cable_is_not_mistaken_for_blocked_pings() {
+    // The line comes back for a moment: enough for a web page, too short for most pings.
+    let mut slipped_through = 0;
+    for step in 0..100 {
+        let mut world = after(
+            Fault::Cut(Segment::RouterProvider),
+            8.0 + 0.05 * f64::from(step),
+        );
+        world.net.faults.clear();
+        world.run(0.15);
+        world.net.faults.push(Fault::Cut(Segment::RouterProvider));
+        for _ in 0..80 {
+            world.run(0.25);
+            let state = world.engine.snapshot().state;
+            assert_ne!(state, State::PingBlocked, "step {step}");
+        }
+        slipped_through += u32::from(world.web_checks.contains(&true));
+        world.net.faults.clear();
+        world.run(30.0);
+        let incident = only_incident(&world);
+        assert_eq!(incident.kind, FaultKind::Outage);
+        assert!(
+            incident.end.unwrap() - incident.start > 25_000,
+            "{incident:#?}"
+        );
+    }
+    assert!(slipped_through > 0, "this tested nothing");
+}
+
+#[test]
 fn a_line_that_is_dead_from_the_start_is_an_outage() {
     let mut world = World::new(23, targets(false, false));
     world.net.faults.push(Fault::Cut(Segment::Provider));

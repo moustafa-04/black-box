@@ -26,7 +26,7 @@ const DNS_TIMEOUT_MS: i64 = 5_000;
 /// A failed lookup is repeated soon, because one failure proves nothing.
 const DNS_RETRY_MS: i64 = 3_000;
 const WEB_EVERY_MS: i64 = 5_000;
-/// Once the web works, there is no hurry to ask again.
+/// Once it is clear that the web works, there is no hurry to ask again.
 const WEB_AGAIN_MS: i64 = 30_000;
 
 const SILENT_AFTER: u32 = 20;
@@ -185,6 +185,8 @@ struct Web {
     asked_at: Option<i64>,
     /// Whether the web works, and since when that has been the answer.
     answer: Option<(i64, bool)>,
+    /// The last two checks agree.
+    confirmed: bool,
 }
 
 #[derive(Debug)]
@@ -371,7 +373,8 @@ impl Engine {
     }
 
     pub fn on_web(&mut self, now: Now, worked: bool) {
-        if self.web.answer.is_none_or(|(_, before)| before != worked) {
+        self.web.confirmed = self.web.answer.is_some_and(|(_, before)| before == worked);
+        if !self.web.confirmed {
             self.web.answer = Some((now.mono, worked));
         }
     }
@@ -821,15 +824,17 @@ impl Engine {
             }
             Some(f) => {
                 let pause = match self.web.answer {
-                    Some((_, true)) => WEB_AGAIN_MS,
+                    Some((_, true)) if self.web.confirmed => WEB_AGAIN_MS,
                     _ => WEB_EVERY_MS,
                 };
                 if self.web.asked_at.is_none_or(|t| now.mono - t >= pause) {
                     self.web.asked_at = Some(now.mono);
                     out.push(Effect::CheckWeb);
                 }
-                // The web answered while pings sent after that still vanished.
-                matches!(self.web.answer, Some((at, true)) if at > f.first_bad && horizon > at)
+                // The web answered while pings sent after that still vanished. Where pings used to
+                // work, one page alone may have slipped through a loose cable.
+                (self.web.confirmed || !heard)
+                    && matches!(self.web.answer, Some((at, true)) if at > f.first_bad && horizon > at)
             }
         };
         let web_failed = matches!(self.web.answer, Some((_, false)));

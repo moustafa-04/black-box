@@ -22,8 +22,9 @@ a fault at all, the headline itself is "غير مؤكد". Windows from 6 seconds
 side by side, so a short cut and a weak trickle are both found.
 
 When every ping to the internet vanishes, the app also opens two web pages. If they work, pings are
-blocked and the line is fine. Where no server outside has ever answered a ping, it waits for this
-second opinion before it speaks of an outage.
+blocked and the line is fine. Where pings used to work, they have to work twice, because one page
+can slip through a loose cable. Where no server outside has ever answered a ping, the app waits for
+this second opinion before it speaks of an outage.
 
 ## Every rule and its tests
 
@@ -38,7 +39,7 @@ The tests run the real engine against a simulated network in virtual time. They 
 | Only the game bad: its server or the route to it | `everything_fine_except_the_game_means_the_game_server_or_its_route` |
 | A hop that is silent while later hops are healthy ignores pings | `a_silent_hop_with_healthy_later_hops_is_ignoring_ping`, `a_hop_that_is_silent_from_the_start_is_never_said_to_skip_pings`, `a_hop_that_only_neglects_pings_is_not_a_fault_either`, `a_fault_next_to_a_silent_hop_is_reported_without_guessing_the_side` |
 | A game server that does not answer pings is not lag | `a_game_server_that_never_answers_pings_is_not_lag` |
-| Blocked pings are not an outage | `blocked_pings_are_not_called_an_outage`, `pings_that_get_blocked_later_are_told_apart_from_an_outage`, `a_line_that_is_dead_from_the_start_is_an_outage` |
+| Blocked pings are not an outage | `blocked_pings_are_not_called_an_outage`, `pings_that_get_blocked_later_are_told_apart_from_an_outage`, `a_loose_cable_is_not_mistaken_for_blocked_pings`, `a_line_that_is_dead_from_the_start_is_an_outage` |
 | Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
 | Show confidence, and "غير مؤكد" when evidence is weak | `confidence_grows_with_the_evidence`, `weak_evidence_is_called_uncertain` |
 | Sleep and shutdown are "no data", never an outage | all of `gaps.rs` |

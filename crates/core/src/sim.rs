@@ -209,6 +209,8 @@ pub struct World {
     arrivals: BinaryHeap<Reverse<(i64, Arrival)>>,
     pub sent: Vec<(i64, ProbeRequest)>,
     pub lookups: Vec<i64>,
+    /// What each check of the web found.
+    pub web_checks: Vec<bool>,
     pub samples: Vec<Sample>,
     pub gaps: Vec<Gap>,
     pub incidents: BTreeMap<u64, Incident>,
@@ -228,6 +230,7 @@ impl World {
             arrivals: BinaryHeap::new(),
             sent: Vec::new(),
             lookups: Vec::new(),
+            web_checks: Vec::new(),
             samples: Vec::new(),
             gaps: Vec::new(),
             incidents: BTreeMap::new(),
@@ -318,6 +321,7 @@ impl World {
                 }
                 Effect::CheckWeb => {
                     let worked = self.net.web_works();
+                    self.web_checks.push(worked);
                     let wait = if worked { 60 } else { 1_500 };
                     self.arrivals
                         .push(Reverse((self.now.mono + wait, Arrival::Web { worked })));
