@@ -23,7 +23,7 @@ const step = (text) => console.log(`\n== ${text}`);
 let browser;
 /** Starts the app and connects to the page inside its window. */
 async function start() {
-  const launched = windows.startWithoutAdmin(program);
+  const launched = windows.startWithoutAdmin(program, PORT);
   for (let i = 0; ; i++) {
     try {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
@@ -98,11 +98,6 @@ console.log(`took ${((Date.now() - began) / 1_000).toFixed(1)} s`);
 console.log(readdirSync(home));
 assert(existsSync(program), 'the program is not where it should be');
 assert(existsSync(join(startMenu, `${NAME}.lnk`)), 'there is no entry in the start menu');
-// Every way of starting the app must open its page to this script.
-windows.powershell(`
-  $key = 'HKCU:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments'
-  New-Item -Force -Path $key | Out-Null
-  Set-ItemProperty -Path $key -Name blackbox.exe -Value '--remote-debugging-port=${PORT}'`);
 
 step('first start');
 let page = await start();

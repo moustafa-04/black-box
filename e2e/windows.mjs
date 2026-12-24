@@ -8,9 +8,13 @@ export function powershell(script) {
   return execFileSync('powershell.exe', args, { encoding: 'utf8' }).trim();
 }
 
-/** Starts a program the way an ordinary user does: without the runner's administrator rights. */
-export function startWithoutAdmin(program) {
+/**
+ * Starts a program the way an ordinary user does: without the runner's administrator rights.
+ * Its web view listens on a port, so that a script can look at the page.
+ */
+export function startWithoutAdmin(program, port) {
   return powershell(`
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=${port}'
     $launcher = Join-Path $env:TEMP 'start-app.cmd'
     Set-Content -Path $launcher -Encoding oem -Value '@start "" "%APP_TO_START%"'
     $env:APP_TO_START = '${program}'
@@ -23,8 +27,10 @@ export function startWithoutAdmin(program) {
 export const processes = () =>
   powershell(`
     Get-CimInstance Win32_Process |
-      Where-Object { $_.Name -match 'blackbox|webview|cmd|runas|WerFault' } |
-      ForEach-Object { "$($_.ProcessId) $($_.Name): $($_.CommandLine)" }
+      Where-Object { $_.Name -match 'blackbox|webview' -and $_.CommandLine -notmatch '--type=' } |
+      ForEach-Object { "$($_.ProcessId) $($_.Name): $($_.CommandLine -replace ' --', "\`n  --")" }
+    Get-NetTCPConnection -State Listen | Where-Object LocalPort -gt 1024 |
+      ForEach-Object { "port $($_.LocalPort) by $((Get-Process -Id $_.OwningProcess).Name)" }
     Get-WinEvent -ErrorAction SilentlyContinue -MaxEvents 5 -FilterHashtable @{
       LogName = 'Application'; Level = 1, 2; StartTime = (Get-Date).AddMinutes(-5)
     } | ForEach-Object Message`);
