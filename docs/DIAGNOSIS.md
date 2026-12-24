@@ -22,6 +22,12 @@ a fault at all, the headline itself is "غير مؤكد". Windows from 6 seconds
 side by side, so a short cut and a weak trickle are both found. Where a cut of a second was shows
 best in the packets sent while it lasted, so these are judged on their own as well.
 
+Faults move. A router that restarts first answers nothing, then it answers while everything behind
+it still does not. So the results of a running fault are also compared with the idea of two faults
+in a row, in different places. If that explains them far better, the old fault is over, and the new
+one is judged and recorded on its own. The sentence in the window comes from the running incident,
+whose place rests on the most data, so it does not change its mind every second.
+
 When every ping to the internet vanishes, the app also opens two web pages. If they work, pings are
 blocked and the line is fine. Where pings used to work, they have to work twice, because one page
 can slip through a loose cable. Where no server outside has ever answered a ping, the app waits for
@@ -41,6 +47,7 @@ The tests run the real engine against a simulated network in virtual time. They 
 | A hop that is silent while later hops are healthy ignores pings | `a_silent_hop_with_healthy_later_hops_is_ignoring_ping`, `a_hop_that_is_silent_from_the_start_is_never_said_to_skip_pings`, `a_hop_that_only_neglects_pings_is_not_a_fault_either`, `a_fault_next_to_a_silent_hop_is_reported_without_guessing_the_side` |
 | A game server that does not answer pings is not lag | `a_game_server_that_never_answers_pings_is_not_lag` |
 | Blocked pings are not an outage | `blocked_pings_are_not_called_an_outage`, `pings_that_get_blocked_later_are_told_apart_from_an_outage`, `a_loose_cable_is_not_mistaken_for_blocked_pings`, `a_line_that_is_dead_from_the_start_is_an_outage` |
+| A fault that moves is blamed on its new place, and recorded as two | all of `moving.rs` |
 | Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
 | Show confidence, and "غير مؤكد" when evidence is weak | `confidence_grows_with_the_evidence`, `weak_evidence_is_called_uncertain` |
 | Sleep and shutdown are "no data", never an outage | all of `gaps.rs` |

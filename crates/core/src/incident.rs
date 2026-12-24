@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 const CLOSE_AFTER_MS: i64 = 10_000;
 /// A doubtful finding is written down, marked as such, only if it does not go away by itself.
 const DOUBT_FOR_MS: i64 = 10_000;
+/// A verdict that was only fairly sure and lasted less than this was a first guess. What replaces it
+/// corrects it, rather than being a second fault.
+const FIRST_GUESS_MS: i64 = 20_000;
 /// How often a running incident is refreshed in storage.
 const REFRESH_MS: i64 = 15_000;
 
@@ -46,11 +49,31 @@ pub enum Change {
 #[derive(Debug)]
 struct Open {
     incident: Incident,
-    /// Strength of the verdict that the place was taken from.
+    /// Strength of the verdict that the place was taken from, and where its data begins.
     evidence: f64,
+    judged_from: i64,
+    /// Everything before this belongs to the incident that it followed.
+    not_before: i64,
+    /// Whether it was ever certain that there is a fault at all.
+    certain: bool,
+    /// The fault that it began with has stopped. What is measured now may belong to another one.
+    passed: bool,
     last_bad: i64,
     quiet_since: Option<i64>,
     written: i64,
+}
+
+impl Open {
+    /// Whether this is a fault somewhere else, and not just a new opinion on the same one.
+    fn is_followed_by(&self, finding: &Finding) -> bool {
+        // Windows knows when the cable is out. That is a fact and not an opinion.
+        let known = finding.evidence.is_infinite();
+        let elsewhere = |place: &Segment| !self.incident.segments.contains(place);
+        (self.passed || known)
+            && self.incident.level >= Level::Medium
+            && finding.level == Level::High
+            && finding.segments.iter().all(elsewhere)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -74,20 +97,44 @@ impl Tracker {
         self.open.as_ref().map(|o| &o.incident)
     }
 
+    /// Whether the running incident is a fault for certain, wherever it may be.
+    pub fn is_certain(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.certain)
+    }
+
     pub fn update(&mut self, now: Now, active: Option<&Finding>, over: &[Finding]) -> Vec<Change> {
         let mut changes = Vec::new();
         let said = self.open.as_ref().map(|o| o.incident.statement());
         for finding in over {
             match &mut self.open {
+                Some(open) if finding.first_bad < open.not_before => continue,
                 Some(open) => absorb(open, finding, now),
                 // It came and went between two evaluations.
                 None if finding.is_sure() => self.open = Some(self.begin(now, finding)),
                 None => {}
             }
+            if let Some(open) = &mut self.open {
+                open.passed = true;
+            }
         }
 
         match active {
             Some(finding) => {
+                if let Some(open) = &mut self.open {
+                    if open.is_followed_by(finding) {
+                        let lasted = now.wall_at(finding.first_bad) - open.incident.start;
+                        if open.incident.level == Level::High || lasted >= FIRST_GUESS_MS {
+                            open.last_bad = open.last_bad.min(finding.first_bad);
+                            changes.extend(self.close(now));
+                            let mut next = self.begin(now, finding);
+                            next.not_before = finding.first_bad;
+                            changes.push(Change::Write(next.incident.clone()));
+                            self.open = Some(next);
+                            return changes;
+                        }
+                        open.evidence = f64::NEG_INFINITY;
+                    }
+                }
                 if let Some(open) = &mut self.open {
                     absorb(open, finding, now);
                     let resumed = open.quiet_since.take().is_some();
@@ -155,6 +202,10 @@ impl Tracker {
                 hint: finding.hint,
             },
             evidence: finding.evidence,
+            judged_from: finding.first_bad,
+            not_before: i64::MIN,
+            certain: false,
+            passed: false,
             last_bad: finding.last_bad,
             quiet_since: None,
             written: now.mono,
@@ -174,10 +225,16 @@ fn finished(open: &Open, now: Now) -> Incident {
 
 fn absorb(open: &mut Open, finding: &Finding, now: Now) {
     let incident = &mut open.incident;
+    open.certain |= finding.is_sure();
+    // The same trouble has come back.
+    open.passed &= finding.level < Level::High || finding.segments != incident.segments;
     // The place comes from the verdict that rests on the most data, not from the one that
-    // happened to sound the most confident.
-    if finding.evidence >= open.evidence {
+    // happened to sound the most confident. Once a fault has moved, the verdicts on both places
+    // together are void.
+    let mixed = finding.moved && open.judged_from >= finding.first_bad;
+    if finding.evidence >= open.evidence || mixed {
         open.evidence = finding.evidence;
+        open.judged_from = finding.first_bad;
         incident.segments.clone_from(&finding.segments);
         incident.confidence = finding.confidence;
         incident.level = finding.level;
@@ -192,7 +249,8 @@ fn absorb(open: &mut Open, finding: &Finding, now: Now) {
     if let Some(added) = finding.added_us {
         incident.added_ms = incident.added_ms.max(f64::from(added) / 1000.0);
     }
-    incident.start = incident.start.min(now.wall_at(finding.first_bad));
+    let first_bad = finding.first_bad.max(open.not_before);
+    incident.start = incident.start.min(now.wall_at(first_bad));
     open.last_bad = open.last_bad.max(finding.last_bad);
 }
 
@@ -220,6 +278,7 @@ mod tests {
             hint: None,
             first_bad: from * 1_000,
             last_bad: to * 1_000,
+            moved: false,
         }
     }
 
@@ -308,6 +367,61 @@ mod tests {
         );
         t.update(at(60), Some(&finding(0, 60, CABLE, 0.97)), &[]);
         assert_eq!(t.current().unwrap().segments, CABLE);
+    }
+
+    const PC: &[Segment] = &[Segment::PcRouter];
+
+    #[test]
+    fn a_fault_elsewhere_is_an_incident_of_its_own() {
+        let mut t = Tracker::default();
+        t.update(at(30), Some(&finding(0, 30, PC, 0.99)), &[]);
+        // As long as the first fault goes on, another place is only another opinion on it.
+        t.update(at(31), Some(&finding(28, 31, CABLE, 0.99)), &[]);
+        assert_eq!(t.current().unwrap().segments, PC);
+
+        let over = Finding {
+            moved: true,
+            ..finding(0, 32, PC, 0.99)
+        };
+        let next = finding(33, 38, CABLE, 0.99);
+        let changes = t.update(at(38), Some(&next), &[over]);
+        let [Change::Write(first), Change::Write(second)] = &changes[..] else {
+            panic!("expected two incidents, got {changes:?}");
+        };
+        assert_eq!((&first.segments[..], first.end), (PC, Some(at(32).wall)));
+        assert_eq!((&second.segments[..], second.end), (CABLE, None));
+        assert_eq!(second.start, at(33).wall);
+        assert_ne!(first.key, second.key);
+    }
+
+    #[test]
+    fn a_first_guess_is_corrected() {
+        let mut t = Tracker::default();
+        let guess = Finding {
+            level: Level::Medium,
+            ..finding(0, 5, PC, 0.95)
+        };
+        t.update(at(5), Some(&guess), &[]);
+        t.update(at(9), Some(&finding(6, 9, CABLE, 0.99)), &[guess]);
+        let incident = t.current().unwrap();
+        assert_eq!(incident.segments, CABLE);
+        assert_eq!(incident.start, at(0).wall);
+    }
+
+    #[test]
+    fn verdicts_on_two_places_at_once_are_void() {
+        let mut t = Tracker::default();
+        t.update(at(20), Some(&finding(0, 20, PC, 0.99)), &[]);
+        let both = finding(0, 24, &[Segment::PcRouter, Segment::RouterProvider], 0.6);
+        t.update(at(24), Some(&both), &[]);
+        assert_eq!(t.current().unwrap().level, Level::Low);
+        let alone = Finding {
+            moved: true,
+            ..finding(0, 20, PC, 0.99)
+        };
+        t.update(at(25), None, &[alone]);
+        let incident = t.current().unwrap();
+        assert_eq!((&incident.segments[..], incident.level), (PC, Level::High));
     }
 
     #[test]

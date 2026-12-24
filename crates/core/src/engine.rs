@@ -209,7 +209,7 @@ pub struct Engine {
     path_faults: Tracker,
     dns_faults: Tracker,
     state: State,
-    finding: Option<Finding>,
+    finding: Option<FindingView>,
     notes: Vec<Note>,
 }
 
@@ -430,16 +430,7 @@ impl Engine {
             at: now.wall,
             mode: self.mode,
             state: self.state,
-            finding: self.finding.as_ref().map(|f| FindingView {
-                kind: f.kind,
-                segments: f.segments.clone(),
-                level: f.level,
-                confidence: f.confidence,
-                loss_pct: f.rate * 100.0,
-                added_ms: f.added_us.map(|us| f64::from(us) / 1000.0),
-                hint: f.hint,
-                since: now.wall_at(f.first_bad),
-            }),
+            finding: self.finding.clone(),
             notes: self.notes.clone(),
             stations: self
                 .stations
@@ -796,6 +787,7 @@ impl Engine {
             hint: Some(Hint::Cut),
             first_bad: since.max(self.live_since),
             last_bad: now.mono,
+            moved: false,
         });
         let disconnected = unplugged.is_some();
         let mut active = unplugged.or(verdict.active);
@@ -865,16 +857,18 @@ impl Engine {
                 hint: None,
                 first_bad: self.dns.first_failure,
                 last_bad: self.dns.last_failure,
+                moved: false,
             }
         });
         let changes = self.dns_faults.update(now, names.as_ref(), &[]);
         out.extend(changes.into_iter().map(incident));
 
+        let certain = active.is_some() && (line_down || self.path_faults.is_certain());
         self.state = if disconnected {
             State::Disconnected
         } else if blocked {
             State::PingBlocked
-        } else if line_down || names.is_some() {
+        } else if certain || names.is_some() {
             State::Problem
         } else if active.is_some() {
             State::Uncertain
@@ -883,7 +877,28 @@ impl Engine {
         } else {
             State::Collecting
         };
-        self.finding = if line_down { active } else { names.or(active) };
+        self.finding = match (active, names) {
+            (Some(fault), None) => Some(self.settled(now, &fault)),
+            (Some(fault), Some(_)) if line_down => Some(self.settled(now, &fault)),
+            (_, names) => names.map(|f| view(now, &f)),
+        };
+    }
+
+    /// The fault as the user is told about it. Judging anew every second keeps changing its mind
+    /// about a weak fault. The running incident goes by the verdict that rests on the most data,
+    /// so the place comes from there, and the window agrees with the log.
+    fn settled(&self, now: Now, fault: &Finding) -> FindingView {
+        let of_the_moment = view(now, fault);
+        match self.path_faults.current() {
+            None => of_the_moment,
+            Some(incident) => FindingView {
+                segments: incident.segments.clone(),
+                level: incident.level,
+                confidence: incident.confidence,
+                since: incident.start,
+                ..of_the_moment
+            },
+        }
     }
 
     /// A device that never answers while later ones do is ignoring pings.
@@ -919,4 +934,17 @@ impl Engine {
 
 fn incident(change: Change) -> Effect {
     Effect::Store(Record::Incident(change))
+}
+
+fn view(now: Now, f: &Finding) -> FindingView {
+    FindingView {
+        kind: f.kind,
+        segments: f.segments.clone(),
+        level: f.level,
+        confidence: f.confidence,
+        loss_pct: f.rate * 100.0,
+        added_ms: f.added_us.map(|us| f64::from(us) / 1000.0),
+        hint: f.hint,
+        since: now.wall_at(f.first_bad),
+    }
 }

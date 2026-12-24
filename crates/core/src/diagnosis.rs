@@ -43,6 +43,11 @@ const BURSTS_MS: [i64; 4] = [500, 1_000, 2_000, 4_000];
 /// How much better such a burst must explain the losses, as a logarithm. By chance, a weak trickle
 /// of loss has moments that look like a short cut somewhere else.
 const BURST_MARGIN: f64 = 7.0;
+/// How much better two faults in a row must explain the results than a single one, before the fault
+/// counts as moved. The prior odds of the second one come on top.
+const MOVE_MARGIN: f64 = 7.0;
+/// Where to look for the moment it moved, besides the first and last bad packet of each target.
+const MOVED_AGO_MS: [i64; 8] = [2_000, 4_000, 7_000, 12_000, 20_000, 35_000, 60_000, 100_000];
 
 const SURE_FAULT: f64 = 0.95;
 const MAYBE_FAULT: f64 = 0.5;
@@ -146,6 +151,9 @@ pub struct Finding {
     /// Monotonic send times of the first and last bad packet.
     pub first_bad: i64,
     pub last_bad: i64,
+    /// It gave way to another fault without a healthy moment in between. This is the verdict on it
+    /// alone, while the ones just before still mixed the two.
+    pub moved: bool,
 }
 
 impl Finding {
@@ -173,7 +181,9 @@ struct Posterior {
     links: Vec<f64>,
     /// Bit mask of affected far targets, never all of them.
     partial: Vec<(u32, f64)>,
-    /// How much better a fault explains the data than a healthy line, as a logarithm.
+    /// How well a fault, wherever it is, explains the data, as a logarithm.
+    ln_fault: f64,
+    /// How much better that is than what a healthy line explains.
     evidence: f64,
 }
 
@@ -260,6 +270,7 @@ fn explain(chain: &[Counts], leaves: &[Counts], background: f64) -> Posterior {
             .iter()
             .map(|(m, l)| (*m, (l - total).exp()))
             .collect(),
+        ln_fault: faults,
         evidence: faults - healthy,
     }
 }
@@ -364,6 +375,15 @@ fn locate(posterior: &Posterior, chain: &[Role], leaves: &[Role]) -> Place {
 /// counts as over.
 const RUN_BY_CHANCE: f64 = 0.001;
 
+/// What `Search::find` comes back with.
+struct Found {
+    finding: Finding,
+    /// Start of the window that shows it best.
+    from: i64,
+    /// Whether it has stopped since.
+    over: bool,
+}
+
 struct Search<'a> {
     chain: Vec<&'a Station<'a>>,
     leaves: Vec<&'a Station<'a>>,
@@ -373,42 +393,98 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn counts(&self, stations: &[&Station], kind: Kind, from: i64) -> Vec<Counts> {
+    fn counts(&self, stations: &[&Station], kind: Kind, from: i64, to: i64) -> Vec<Counts> {
         stations
             .iter()
-            .map(|s| {
-                if s.silent {
-                    Counts::default()
-                } else {
-                    s.window.counts(kind, from, self.horizon)
-                }
+            .map(|s| match s.silent {
+                true => Counts::default(),
+                false => s.window.counts(kind, from, to),
             })
             .collect()
+    }
+
+    /// What explains the results sent after `from` and up to `to`.
+    fn explain(&self, kind: Kind, from: i64, to: i64) -> Posterior {
+        explain(
+            &self.counts(&self.chain, kind, from, to),
+            &self.counts(&self.leaves, kind, from, to),
+            background(kind),
+        )
     }
 
     /// Finds the fault going on now, after setting aside the ones that are over. An old fault must
     /// not colour the judgement of a new one, which may be somewhere else entirely.
     fn settle(&self, kind: Kind, mut floor: i64, over: &mut Vec<Finding>) -> Option<Finding> {
         loop {
-            let (finding, is_over) = self.find(kind, floor)?;
-            if !is_over {
-                return Some(finding);
-            }
-            floor = finding.last_bad;
-            over.push(finding);
+            let found = self.find(kind, floor, self.horizon)?;
+            let old = if found.over {
+                found.finding
+            } else {
+                let moved = self
+                    .moved(kind, found.from)
+                    .and_then(|at| self.find(kind, floor, at));
+                match moved {
+                    Some(old) => Finding {
+                        moved: true,
+                        ..old.finding
+                    },
+                    None => return Some(found.finding),
+                }
+            };
+            floor = old.last_bad;
+            over.push(old);
         }
     }
 
+    /// When a fault moves on without a healthy moment in between, no single place explains all the
+    /// results. A router that restarts is such a case: first nothing answers, then the router does
+    /// and everything behind it does not. Returns the moment up to which the old place holds.
+    fn moved(&self, kind: Kind, from: i64) -> Option<i64> {
+        let together = self.explain(kind, from, self.horizon).ln_fault;
+        let mut moments: Vec<i64> = MOVED_AGO_MS.iter().map(|ago| self.horizon - ago).collect();
+        for station in self.chain.iter().chain(&self.leaves).filter(|s| !s.silent) {
+            let mut bad = station
+                .window
+                .between(from, self.horizon)
+                .filter(|e| kind.is_bad(e) == Some(true))
+                .map(|e| e.at);
+            let first = bad.next();
+            moments.extend(first.map(|at| at - 1));
+            moments.extend(bad.next_back().or(first));
+        }
+        moments
+            .into_iter()
+            .filter(|at| (from + 1..self.horizon).contains(at))
+            .filter_map(|at| {
+                let old = self.explain(kind, from, at);
+                let new = self.explain(kind, at, self.horizon);
+                let gain = old.ln_fault + new.ln_fault - together;
+                if gain < MOVE_MARGIN {
+                    return None;
+                }
+                let old = locate(&old, &self.chain_roles, &self.leaf_roles);
+                let new = locate(&new, &self.chain_roles, &self.leaf_roles);
+                let elsewhere = match new.segments[..] {
+                    [place] => new.p_here >= MEDIUM && !old.segments.contains(&place),
+                    _ => false,
+                };
+                elsewhere.then_some((at, gain))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(at, _)| at)
+    }
+
     /// Looks for one kind of trouble at several time scales and keeps the clearest picture:
-    /// short windows catch sudden faults, long ones catch a steady trickle of loss.
-    fn find(&self, kind: Kind, floor: i64) -> Option<(Finding, bool)> {
-        let starts = WINDOWS_MS.map(|w| (self.horizon - w).max(floor));
+    /// short windows catch sudden faults, long ones catch a steady trickle of loss. Only results
+    /// sent after `floor` and up to `to` count.
+    fn find(&self, kind: Kind, floor: i64, to: i64) -> Option<Found> {
+        let starts = WINDOWS_MS.map(|w| (to - w).max(floor));
         let tally = |stations: &[&Station]| -> Vec<[Counts; WINDOWS_MS.len()]> {
             stations
                 .iter()
                 .map(|s| match s.silent {
                     true => Default::default(),
-                    false => s.window.tally(kind, starts, self.horizon),
+                    false => s.window.tally(kind, starts, to),
                 })
                 .collect()
         };
@@ -435,7 +511,7 @@ impl Search<'_> {
         if place.p_fault < MAYBE_FAULT {
             return None;
         }
-        if let Some((start, burst)) = self.burst(kind, from) {
+        if let Some((start, burst)) = self.burst(kind, from, to) {
             if burst.evidence > evidence + BURST_MARGIN {
                 let p_fault = place.p_fault;
                 place = locate(&burst, &self.chain_roles, &self.leaf_roles);
@@ -451,7 +527,7 @@ impl Search<'_> {
         let affected = self.affected(&place);
         let mut results: Vec<(i64, bool)> = affected
             .iter()
-            .flat_map(|s| s.window.between(from, self.horizon))
+            .flat_map(|s| s.window.between(from, to))
             .filter_map(|e: &Entry| kind.is_bad(e).map(|bad| (e.at, bad)))
             .collect();
         results.sort_unstable_by_key(|r| r.0);
@@ -502,22 +578,27 @@ impl Search<'_> {
             level,
             evidence,
             rate: bad.len() as f64 / results.len() as f64,
-            added_us: self.added_latency(&affected, from),
+            added_us: self.added_latency(&affected, from, to),
             hint: None,
             first_bad,
             last_bad,
+            moved: false,
         };
-        Some((finding, over))
+        Some(Found {
+            finding,
+            from,
+            over,
+        })
     }
 
     /// The spell up to the last bad packet that a fault explains best, and since when.
-    fn burst(&self, kind: Kind, from: i64) -> Option<(i64, Posterior)> {
+    fn burst(&self, kind: Kind, from: i64, to: i64) -> Option<(i64, Posterior)> {
         let mut bad: Vec<i64> = self
             .chain
             .iter()
             .chain(&self.leaves)
             .filter(|s| !s.silent)
-            .flat_map(|s| s.window.between(from, self.horizon))
+            .flat_map(|s| s.window.between(from, to))
             .filter(|e| kind.is_bad(e) == Some(true))
             .map(|e| e.at)
             .collect();
@@ -527,21 +608,7 @@ impl Search<'_> {
             .iter()
             .map(|length| {
                 let start = bad[bad.partition_point(|at| *at < last - length)] - 1;
-                let counts = |stations: &[&Station]| -> Vec<Counts> {
-                    stations
-                        .iter()
-                        .map(|s| match s.silent {
-                            true => Counts::default(),
-                            false => s.window.counts(kind, start, last),
-                        })
-                        .collect()
-                };
-                let posterior = explain(
-                    &counts(&self.chain),
-                    &counts(&self.leaves),
-                    background(kind),
-                );
-                (start, posterior)
+                (start, self.explain(kind, start, last))
             })
             .max_by(|a, b| a.1.evidence.total_cmp(&b.1.evidence))
     }
@@ -558,11 +625,11 @@ impl Search<'_> {
     }
 
     /// How much slower than usual the affected targets answered, at the median.
-    fn added_latency(&self, affected: &[&Station], from: i64) -> Option<u32> {
+    fn added_latency(&self, affected: &[&Station], from: i64, to: i64) -> Option<u32> {
         let mut added: Vec<u32> = affected
             .iter()
             .filter_map(|s| {
-                let median = s.window.figures(from, self.horizon).median_us?;
+                let median = s.window.figures(from, to).median_us?;
                 Some(median.saturating_sub(s.baseline_us?))
             })
             .collect();
@@ -616,8 +683,8 @@ impl Search<'_> {
         }
 
         if active.is_none() {
-            let chain = self.counts(&self.chain, Kind::Loss, from);
-            let leaves = self.counts(&self.leaves, Kind::Loss, from);
+            let chain = self.counts(&self.chain, Kind::Loss, from, self.horizon);
+            let leaves = self.counts(&self.leaves, Kind::Loss, from, self.horizon);
             let posterior = explain(&chain, &leaves, background(Kind::Loss));
             let alone = posterior.partial.iter().find(|(mask, p)| {
                 let i = mask.trailing_zeros() as usize;
@@ -698,11 +765,21 @@ pub fn judge(stations: &[Station], horizon: i64, floor: i64) -> Verdict {
     if let Some(index) = certain.or(doubtful) {
         let mut finding = active.swap_remove(index);
         finding.hint = Some(hint(finding.kind));
+        // A slow line that goes dead sends no more late replies, but no prompt ones either.
+        for mut other in active {
+            if finding.is_sure() && other.last_bad < finding.first_bad {
+                other.hint = Some(hint(other.kind));
+                other.moved = true;
+                verdict.floor = verdict.floor.max(other.last_bad);
+                verdict.over.push(other);
+            }
+        }
         if finding.kind == FaultKind::Loss {
             if let Some(since) = search.outage_since() {
                 finding.kind = FaultKind::Outage;
                 finding.hint = Some(Hint::Cut);
-                finding.first_bad = since;
+                // The silence may have begun with a fault somewhere else.
+                finding.first_bad = since.max(verdict.floor);
                 finding.rate = 1.0;
             }
         }
