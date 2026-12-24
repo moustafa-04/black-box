@@ -9,4 +9,5 @@ pub mod model;
 pub mod schedule;
 pub mod sim;
 pub mod stats;
+pub mod store;
 pub mod window;
