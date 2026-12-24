@@ -17,10 +17,14 @@ permissions:
   actions: read
   contents: read
 
+env:
+  # The run that built 0.1.0, to try an upgrade. GitHub keeps what it built for 90 days.
+  OLDER: 51631952921
+
 jobs:
   try:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -32,8 +36,19 @@ jobs:
           path: installer
           run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: installer
+          path: older
+          run-id: ${{ env.OLDER }}
+          github-token: ${{ github.token }}
+      # An ordinary screen, on which the window has room.
+      - run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+        shell: powershell
+        continue-on-error: true
       - run: npm ci --prefix e2e --no-audit --no-fund
-      - run: node e2e/try.mjs (Get-Item installer/*.exe).FullName pictures
+      - run: node e2e/try.mjs (Get-Item installer/*.exe).FullName pictures (Get-Item older/*.exe).FullName
       - uses: actions/upload-artifact@v7
         if: always()
         with:

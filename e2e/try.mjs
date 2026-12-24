@@ -1,15 +1,22 @@
 // Installs the finished app on a real Windows and uses it the way a person would.
-//   node e2e/try.mjs <installer.exe> <folder for pictures>
+//   node e2e/try.mjs <installer.exe> <folder for pictures> [installer of an older version]
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import * as windows from './windows.mjs';
 
-const [installer, pictures] = process.argv.slice(2).map((p) => resolve(p));
+const [installer, pictures, older] = process.argv.slice(2).map((p) => resolve(p));
 const NAME = 'الصندوق الأسود';
 const PORT = 9222;
 const profile = windows.createUser();
@@ -24,6 +31,10 @@ const readLog = () => {
   const file = join(data, 'blackbox.log');
   return existsSync(file) ? readFileSync(file, 'utf8') : 'it wrote no log';
 };
+const lastInLog = (what) =>
+  readLog()
+    .match(new RegExp(`.*${what}.*`, 'g'))
+    ?.at(-1);
 
 const born = Date.now();
 const failed = [];
@@ -43,7 +54,17 @@ async function step(name, work) {
 setTimeout(() => {
   console.log('This takes far too long.');
   process.exit(1);
-}, 10 * 60_000).unref();
+}, 16 * 60_000).unref();
+
+async function until(what, seconds, isTrue) {
+  const end = Date.now() + seconds * 1_000;
+  while (!(await isTrue())) {
+    assert(Date.now() < end, `waited ${seconds} s until ${what}`);
+    await sleep(200);
+  }
+}
+
+// ---- the page ----------------------------------------------------------------------------------
 
 let browser;
 let page;
@@ -63,6 +84,7 @@ async function connect() {
   }
   const context = browser.contexts()[0];
   page = context.pages()[0] ?? (await context.waitForEvent('page'));
+  page.setDefaultTimeout(10_000);
   await page.locator('h1').waitFor();
 }
 
@@ -70,7 +92,7 @@ async function start() {
   console.log(`the window is there after ${windows.start(program, NAME)} ms`);
   await connect();
   await sleep(500);
-  console.log(readLog().match(/.* ready after .*/g)?.at(-1) ?? 'the page is not ready yet');
+  console.log(lastInLog('ready after') ?? lastInLog('page ready') ?? 'the page is not ready yet');
 }
 
 /** Asks the page itself. While Playwright is connected, every page believes that it is seen. */
@@ -85,18 +107,25 @@ async function pageIsHidden() {
   return JSON.parse(message.data).result.result.value;
 }
 
-async function stop(how, what) {
-  await browser.close();
-  how(what);
-  for (let i = 0; windows.count('blackbox') > 0; i++) {
-    assert(i < 25, 'the app is still running');
-    await sleep(200);
-  }
-  await sleep(1_500);
+/** The page as large as the window would like to be, sharp enough to look at closely. */
+async function save(name) {
+  const session = await page.context().newCDPSession(page);
+  const screen = { width: 1040, height: 800, deviceScaleFactor: 2, mobile: false };
+  await session.send('Emulation.setDeviceMetricsOverride', screen);
+  await sleep(300);
+  // Playwright's own picture would forget about the screen.
+  const { data: picture } = await session.send('Page.captureScreenshot');
+  writeFileSync(join(pictures, name), picture, 'base64');
+  await session.send('Emulation.clearDeviceMetricsOverride');
+  await session.detach();
 }
 
-const save = (name) => page.screenshot({ path: join(pictures, name), fullPage: true });
-const headline = () => page.locator('h1').innerText();
+const button = (name) => page.getByRole('button', { name });
+const toggle = (name) => page.getByRole('switch', { name });
+
+/** The two halves of a long sentence stand on lines of their own. */
+const headline = async () =>
+  (await page.locator('h1').innerText()).trim().replace(/\s*\n\s*/, '، ');
 const events = () => page.locator('main li:has(.time)').allInnerTexts();
 
 async function waitForHeadline(wanted, seconds) {
@@ -117,6 +146,18 @@ async function waitForEvent(wanted, seconds, matches = () => true) {
   }
 }
 
+// ---- the measurements --------------------------------------------------------------------------
+
+/** What is stored so far. The last seconds are still in memory. */
+function stored(sql) {
+  const db = new DatabaseSync(join(data, 'blackbox.db'), { readOnly: true });
+  try {
+    return db.prepare(sql).all();
+  } finally {
+    db.close();
+  }
+}
+
 /** Devices that always answer, because nothing outside this machine answers pings here. */
 function useLocalRoute() {
   const db = new DatabaseSync(join(data, 'blackbox.db'));
@@ -132,15 +173,49 @@ function useLocalRoute() {
   db.close();
 }
 
-await step('install', () => {
+/** The longest time without a single measurement of the router since then, in seconds. */
+function longestPause(since) {
+  const times = stored(`SELECT ts FROM samples WHERE ts >= ${since} AND target IN
+    (SELECT id FROM targets WHERE active = 1 AND role = 'router') ORDER BY ts`).map((r) => r.ts);
+  assert(times.length > 5, `only ${times.length} measurements`);
+  return Math.max(...times.map((at, i) => at - (times[i - 1] ?? at))) / 1_000;
+}
+
+// ---- the visit ---------------------------------------------------------------------------------
+
+const install = (file) => {
   const setup = join(process.env.PUBLIC, 'setup.exe');
-  copyFileSync(installer, setup);
+  copyFileSync(file, setup);
   const began = Date.now();
   windows.run(setup, ['/S']);
   console.log(`took ${((Date.now() - began) / 1_000).toFixed(1)} s`);
-  console.log(readdirSync(home));
+};
+const isGone = () => windows.count('blackbox') === 0;
+const measure = (what, names = ['blackbox', 'msedgewebview2']) =>
+  console.log(`${what}: ${windows.usage(names, 20)}`);
+
+let known = 0;
+if (older) {
+  await step('an older version measures for a while', async () => {
+    install(older);
+    console.log(windows.versionOf(program));
+    windows.start(program, NAME);
+    await sleep(14_000);
+    [{ known }] = stored('SELECT count(*) known FROM samples');
+    assert(known > 0, 'it has stored nothing');
+  });
+}
+
+await step(older ? 'install the new one while it runs' : 'install', async () => {
+  install(installer);
+  console.log(windows.versionOf(program), readdirSync(home));
   assert(existsSync(program), 'the program is not where it should be');
   assert(existsSync(join(startMenu, `${NAME}.lnk`)), 'there is no entry in the start menu');
+  assert(isGone(), 'the older one still runs');
+  if (known) {
+    const [{ kept }] = stored('SELECT count(*) kept FROM samples');
+    assert(kept >= known, `only ${kept} of ${known} measurements are left`);
+  }
 });
 
 await step('first start', async () => {
@@ -148,6 +223,11 @@ await step('first start', async () => {
   assert.equal(windows.owner('blackbox'), 'tester');
   windows.photograph(join(pictures, 'first-start.png'));
   console.log(await headline());
+  const again = button(/^إعادة (البحث|الفحص)$/);
+  await again.and(page.locator(':enabled')).waitFor({ timeout: 40_000 });
+  console.log(await headline());
+  await save('first-start-page.png');
+  await button('ليس الآن').click();
 });
 
 await step('pings are blocked here, although web pages open', async () => {
@@ -156,11 +236,11 @@ await step('pings are blocked here, although web pages open', async () => {
   while (!said.has('القياس محجوب، والنت يعمل')) {
     assert(Date.now() < end, `it only said ${[...said]}`);
     said.add(await headline());
-    assert.deepEqual(await events(), []);
+    const faults = (await events()).filter((e) => !e.includes('كان مغلقًا'));
+    assert.deepEqual(faults, []);
     await sleep(250);
   }
   console.log([...said]);
-  assert.equal(await page.getByText('لا يرد على البنق').count(), 1);
   await save('pings-blocked.png');
 });
 
@@ -174,7 +254,10 @@ await step('starting it twice shows the same window', async () => {
 });
 
 await step('killed, and started on a route that answers', async () => {
-  await stop(windows.kill, 'blackbox');
+  await browser.close();
+  windows.kill('blackbox');
+  await until('it is gone', 5, isGone);
+  await sleep(1_500);
   useLocalRoute();
   await start();
   await waitForHeadline('ممتاز', 20);
@@ -184,12 +267,16 @@ await step('killed, and started on a route that answers', async () => {
   windows.photograph(join(pictures, 'window.png'));
 });
 
+await step('the icon beside the clock', async () => {
+  const says = windows.iconSays();
+  windows.photograph(join(pictures, 'icon.png'));
+  assert.equal(says, `${NAME}: ممتاز`);
+});
+
 await step('use of the machine', async () => {
-  const measure = (what) =>
-    console.log(`${what}: ${windows.usage(['blackbox', 'msedgewebview2'], 20)}`);
-  await page.getByRole('switch').click();
+  await toggle('وضع المباراة').click();
   await sleep(1_000);
-  assert.equal(await page.getByRole('switch').isChecked(), true);
+  assert.equal(await toggle('وضع المباراة').isChecked(), true);
   await browser.close();
   try {
     assert.equal(await pageIsHidden(), false);
@@ -206,15 +293,62 @@ await step('use of the machine', async () => {
   await browser.close();
   assert.equal(await pageIsHidden(), false, 'the page still rests');
   await connect();
-  await page.getByRole('switch').click();
+  await toggle('وضع المباراة').click();
+});
+
+await step('the simulation leaves the real log alone', async () => {
+  const faults = () => stored('SELECT * FROM incidents');
+  const before = faults();
+  const since = Date.now();
+  await button('الإعدادات').click();
+  await save('settings.png');
+  await button('محاكاة الأعطال').click();
+  const cable = 'من الكبل أو الراوتر الوسيط';
+  for (const [scenario, says, picture] of [
+    ['كبل ضعيف', `المشكلة ${cable}`, 'weak-cable'],
+    ['كبل مقطوع', `النت مقطوع، والمشكلة ${cable}`, 'cut-cable'],
+    ['بطء عند المزوّد', 'المشكلة من المزوّد', 'slow-provider'],
+    ['تعطّل الـDNS', 'المواقع لا تفتح، والمشكلة من الـDNS', 'names-fail'],
+    ['سكون الجهاز', 'لا توجد بيانات بعد', 'sleep'],
+    ['النت سليم', 'ممتاز', 'fine-again'],
+  ]) {
+    await button(scenario).click();
+    await waitForHeadline(says, 25);
+    await sleep(1_200);
+    await save(`simulated-${picture}.png`);
+    if (picture === 'slow-provider') {
+      assert.equal(windows.iconSays(), `محاكاة: ${says}`);
+      windows.photograph(join(pictures, 'icon-simulated.png'));
+    }
+  }
+  await button('إنهاء المحاكاة').click();
+  await button('إنهاء المحاكاة').waitFor({ state: 'detached', timeout: 3_000 });
+  await waitForHeadline('ممتاز', 5);
+  await sleep(10_000);
+  assert.deepEqual(faults(), before);
+  const pause = longestPause(since);
+  console.log(`the real measurements never paused for more than ${pause} s`);
+  assert(pause < 2.5);
 });
 
 await step('the copied report', async () => {
-  await page.getByRole('button', { name: 'نسخ معلومات الفحص' }).click();
-  await page.getByRole('button', { name: 'نُسخت' }).waitFor({ timeout: 3_000 });
+  await button('الإعدادات').click();
+  await button('نسخ معلومات الفحص').click();
+  await button('نُسخت المعلومات').waitFor({ timeout: 3_000 });
   const report = windows.powershell('Get-Clipboard -Raw');
   console.log(report);
   assert.match(report, /targets, last minute/);
+});
+
+await step('it starts with Windows if one wants', async () => {
+  assert.equal(windows.startsWithWindows(NAME), '');
+  await toggle('التشغيل مع ويندوز').click();
+  await sleep(500);
+  assert.equal(await toggle('التشغيل مع ويندوز').isChecked(), true);
+  const command = windows.startsWithWindows(NAME);
+  console.log(command);
+  assert.equal(command.toLowerCase(), `"${program}" --background`.toLowerCase());
+  await page.keyboard.press('Escape');
 });
 
 await step('frozen for 8 seconds, like a computer that sleeps without notice', async () => {
@@ -223,36 +357,91 @@ await step('frozen for 8 seconds, like a computer that sleeps without notice', a
   await waitForHeadline('ممتاز', 10);
 });
 
-await step('the network cable is pulled for 15 seconds', async () => {
+await step('the network cable is pulled for 25 seconds', async () => {
   console.log(windows.adapters());
-  windows.unplug(15);
+  windows.unplug(25);
   const outage = 'انقطاع بين جهازك والراوتر';
   const running = (event) => event.includes('مستمر');
   await waitForHeadline('جهازك غير متصل بالشبكة', 15);
   await waitForEvent(outage, 2, running);
-  await sleep(3_000);
+  await sleep(2_000);
   await save('unplugged.png');
-  const said = await page.locator('.verdict').innerText();
-  assert.match(said, /الكبل مفصول/);
+  assert.match(await page.locator('main').innerText(), /الكبل مفصول/);
+  assert.equal(windows.iconSays(), `${NAME}: جهازك غير متصل بالشبكة`);
+  windows.photograph(join(pictures, 'icon-unplugged.png'));
   await waitForHeadline('ممتاز', 60);
   await waitForEvent(outage, 2, (event) => !running(event));
   await save('plugged-in-again.png');
   console.log(await events());
 });
 
-await step('closed with its button', () => stop(windows.close, NAME));
+let closed;
+await step('closing the window explains itself once, and the measurements go on', async () => {
+  windows.close(NAME);
+  await button('فهمت، أغلق النافذة').waitFor({ timeout: 5_000 });
+  await sleep(300);
+  await save('closing.png');
+  assert.equal(windows.isVisible(NAME), true);
+  closed = Date.now();
+  await button('فهمت، أغلق النافذة').click();
+  await until('the window is gone', 5, () => !windows.isVisible(NAME));
+  await browser.close();
+  await until('the browser is gone', 10, () => windows.count('msedgewebview2') === 0);
+  assert.equal(windows.count('blackbox'), 1);
+  await sleep(3_000);
+  measure('in the background', ['blackbox']);
+});
 
-await step('started once more', start);
+await step('the menu of the icon', async () => {
+  console.log(windows.openMenu());
+  windows.photograph(join(pictures, 'menu.png'));
+  windows.choose('وضع المباراة');
+  await sleep(2_000);
+  measure('match mode, in the background', ['blackbox']);
+});
+
+await step('the icon brings the window back', async () => {
+  console.log(`the window is there after ${windows.openWithIcon(NAME)} ms`);
+  await connect();
+  await sleep(1_000);
+  console.log(lastInLog('page ready'));
+  assert.equal(await toggle('وضع المباراة').isChecked(), true, 'the menu did not work');
+  await toggle('وضع المباراة').click();
+  windows.photograph(join(pictures, 'window-again.png'));
+  const pause = longestPause(closed);
+  console.log(`it never paused for more than ${pause} s while the window was closed`);
+  assert(pause < 2.5);
+});
+
+await step('closed without a question, and ended from the menu', async () => {
+  windows.close(NAME);
+  await until('the window is gone', 5, () => !windows.isVisible(NAME));
+  await browser.close();
+  assert.equal(windows.count('blackbox'), 1);
+  windows.openMenu();
+  windows.choose('إنهاء البرنامج');
+  await until('it is gone', 5, isGone);
+});
+
+await step('started by Windows, it stays in the background', async () => {
+  const since = Date.now();
+  windows.startInBackground(program, ['--background']);
+  await sleep(14_000);
+  assert.equal(windows.count('blackbox'), 1);
+  assert.equal(windows.isVisible(NAME), false);
+  assert.equal(windows.count('msedgewebview2'), 0);
+  assert(longestPause(since) < 2.5);
+  assert.equal(windows.iconSays(), `${NAME}: ممتاز`);
+  console.log(lastInLog('in the background'));
+});
 
 await step('uninstalled while it runs', async () => {
-  await browser.close();
   // The uninstaller moves itself away first, so it returns before it is done.
   windows.run(join(home, 'uninstall.exe'), ['/S']);
-  for (let i = 0; existsSync(program); i++) {
-    assert(i < 50, 'the program is still there');
-    await sleep(200);
-  }
-  assert.equal(windows.count('blackbox'), 0);
+  await until('the program is gone', 10, () => !existsSync(program));
+  assert(isGone());
+  await sleep(1_000);
+  assert.equal(windows.startsWithWindows(NAME), '', 'Windows would still try to start it');
   assert(existsSync(join(data, 'blackbox.db')), 'the measurements must survive an uninstall');
 });
 

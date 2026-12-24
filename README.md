@@ -3,8 +3,9 @@
 A Windows app that watches a home internet connection, says where a problem is, and explains lag in
 Overwatch. Everything it measures stays on the PC.
 
-It is built in four phases. This is the first: probing, storage and diagnosis, with a temporary
-screen that shows the numbers.
+It is built in four phases. Two are done: probing, storage and diagnosis, and then the main screen,
+the icon beside the clock and a simulation of faults. Match mode for Overwatch with its overlay, and
+the timeline with the report for the provider, are still to come.
 
 ## Layout
 
@@ -12,7 +13,7 @@ screen that shows the numbers.
 |---|---|
 | `crates/core` | Schedule, diagnosis, incidents, storage, Arabic texts and a simulated network. Knows nothing about Windows, so its tests run anywhere. |
 | `crates/platform` | Pings, name lookups, the route, the network link and sleep on Windows. Needs no administrator rights. |
-| `src-tauri` | The window. |
+| `src-tauri` | The window, the icon beside the clock, and starting with Windows. |
 | `ui` | The page inside the window (Svelte). |
 | `e2e` | Installs the finished app on a real Windows and uses it. |
 
@@ -30,7 +31,17 @@ cargo test -p blackbox-core
 because there is nothing to measure with.
 
 The installer is built by GitHub on every push, or on Windows with
-`ui\node_modules\.bin\tauri build`.
+`ui\node_modules\.bin\tauri build`. GitHub then installs it on a fresh Windows, uses it like a person
+would, and keeps pictures of it.
+
+## The window and the simulation
+
+Closing the window ends the page and the browser engine behind it. The measurements go on, and the
+icon beside the clock shows how things are. Its three states differ in shape, not only in color.
+
+The simulation, in the settings, lets each kind of fault happen on a pretend network. What comes
+back from it goes through the same diagnosis, the same texts and the same screen as the real thing,
+but never into the real log. The real measurements go on meanwhile.
 
 ## What it leaves alone
 

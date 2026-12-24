@@ -28,6 +28,12 @@ in a row, in different places. If that explains them far better, the old fault i
 one is judged and recorded on its own. The sentence in the window comes from the running incident,
 whose place rests on the most data, so it does not change its mind every second.
 
+Faults also get worse and better in the same place. How long the line was dead is what the provider
+will ask about, so a line that is weak, dies for a minute and comes back weak is recorded as three
+incidents. A silence counts as an outage of its own from 10 seconds on, shorter ones belong to the
+weak spell around them. A single packet that got lost long before a fault does not count as its
+beginning.
+
 When every ping to the internet vanishes, the app also opens two web pages. If they work, pings are
 blocked and the line is fine. Where pings used to work, they have to work twice, because one page
 can slip through a loose cable. Where no server outside has ever answered a ping, the app waits for
@@ -48,6 +54,7 @@ The tests run the real engine against a simulated network in virtual time. They 
 | A game server that does not answer pings is not lag | `a_game_server_that_never_answers_pings_is_not_lag` |
 | Blocked pings are not an outage | `blocked_pings_are_not_called_an_outage`, `pings_that_get_blocked_later_are_told_apart_from_an_outage`, `a_loose_cable_is_not_mistaken_for_blocked_pings`, `a_line_that_is_dead_from_the_start_is_an_outage` |
 | A fault that moves is blamed on its new place, and recorded as two | all of `moving.rs` |
+| An outage is recorded as long as it was, whatever came before and after it | all of `outages.rs` |
 | Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
 | Show confidence, and "غير مؤكد" when evidence is weak | `confidence_grows_with_the_evidence`, `weak_evidence_is_called_uncertain` |
 | Sleep and shutdown are "no data", never an outage | all of `gaps.rs` |
@@ -67,16 +74,22 @@ place was named, how often the place was left open, and how often a wrong one wa
 | Cut for 2 s | 33% | 100% |
 | Cut for 5 or 30 s | 100% | 100% |
 | 40 or 100 ms slower | 100% | 100% |
-| 30% loss for 1 min | 100% | 100% |
-| 10% loss for 2 min | 96% | 100% |
-| 5% loss for 3 min | 84% | 99% |
+| 30% loss for 1 min | 99% | 100% |
+| 10% loss for 2 min | 96% | 99% |
+| 5% loss for 3 min | 84% | 98% |
 | 2% loss for 10 min | 71% | 97% |
 
 The rest was left open or not noticed at all, but almost never put in a wrong place. One ping per
 second is too few to place a cut of a second or two, so only match mode can do that. "High
-confidence" named a wrong place in 2 of about 1,040 incidents in normal mode and in none of about
+confidence" named a wrong place in 4 of about 1,040 incidents in normal mode and in 2 of about
 1,410 in match mode. The test fails if that share ever exceeds 1%. Four simulated days on a healthy
 line with a stray loss in every thousand packets raise no alarm.
+
+An outage of a minute is recorded as 59 to 62 seconds on average, whether the line was fine around
+it, slow, or losing up to 80% of the packets. The worst single result was 10 seconds off.
+
+A weak line takes time to notice. In normal mode, the window speaks of 30% loss after 6 seconds on
+average and of 10% after 12, in match mode after 3 and 7. A cut takes 3 seconds at most.
 
 These are results on a simulated network. A real line can behave in ways the simulation does not
 know.

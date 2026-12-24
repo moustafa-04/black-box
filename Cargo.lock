@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blackbox-core",
  "blackbox-platform",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blackbox-core",
  "windows-sys 0.61.2",

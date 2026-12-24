@@ -1,6 +1,6 @@
 // The few things about Windows that Node cannot do by itself.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -28,19 +28,25 @@ const NATIVE = `
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "FindWindowW")]
+    public static extern IntPtr FindKind(string kind, IntPtr title);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint what, int x, int y, int data, IntPtr extra);
 '@;`;
 /** The app has invisible helper windows too, so only the title tells which one is meant. */
 const find = (title) => `[Native.Api]::FindWindow([IntPtr]::Zero, '${title}')`;
 
 const USER = 'tester';
 const PASSWORD = 'Only-On-A-Throwaway-Machine-1';
+let profile;
 
 /**
  * The scripts of this machine run as administrator. The app must not need that, so it gets an
  * ordinary user of its own. Returns the user's folder.
  */
 export function createUser() {
-  return powershell(`
+  profile = powershell(`
     $password = ConvertTo-SecureString '${PASSWORD}' -AsPlainText -Force
     New-LocalUser -Name ${USER} -Password $password | Out-Null
     Add-LocalGroupMember -SID S-1-5-32-545 -Member ${USER}
@@ -48,6 +54,7 @@ export function createUser() {
     Start-Service seclogon
     ${asUser('cmd.exe', ['/c', 'exit'], true)}
     (Get-CimInstance Win32_UserProfile | Where-Object LocalPath -like '*\\${USER}*').LocalPath`);
+  return profile;
 }
 
 const asUser = (program, args, wait) => `
@@ -60,20 +67,42 @@ const asUser = (program, args, wait) => `
 
 export const run = (program, args = []) => powershell(asUser(program, args, true));
 
-/** Returns after how many milliseconds the window was there, if the program did not end first. */
+/** The command with which Windows starts this program for the ordinary user, if it does. */
+export function startsWithWindows(name) {
+  const answer = join(profile, 'answer.txt');
+  rmSync(answer, { force: true });
+  const script = `
+    $all = Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run -ErrorAction SilentlyContinue
+    Set-Content -Encoding UTF8 -Path '${answer}' -Value $all.'${name}'`;
+  const code = Buffer.from(script, 'utf16le').toString('base64');
+  run('powershell.exe', ['-NoProfile', '-EncodedCommand', code]);
+  return readFileSync(answer, 'utf8').replace('\uFEFF', '').trim();
+}
+
+/** Goes on as soon as the window is there, and leaves the milliseconds until then in `$clock`. */
+const untilVisible = (title) => `
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [Native.Api]::IsWindowVisible(${find(title)})) {
+      if ($clock.Elapsed.TotalSeconds -gt 20) { throw 'there is no window' }
+      Start-Sleep -Milliseconds 10
+    }`;
+
+/** Returns after how many milliseconds the window was there. */
 export function start(program, title) {
   const answer = join(tmpdir(), 'opened.txt');
-  const script = `${NATIVE}
-    ${asUser(program, [], false)}
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    while (-not $process.HasExited -and -not [Native.Api]::IsWindowVisible(${find(title)})) {
-      Start-Sleep -Milliseconds 10
-    }
+  const script = `${NATIVE} ${asUser(program, [], false)} ${untilVisible(title)}
     Set-Content -Path '${answer}' -Value $clock.ElapsedMilliseconds`;
   // The program inherits the output, and reading a pipe would last until the program ends.
   powershell(script, 'ignore');
   return Number(readFileSync(answer, 'utf8'));
 }
+
+/** Starts it the way Windows does at logon, without waiting for a window. */
+export const startInBackground = (program, args) =>
+  powershell(asUser(program, args, false), 'ignore');
+
+export const versionOf = (program) =>
+  powershell(`(Get-Item '${program}').VersionInfo.ProductVersion`);
 
 export const owner = (name) =>
   powershell(`(Get-Process ${name} -IncludeUserName)[0].UserName`).split('\\').pop();
@@ -108,14 +137,72 @@ export const minimize = (title) => show(title, 6);
 export const restore = (title) => show(title, 9);
 export const isMinimized = (title) =>
   powershell(`${NATIVE} [Native.Api]::IsIconic(${find(title)})`) === 'True';
+export const isVisible = (title) =>
+  powershell(`${NATIVE} [Native.Api]::IsWindowVisible(${find(title)})`) === 'True';
 
 /** Asks the window to close, like the button in its corner. */
 export const close = (title) =>
   powershell(`${NATIVE}
     [Native.Api]::PostMessage(${find(title)}, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null`);
 
+/** How many programs with this name belong to the ordinary user. */
 export const count = (name) =>
-  Number(powershell(`@(Get-Process ${name} -ErrorAction SilentlyContinue).Count`));
+  Number(
+    powershell(`@(Get-Process ${name} -IncludeUserName -ErrorAction SilentlyContinue |
+      Where-Object UserName -like '*\\${USER}').Count`),
+  );
+
+/** Finds things on the screen by their names, like a screen reader, and clicks them. */
+const EYES = `${NATIVE}
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  function Look($kinds) {
+    foreach ($kind in $kinds) {
+      $window = [Native.Api]::FindKind($kind, [IntPtr]::Zero)
+      if (-not [Native.Api]::IsWindowVisible($window)) { continue }
+      [Windows.Automation.AutomationElement]::FromHandle($window).FindAll('Descendants',
+        [Windows.Automation.Condition]::TrueCondition) | Where-Object { -not $_.Current.IsOffscreen }
+    }
+  }
+  function Named($kinds, $pattern) {
+    Look $kinds | Where-Object { $_.Current.Name -match $pattern } | Select-Object -First 1
+  }
+  function Click($thing, $down, $up) {
+    $at = $thing.Current.BoundingRectangle
+    [Native.Api]::SetCursorPos($at.X + $at.Width / 2, $at.Y + $at.Height / 2) | Out-Null
+    Start-Sleep -Milliseconds 150
+    $down, $up | ForEach-Object { [Native.Api]::mouse_event($_, 0, 0, 0, [IntPtr]::Zero) }
+  }
+  function LeftClick($thing) { Click $thing 2 4 }
+  function RightClick($thing) { Click $thing 8 16 }`;
+
+/** The icon beside the clock, or behind the arrow there, where Windows puts new ones. */
+const ICON = `${EYES}
+  $places = 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'
+  $mine = '^(الصندوق الأسود|محاكاة):'
+  $icon = Named $places $mine
+  if (-not $icon) {
+    $arrow = Named 'Shell_TrayWnd' 'hidden icons|chevron'
+    if ($arrow) { LeftClick $arrow; Start-Sleep 1; $icon = Named $places $mine }
+  }
+  if (-not $icon) { throw "no icon among: $((Look $places).Current.Name -join '; ')" }`;
+
+/** What appears when the mouse rests on the icon. */
+export const iconSays = () => powershell(`${ICON} $icon.Current.Name`);
+
+/** Clicks the icon, and returns after how many milliseconds the window was there. */
+export const openWithIcon = (title) =>
+  Number(powershell(`${ICON} LeftClick $icon ${untilVisible(title)} $clock.ElapsedMilliseconds`));
+
+const MENU = "'#32768'";
+/** Opens the menu of the icon, and returns what it offers. */
+export const openMenu = () =>
+  powershell(`${ICON} RightClick $icon; Start-Sleep 1; (Look ${MENU}).Current.Name`).split(/\r?\n/);
+
+export const choose = (entry) =>
+  powershell(`${EYES}
+    $entry = Named ${MENU} '^${entry}'
+    if (-not $entry) { throw 'the menu does not offer that' }
+    LeftClick $entry`);
 
 export const kill = (name) => powershell(`Stop-Process -Force -Name ${name}`);
 

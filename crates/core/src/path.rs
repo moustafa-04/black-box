@@ -135,6 +135,10 @@ fn leg(role: Role, ends: &[&StationView]) -> Leg {
     // Nobody can say anything about the game server before there is a game. The link to a device
     // that ignores pings is known to work, because those behind it answer.
     let measured = !ends.is_empty() && (role != Role::Game || !silent);
+    // A game server counts as silent until it answers, but at first it was hardly asked.
+    let asked = ends
+        .iter()
+        .any(|s| role != Role::Game || s.figures.lost >= 3);
     Leg {
         role,
         name,
@@ -150,7 +154,7 @@ fn leg(role: Role, ends: &[&StationView]) -> Leg {
             text_ar::NOT_MEASURED.to_owned()
         },
         value: answer.map(text_ar::reply_time),
-        remark: (silent && !ends.is_empty()).then(|| text_ar::IGNORES_PING.to_owned()),
+        remark: (silent && asked).then(|| text_ar::IGNORES_PING.to_owned()),
         trouble: false,
     }
 }
@@ -350,6 +354,10 @@ mod tests {
         let silent = legs(&world.engine.snapshot());
         assert_eq!(conditions(&silent), [Good, Good, Good, Unknown]);
         assert!(silent[3].remark.is_some());
+
+        let mut world = World::new(7, targets(false, true));
+        world.run(1.0);
+        assert_eq!(super::legs(&world.engine.snapshot())[3].remark, None);
     }
 
     #[test]
