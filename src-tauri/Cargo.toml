@@ -1,0 +1,16 @@
+[package]
+name = "blackbox"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "الصندوق الأسود"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+blackbox-core = { path = "../crates/core" }
+blackbox-platform = { path = "../crates/platform" }
+serde.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"

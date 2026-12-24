@@ -1,0 +1,67 @@
+// Western digits everywhere: in this font they all have the same width, so values do not jitter.
+const plural = new Intl.PluralRules('ar');
+
+type Forms = [one: string, two: string, few: string, many: string];
+
+const SECONDS: Forms = ['ثانية', 'ثانيتان', 'ثوانٍ', 'ثانية'];
+const MINUTES: Forms = ['دقيقة', 'دقيقتان', 'دقائق', 'دقيقة'];
+const HOURS: Forms = ['ساعة', 'ساعتان', 'ساعات', 'ساعة'];
+const DAYS: Forms = ['يوم', 'يومان', 'أيام', 'يومًا'];
+
+function counted(n: number, [one, two, few, many]: Forms): string {
+  switch (plural.select(n)) {
+    case 'one':
+      return one;
+    case 'two':
+      return two;
+    case 'few':
+      return `${n} ${few}`;
+    default:
+      return `${n} ${many}`;
+  }
+}
+
+/** The two largest units, e.g. "3 دقائق و20 ثانية". */
+export function duration(ms: number): string {
+  const total = Math.round(ms / 1000);
+  if (total < 1) return 'أقل من ثانية';
+  const parts: [number, Forms][] = [
+    [Math.floor(total / 86_400), DAYS],
+    [Math.floor(total / 3_600) % 24, HOURS],
+    [Math.floor(total / 60) % 60, MINUTES],
+    [total % 60, SECONDS],
+  ];
+  const first = parts.findIndex(([n]) => n > 0);
+  return parts
+    .slice(first, first + 2)
+    .filter(([n]) => n > 0)
+    .map(([n, forms]) => counted(n, forms))
+    .join(' و');
+}
+
+const time = new Intl.DateTimeFormat('ar-u-nu-latn', {
+  hour: 'numeric',
+  minute: '2-digit',
+  second: '2-digit',
+});
+const date = new Intl.DateTimeFormat('ar-u-nu-latn-ca-gregory', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+});
+
+export const clock = (ts: number) => time.format(ts);
+
+export function day(ts: number, now = Date.now()): string {
+  const midnight = (t: number) => new Date(t).setHours(0, 0, 0, 0);
+  const days = Math.round((midnight(now) - midnight(ts)) / 86_400_000);
+  if (days === 0) return 'اليوم';
+  if (days === 1) return 'أمس';
+  return date.format(ts);
+}
+
+/** Milliseconds with one decimal, or a dash. */
+export const ms = (us: number | null | undefined) => (us == null ? '–' : (us / 1000).toFixed(1));
+
+export const percent = (part: number, whole: number) =>
+  whole === 0 ? '–' : `${((100 * part) / whole).toFixed(1)}%`;

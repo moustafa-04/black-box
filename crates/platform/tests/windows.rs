@@ -12,6 +12,8 @@ use blackbox_core::store::Store;
 use blackbox_platform::Windows;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const NOWHERE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
@@ -80,21 +82,18 @@ fn with_platform<T: Send + 'static>(ask: impl FnOnce(&Windows) -> T + Send + 'st
     receive.recv().unwrap()
 }
 
-#[test]
-fn pings_reach_the_storage_with_fine_times() {
-    let folder = Folder::new("loopback");
+fn all_local() -> [Target; 4] {
     let local = |last| Ipv4Addr::new(127, 0, 0, last);
-    let monitor = start(
-        &folder,
-        &[
-            target(Role::Router, local(1)),
-            target(Role::Provider, local(2)),
-            target(Role::Internet, local(3)),
-            target(Role::Internet, local(4)),
-        ],
-    );
-    wait_for(&monitor, 20, |s| s.snapshot.state == State::Healthy);
-    std::thread::sleep(Duration::from_secs(8));
+    [
+        target(Role::Router, local(1)),
+        target(Role::Provider, local(2)),
+        target(Role::Internet, local(3)),
+        target(Role::Internet, local(4)),
+    ]
+}
+
+/// Every stored ping so far, in microseconds, shortest first.
+fn stored_pings(monitor: &Monitor) -> Vec<u32> {
     let samples = monitor
         .query(|store| store.samples(0, i64::MAX).unwrap())
         .unwrap();
@@ -107,16 +106,53 @@ fn pings_reach_the_storage_with_fine_times() {
         })
         .collect();
     rtts.sort_unstable();
-    let median = rtts[rtts.len() / 2];
     println!(
-        "{} pings, median {median} us, 99% under {} us, worst {} us",
+        "{} pings, median {} us, 99% under {} us, worst {} us",
         rtts.len(),
+        rtts[rtts.len() / 2],
         rtts[rtts.len() * 99 / 100],
         rtts[rtts.len() - 1]
     );
+    rtts
+}
+
+#[test]
+fn pings_reach_the_storage_with_fine_times() {
+    let folder = Folder::new("loopback");
+    let monitor = start(&folder, &all_local());
+    wait_for(&monitor, 20, |s| s.snapshot.state == State::Healthy);
+    std::thread::sleep(Duration::from_secs(8));
+    let rtts = stored_pings(&monitor);
     // 4 + 4 + 2 + 2 probes per second.
     assert!(rtts.len() > 80, "only {} pings", rtts.len());
+    let median = rtts[rtts.len() / 2];
     assert!((1..5_000).contains(&median), "{median} us");
+}
+
+/// A game that keeps every core busy must not look like a slow network.
+#[test]
+fn a_busy_processor_does_not_look_like_lag() {
+    let folder = Folder::new("busy");
+    let busy = Arc::new(AtomicBool::new(true));
+    let cores = std::thread::available_parallelism().unwrap().get();
+    for _ in 0..cores * 2 {
+        let busy = busy.clone();
+        std::thread::spawn(move || {
+            while busy.load(Ordering::Relaxed) {
+                std::hint::spin_loop();
+            }
+        });
+    }
+    let monitor = start(&folder, &all_local());
+    wait_for(&monitor, 20, |s| s.snapshot.state == State::Healthy);
+    std::thread::sleep(Duration::from_secs(10));
+    let status = monitor.status().unwrap();
+    let rtts = stored_pings(&monitor);
+    busy.store(false, Ordering::Relaxed);
+    assert_eq!(status.snapshot.state, State::Healthy, "{status:#?}");
+    assert!(rtts.len() > 100, "only {} pings", rtts.len());
+    let nearly_all = rtts[rtts.len() * 98 / 100];
+    assert!(nearly_all < 10_000, "{nearly_all} us");
 }
 
 #[test]

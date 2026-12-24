@@ -52,7 +52,7 @@ fn wait_for(monitor: &Monitor, seconds: u64, what: impl Fn(&Status) -> bool) -> 
 #[test]
 fn a_first_run_finds_the_route_and_a_second_one_remembers_it() {
     let folder = Folder::new("running");
-    let (mut monitor, network) = start(&folder);
+    let (monitor, network) = start(&folder);
     monitor.set_mode(Mode::Match);
 
     let status = wait_for(&monitor, 15, |s| s.snapshot.state == State::Healthy);

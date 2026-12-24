@@ -12,7 +12,7 @@ use std::net::Ipv4Addr;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -95,10 +95,10 @@ pub struct Status {
 }
 
 /// The running monitor. Dropping it stops the measurements and stores what is left.
-#[derive(Debug)]
 pub struct Monitor {
     events: Sender<Event>,
-    thread: Option<JoinHandle<()>>,
+    platform: Arc<dyn Platform>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Monitor {
@@ -106,14 +106,15 @@ impl Monitor {
         let (events, inbox) = channel();
         let platform = Arc::new(platform(Events(events.clone())));
         let folder = folder.to_owned();
-        let own = events.clone();
+        let (own_platform, own_events) = (platform.clone(), events.clone());
         let thread = Builder::new()
             .name("monitor".into())
-            .spawn(move || supervise(&platform, &own, &inbox, &folder))
+            .spawn(move || supervise(&own_platform, &own_events, &inbox, &folder))
             .expect("the system can start a thread");
         Monitor {
             events,
-            thread: Some(thread),
+            platform,
+            thread: Mutex::new(Some(thread)),
         }
     }
 
@@ -150,8 +151,14 @@ impl Monitor {
         wait.recv_timeout(Duration::from_secs(10)).ok()
     }
 
-    pub fn stop(&mut self) {
-        if let Some(thread) = self.thread.take() {
+    /// Whether a device answers pings, for one the user adds by its address.
+    pub fn answers(&self, address: Ipv4Addr) -> bool {
+        (0..3).any(|_| matches!(self.platform.echo(address, None, 1_000), Echo::Reply { .. }))
+    }
+
+    pub fn stop(&self) {
+        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = thread {
             let _ = self.events.send(Event::Quit);
             let _ = thread.join();
         }

@@ -147,6 +147,20 @@ fn a_silent_hop_with_healthy_later_hops_is_ignoring_ping() {
 }
 
 #[test]
+fn a_hop_that_is_silent_from_the_start_is_never_said_to_skip_pings() {
+    let mut world = World::new(12, targets(false, false));
+    world.net.faults.push(Fault::IgnoresPing(Role::Provider));
+    for _ in 0..60 {
+        world.run(0.5);
+        let notes = world.engine.snapshot().notes;
+        assert!(
+            matches!(notes[..], [] | [Note::IgnoresPing { .. }]),
+            "{notes:#?}"
+        );
+    }
+}
+
+#[test]
 fn a_hop_that_only_neglects_pings_is_not_a_fault_either() {
     for fault in [
         Fault::SkipsPings(Role::Router, 0.4),

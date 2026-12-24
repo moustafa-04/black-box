@@ -1,0 +1,94 @@
+:root {
+  color-scheme: dark;
+  --ground: #0d1013;
+  --raised: #14181c;
+  --line: #20262c;
+  --edge: #37414a;
+  --text: #e9edf0;
+  --muted: #9aa6b1;
+  --good: #4fd18f;
+  --doubt: #f3c54e;
+  --bad: #ff7462;
+  font-family: 'IBM Plex Sans Arabic', 'Segoe UI', sans-serif;
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--text);
+  background: var(--ground);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  cursor: default;
+}
+
+h2 {
+  margin: 0;
+  font-size: 1.1875rem;
+  font-weight: 600;
+}
+
+button,
+input,
+select {
+  height: 2.375rem;
+  padding-inline: 0.875rem;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: 0.9375rem;
+}
+
+button {
+  transition: background-color 120ms ease-out;
+
+  &:hover:not(:disabled) {
+    background: #ffffff12;
+  }
+}
+
+.primary {
+  border-color: var(--text);
+  color: var(--ground);
+  background: var(--text);
+  font-weight: 600;
+
+  &:hover:not(:disabled) {
+    background: #cfd6db;
+  }
+}
+
+.plain {
+  border-color: transparent;
+  color: var(--muted);
+}
+
+input[type='checkbox'] {
+  width: 1.05rem;
+  height: 1.05rem;
+  accent-color: var(--text);
+}
+
+select option {
+  background: var(--raised);
+}
+
+:disabled {
+  opacity: 0.5;
+}
+
+:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

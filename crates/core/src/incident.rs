@@ -28,6 +28,13 @@ pub struct Incident {
     pub hint: Option<Hint>,
 }
 
+impl Incident {
+    /// What the user is told about it, apart from the numbers.
+    fn statement(&self) -> (FaultKind, Vec<Segment>, Level) {
+        (self.kind, self.segments.clone(), self.level)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     /// Insert or replace.
@@ -69,6 +76,7 @@ impl Tracker {
 
     pub fn update(&mut self, now: Now, active: Option<&Finding>, over: &[Finding]) -> Vec<Change> {
         let mut changes = Vec::new();
+        let said = self.open.as_ref().map(|o| o.incident.statement());
         for finding in over {
             match &mut self.open {
                 Some(open) => absorb(open, finding, now),
@@ -87,7 +95,8 @@ impl Tracker {
                 if let Some(open) = &mut self.open {
                     absorb(open, finding, now);
                     open.quiet_since = None;
-                    if now.mono - open.written >= REFRESH_MS {
+                    let changed = said.is_some_and(|said| said != open.incident.statement());
+                    if changed || now.mono - open.written >= REFRESH_MS {
                         open.written = now.mono;
                         changes.push(Change::Write(open.incident.clone()));
                     }
@@ -271,6 +280,24 @@ mod tests {
         );
         t.update(at(60), Some(&finding(0, 60, CABLE, 0.97)), &[]);
         assert_eq!(t.current().unwrap().segments, CABLE);
+    }
+
+    #[test]
+    fn what_is_said_about_a_running_incident_is_stored_at_once() {
+        let mut t = Tracker::default();
+        t.update(at(3), Some(&finding(0, 3, CABLE, 0.9)), &[]);
+        let same = t.update(at(4), Some(&finding(0, 4, CABLE, 0.9)), &[]);
+        assert!(same.is_empty(), "{same:?}");
+        let outage = Finding {
+            kind: FaultKind::Outage,
+            ..finding(0, 5, CABLE, 0.99)
+        };
+        let changes = t.update(at(5), Some(&outage), &[]);
+        let [Change::Write(incident)] = &changes[..] else {
+            panic!("expected one change, got {changes:?}");
+        };
+        assert_eq!(incident.kind, FaultKind::Outage);
+        assert_eq!(incident.level, Level::High);
     }
 
     #[test]

@@ -94,6 +94,15 @@ pub struct StationView {
     pub down: bool,
 }
 
+/// The latest name lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum DnsView {
+    Unchecked,
+    Works { rtt_us: u32 },
+    Fails,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
     pub at: i64,
@@ -102,8 +111,7 @@ pub struct Snapshot {
     pub finding: Option<FindingView>,
     pub notes: Vec<Note>,
     pub stations: Vec<StationView>,
-    /// Last lookup: time in microseconds, or `None` if it failed.
-    pub dns: Option<Option<u32>>,
+    pub dns: DnsView,
     pub link: LinkInfo,
     /// The PC now uses a different router than the one that was set up.
     pub gateway_changed: bool,
@@ -435,7 +443,11 @@ impl Engine {
                     down: s.lost_in_row >= 3,
                 })
                 .collect(),
-            dns: self.dns.last,
+            dns: match self.dns.last {
+                None => DnsView::Unchecked,
+                Some(Some(rtt_us)) => DnsView::Works { rtt_us },
+                Some(None) => DnsView::Fails,
+            },
             link: self.link,
             gateway_changed: matches!(
                 (router, self.link.gateway),

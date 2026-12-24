@@ -546,9 +546,12 @@ impl Search<'_> {
             }
             let lost = station.window.counts(Kind::Loss, from, self.horizon);
             let late = station.window.counts(Kind::Late, from, self.horizon);
-            if station.silent || (lost.total >= 5 && lost.bad == lost.total) {
+            // Silent from the start, but it is too early to tell which of the two it is.
+            let never_answered = lost.bad == lost.total;
+            if station.silent || (never_answered && lost.total >= 5) {
                 notes.push(Note::IgnoresPing { target: station.id });
             } else if active.is_none()
+                && !never_answered
                 && [lost, late]
                     .iter()
                     .any(|c| c.bad >= 3 && c.bad * 10 >= c.total)

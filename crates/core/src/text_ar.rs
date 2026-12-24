@@ -4,6 +4,7 @@ use crate::diagnosis::{FaultKind, Hint, Level, Note, Segment};
 use crate::engine::{FindingView, Snapshot, State};
 use crate::incident::Incident;
 use crate::model::{GapReason, LinkState, Role, TargetId};
+use crate::store::{self, Store};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -23,9 +24,15 @@ pub struct Headline {
     pub tone: Tone,
 }
 
-/// Keeps a name in Latin letters from disturbing the order of the Arabic text around it.
+/// Keeps a Latin name or a number with its unit from changing its order inside Arabic text.
 pub fn isolate(text: &str) -> String {
-    format!("\u{2068}{text}\u{2069}")
+    // A number alone has no direction of its own, so it is told: left to right.
+    let start = if text.starts_with(|c: char| c.is_ascii_digit()) {
+        '\u{2066}'
+    } else {
+        '\u{2068}'
+    };
+    format!("{start}{text}\u{2069}")
 }
 
 pub fn headline(snapshot: &Snapshot) -> Headline {
@@ -40,7 +47,7 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
             Tone::Bad,
             vec![match snapshot.link.state {
                 LinkState::NoGateway => "جهازك متصل، لكنه لم يحصل على عنوان من الراوتر.",
-                _ => "الكبل مفصول أو الواي فاي مطفأ.",
+                _ => "الكبل مفصول، أو الراوتر مطفأ، أو الواي فاي متوقف.",
             }
             .to_owned()],
         ),
@@ -54,7 +61,7 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
         (State::Healthy, _) => (
             "ممتاز".to_owned(),
             Tone::Good,
-            vec!["كل الأجهزة على الطريق ترد بشكل طبيعي.".to_owned()],
+            vec!["الطريق سليم من جهازك إلى الإنترنت.".to_owned()],
         ),
         _ => (
             "جاري القياس".to_owned(),
@@ -174,17 +181,21 @@ fn doubt(finding: &FindingView) -> Vec<String> {
 
 fn slow(finding: &FindingView) -> String {
     match finding.added_ms {
-        Some(ms) if ms >= 1.0 => format!("الرد أبطأ من المعتاد بنحو {} ms.", ms.round()),
+        Some(added) if added >= 1.0 => format!("الرد أبطأ من المعتاد بنحو {}.", ms(added)),
         _ => "الرد أبطأ من المعتاد.".to_owned(),
     }
 }
 
 fn percent(value: f64) -> String {
-    if value < 9.95 {
+    isolate(&if value < 9.95 {
         format!("{value:.1}%")
     } else {
         format!("{value:.0}%")
-    }
+    })
+}
+
+fn ms(value: f64) -> String {
+    isolate(&format!("{} ms", value.round()))
 }
 
 fn note(note: &Note, name: impl Fn(TargetId) -> String) -> String {
@@ -221,7 +232,7 @@ pub fn incident(incident: &Incident) -> String {
         FaultKind::Outage => "انقطاع".to_owned(),
         FaultKind::Loss => format!("فقد حزم حتى {}", percent(incident.loss_pct)),
         FaultKind::LargeLoss => format!("فقد حزم كبيرة حتى {}", percent(incident.loss_pct)),
-        FaultKind::Delay => format!("بطء بنحو {} ms", incident.added_ms.round()),
+        FaultKind::Delay => format!("بطء بنحو {}", ms(incident.added_ms)),
         FaultKind::Dns => return "أسماء المواقع لا تُفتح (DNS)".to_owned(),
     };
     match (&incident.segments[..], incident.level) {
@@ -237,6 +248,40 @@ pub fn gap(reason: GapReason) -> &'static str {
         GapReason::Paused => "لا توجد بيانات: الجهاز كان متوقفًا",
         GapReason::ClockChange => "لا توجد بيانات: تغيّر وقت الجهاز",
     }
+}
+
+/// One line in the list of events: an incident, or a period without data.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EventRow {
+    pub start: i64,
+    pub end: Option<i64>,
+    pub text: String,
+    /// `None` for a period without data.
+    pub level: Option<Level>,
+}
+
+/// The latest events, newest first.
+pub fn events(store: &Store, limit: u32) -> store::Result<Vec<EventRow>> {
+    let incidents = store.incidents(limit)?;
+    let gaps = store.gaps(limit)?;
+    let mut rows: Vec<EventRow> = incidents
+        .iter()
+        .map(|i| EventRow {
+            start: i.start,
+            end: i.end,
+            text: incident(i),
+            level: Some(i.level),
+        })
+        .chain(gaps.iter().map(|g| EventRow {
+            start: g.start,
+            end: Some(g.end),
+            text: gap(g.reason).to_owned(),
+            level: None,
+        }))
+        .collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.start));
+    rows.truncate(limit as usize);
+    Ok(rows)
 }
 
 pub fn level(level: Level) -> &'static str {

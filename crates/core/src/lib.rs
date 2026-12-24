@@ -7,6 +7,7 @@ pub mod engine;
 pub mod incident;
 pub mod logfile;
 pub mod model;
+pub mod report;
 pub mod route;
 pub mod runner;
 pub mod schedule;
