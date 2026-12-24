@@ -8,20 +8,42 @@ export function powershell(script) {
   return execFileSync('powershell.exe', args, { encoding: 'utf8' }).trim();
 }
 
+const USER = 'tester';
+const PASSWORD = 'Only-On-A-Throwaway-Machine-1';
+
 /**
- * Starts a program the way an ordinary user does: without the runner's administrator rights.
- * Its web view listens on a port, so that a script can look at the page.
+ * The scripts of this machine run as administrator. The app must not need that, so it gets an
+ * ordinary user of its own. Returns the user's folder.
  */
-export function startWithoutAdmin(program, port) {
+export function createUser() {
   return powershell(`
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=${port}'
-    $launcher = Join-Path $env:TEMP 'start-app.cmd'
-    Set-Content -Path $launcher -Encoding oem -Value '@start "" "%APP_TO_START%"'
-    $env:APP_TO_START = '${program}'
-    runas /trustlevel:0x20000 "$launcher"
-    "runas ended with $LASTEXITCODE"
-  `);
+    $password = ConvertTo-SecureString '${PASSWORD}' -AsPlainText -Force
+    New-LocalUser -Name ${USER} -Password $password | Out-Null
+    Add-LocalGroupMember -SID S-1-5-32-545 -Member ${USER}
+    Set-Service seclogon -StartupType Manual
+    Start-Service seclogon
+    ${asUser('cmd.exe', ['/c', 'exit'], true)}
+    (Get-CimInstance Win32_UserProfile | Where-Object LocalPath -like '*\\${USER}*').LocalPath`);
 }
+
+const asUser = (program, args, wait) => `
+    $credential = New-Object Management.Automation.PSCredential '${USER}',
+      (ConvertTo-SecureString '${PASSWORD}' -AsPlainText -Force)
+    $process = Start-Process -PassThru -Credential $credential -LoadUserProfile \`
+      -WorkingDirectory $env:PUBLIC -FilePath '${program}' \`
+      ${args.length ? `-ArgumentList ${args.map((a) => `'${a}'`).join(', ')}` : ''}
+    ${wait ? '$process.WaitForExit(60000) | Out-Null' : ''}`;
+
+export const run = (program, args = []) => powershell(asUser(program, args, true));
+export const start = (program) => powershell(asUser(program, [], false));
+
+export const owner = (name) =>
+  powershell(`(Get-Process ${name} -IncludeUserName)[0].UserName`).split('\\').pop();
+
+/** Lets a script look at the page: every web view of the ordinary user listens on this port. */
+export const openWebViews = (port) =>
+  powershell(`[Environment]::SetEnvironmentVariable(
+    'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', '--remote-debugging-port=${port}', 'Machine')`);
 
 /** Everything that may explain why the app did not start. */
 export const processes = () =>
@@ -39,20 +61,9 @@ const NATIVE = `
   Add-Type -Namespace Native -Name Api -MemberDefinition @'
     [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
     [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr process);
-    [DllImport("advapi32.dll", SetLastError = true)]
-    public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-    [DllImport("advapi32.dll", SetLastError = true)]
-    public static extern bool GetTokenInformation(
-      IntPtr token, int kind, out int value, int size, out int needed);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
 '@;`;
-
-export const isElevated = (name) =>
-  powershell(`${NATIVE}
-    $token = [IntPtr]::Zero; $value = 0; $needed = 0
-    [Native.Api]::OpenProcessToken((Get-Process ${name})[0].Handle, 8, [ref]$token) | Out-Null
-    [Native.Api]::GetTokenInformation($token, 20, [ref]$value, 4, [ref]$needed) | Out-Null
-    $value`) !== '0';
 
 export const freeze = (name, seconds) =>
   powershell(`${NATIVE}
@@ -66,6 +77,9 @@ const show = (name, command) =>
     [Native.Api]::ShowWindow((Get-Process ${name})[0].MainWindowHandle, ${command}) | Out-Null`);
 export const minimize = (name) => show(name, 6);
 export const restore = (name) => show(name, 9);
+export const isMinimized = (name) =>
+  powershell(`${NATIVE}
+    [Native.Api]::IsIconic((Get-Process ${name})[0].MainWindowHandle)`) === 'True';
 
 export const count = (name) =>
   Number(powershell(`@(Get-Process ${name} -ErrorAction SilentlyContinue).Count`));

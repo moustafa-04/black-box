@@ -1,8 +1,7 @@
 // Installs the finished app on a real Windows and uses it the way a person would.
 //   node e2e/try.mjs <installer.exe> <folder for pictures>
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -12,25 +11,26 @@ import * as windows from './windows.mjs';
 const [installer, pictures] = process.argv.slice(2).map((p) => resolve(p));
 const NAME = 'الصندوق الأسود';
 const PORT = 9222;
-const home = join(process.env.LOCALAPPDATA, NAME);
+const profile = windows.createUser();
+const home = join(profile, 'AppData/Local', NAME);
 const program = join(home, 'blackbox.exe');
-const data = join(process.env.LOCALAPPDATA, 'net.blackbox.desktop');
-const startMenu = join(process.env.APPDATA, 'Microsoft/Windows/Start Menu/Programs');
+const data = join(profile, 'AppData/Local/net.blackbox.desktop');
+const startMenu = join(profile, 'AppData/Roaming/Microsoft/Windows/Start Menu/Programs');
 mkdirSync(pictures, { recursive: true });
+windows.openWebViews(PORT);
 
 const step = (text) => console.log(`\n== ${text}`);
 
 let browser;
 /** Starts the app and connects to the page inside its window. */
 async function start() {
-  const launched = windows.startWithoutAdmin(program, PORT);
+  windows.start(program);
   for (let i = 0; ; i++) {
     try {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
       break;
     } catch (error) {
       if (i > 60) {
-        console.log(launched);
         console.log(windows.processes());
         const log = join(data, 'blackbox.log');
         console.log(existsSync(log) ? readFileSync(log, 'utf8') : 'it wrote no log');
@@ -92,8 +92,10 @@ function useLocalRoute() {
 }
 
 step('install');
+const setup = join(process.env.PUBLIC, 'setup.exe');
+copyFileSync(installer, setup);
 const began = Date.now();
-assert.equal(spawnSync(installer, ['/S']).status, 0);
+windows.run(setup, ['/S']);
 console.log(`took ${((Date.now() - began) / 1_000).toFixed(1)} s`);
 console.log(readdirSync(home));
 assert(existsSync(program), 'the program is not where it should be');
@@ -101,7 +103,7 @@ assert(existsSync(join(startMenu, `${NAME}.lnk`)), 'there is no entry in the sta
 
 step('first start');
 let page = await start();
-assert.equal(windows.isElevated('blackbox'), false, 'it runs with administrator rights');
+assert.equal(windows.owner('blackbox'), 'tester');
 await sleep(2_000);
 windows.photograph(join(pictures, '1-first-start.png'));
 console.log(await headline(page));
@@ -111,10 +113,11 @@ await page.screenshot({ path: join(pictures, '2-pings-blocked.png'), fullPage: t
 assert.deepEqual(await events(page), []);
 
 step('starting it twice shows the same window');
-const second = spawn(program);
-const code = await Promise.race([new Promise((r) => second.on('exit', r)), sleep(5_000, 'late')]);
-assert.equal(code, 0, 'the second start did not end by itself');
+windows.minimize('blackbox');
+windows.start(program);
+await sleep(3_000);
 assert.equal(windows.count('blackbox'), 1);
+assert.equal(windows.isMinimized('blackbox'), false, 'the window did not come back');
 
 step('killed, and started on a route that answers');
 await stop(windows.kill);
@@ -171,7 +174,7 @@ await stop(windows.close);
 step('uninstall');
 const uninstaller = join(home, 'uninstall.exe');
 // The uninstaller moves itself away first, so it returns before it is done.
-spawnSync(uninstaller, ['/S']);
+windows.run(uninstaller, ['/S']);
 for (let i = 0; existsSync(program); i++) {
   assert(i < 50, 'the program is still there');
   await sleep(200);
