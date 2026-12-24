@@ -1,0 +1,73 @@
+# How a verdict is reached
+
+The app pings every device on the way at the same time and asks one question: which single fault
+explains best what came back? The code is in `crates/core/src/diagnosis.rs`.
+
+```
+PC ──► router ──► (middle router) ──► provider's device ──► internet ──► game server
+```
+
+A fault in one link affects everything behind it, so the place follows from *who* is affected.
+Every possible place is a hypothesis. Lost and late replies change its probability, and the
+probability of the best one is the confidence that the user sees:
+
+| Shown as | Needs |
+|---|---|
+| ثقة عالية | 98% and at least 5 bad results |
+| ثقة متوسطة | 94% and at least 3 bad results |
+| غير مؤكد | anything less |
+
+Nothing is said before at least 3 bad results, 100 ms apart. Until it is 95% certain that there is
+a fault at all, the headline itself is "غير مؤكد". Windows from 6 seconds to 15 minutes are judged
+side by side, so a short cut and a weak trickle are both found.
+
+## Every rule and its tests
+
+The tests run the real engine against a simulated network in virtual time. They are in
+`crates/core/tests`.
+
+| Rule | Test |
+|---|---|
+| Router bad: between the PC and the router | `router_bad_means_the_problem_is_between_pc_and_router` |
+| Router fine, the rest bad: cable or intermediate router | `router_fine_and_the_rest_bad_means_cable_or_intermediate_router`, `a_visible_intermediate_router_separates_it_from_the_cable` |
+| Router and MikroTik fine, internet bad: the provider | `router_and_provider_fine_but_internet_bad_means_the_provider`, `one_public_server_in_trouble_is_not_the_providers_fault` |
+| Only the game bad: its server or the route to it | `everything_fine_except_the_game_means_the_game_server_or_its_route` |
+| A hop that is silent while later hops are healthy ignores pings | `a_silent_hop_with_healthy_later_hops_is_ignoring_ping`, `a_hop_that_is_silent_from_the_start_is_never_said_to_skip_pings`, `a_hop_that_only_neglects_pings_is_not_a_fault_either`, `a_fault_next_to_a_silent_hop_is_reported_without_guessing_the_side` |
+| A game server that does not answer pings is not lag | `a_game_server_that_never_answers_pings_is_not_lag` |
+| Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
+| Show confidence, and "غير مؤكد" when evidence is weak | `confidence_grows_with_the_evidence`, `weak_evidence_is_called_uncertain` |
+| Sleep and shutdown are "no data", never an outage | all of `gaps.rs` |
+| Normal mode: every target once per second, DNS every 30 s | `normal_mode_probes_every_target_once_per_second`, `dns_is_checked_every_thirty_seconds` |
+| Match mode: 4 per second near, 2 per second far | `match_mode_probes_the_near_path_four_times_and_the_internet_twice` |
+| In parallel | `waiting_for_one_target_does_not_hold_up_the_others` |
+| Raw data for 7 days, minute summaries for a year | `raw_data_lives_seven_days_and_summaries_one_year` |
+
+## How often it is right
+
+`calibration.rs` runs 144 random faults of each kind in each mode and counts how often the right
+place was named, how often the place was left open, and how often a wrong one was named.
+
+| Fault | Right, normal mode | Right, match mode |
+|---|---|---|
+| Cut for 5 or 30 s | 100% | 100% |
+| 40 or 100 ms slower | 100% | 100% |
+| 30% loss for 1 min | 100% | 100% |
+| 10% loss for 2 min | 96% | 100% |
+| 5% loss for 3 min | 84% | 99% |
+| 2% loss for 10 min | 71% | 97% |
+
+The rest was almost always left open. "High confidence" named a wrong place in 2 of about 990
+incidents in normal mode and in none of about 1,190 in match mode. The test fails if that share
+ever exceeds 1%. Four simulated days on a healthy line with a stray loss in every thousand packets
+raise no alarm.
+
+These are results on a simulated network. A real line can behave in ways the simulation does not
+know.
+
+## What it cannot know
+
+- An intermediate router that only passes traffic through, like a switch, does not show up on the
+  route. A fault there looks exactly like a fault in the cable.
+- Other devices at home can fill the line. That looks similar to a weak cable, but it usually makes
+  replies slower before it loses them. The app says which of the two it resembles.
+- Pings show that a packet or its answer was lost, not on which of the two ways.

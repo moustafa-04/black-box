@@ -10,13 +10,24 @@ export function powershell(script) {
 
 /** Starts a program the way an ordinary user does: without the runner's administrator rights. */
 export function startWithoutAdmin(program) {
-  powershell(`
+  return powershell(`
     $launcher = Join-Path $env:TEMP 'start-app.cmd'
     Set-Content -Path $launcher -Encoding oem -Value '@start "" "%APP_TO_START%"'
     $env:APP_TO_START = '${program}'
-    runas /trustlevel:0x20000 "$launcher" | Out-Null
+    runas /trustlevel:0x20000 "$launcher"
+    "runas ended with $LASTEXITCODE"
   `);
 }
+
+/** Everything that may explain why the app did not start. */
+export const processes = () =>
+  powershell(`
+    Get-CimInstance Win32_Process |
+      Where-Object { $_.Name -match 'blackbox|webview|cmd|runas|WerFault' } |
+      ForEach-Object { "$($_.ProcessId) $($_.Name): $($_.CommandLine)" }
+    Get-WinEvent -ErrorAction SilentlyContinue -MaxEvents 5 -FilterHashtable @{
+      LogName = 'Application'; Level = 1, 2; StartTime = (Get-Date).AddMinutes(-5)
+    } | ForEach-Object Message`);
 
 const NATIVE = `
   Add-Type -Namespace Native -Name Api -MemberDefinition @'

@@ -23,13 +23,20 @@ const step = (text) => console.log(`\n== ${text}`);
 let browser;
 /** Starts the app and connects to the page inside its window. */
 async function start() {
-  windows.startWithoutAdmin(program);
+  const launched = windows.startWithoutAdmin(program);
   for (let i = 0; ; i++) {
     try {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
       break;
     } catch (error) {
-      if (i > 100) throw error;
+      if (i > 60) {
+        console.log(launched);
+        console.log(windows.processes());
+        const log = join(data, 'blackbox.log');
+        console.log(existsSync(log) ? readFileSync(log, 'utf8') : 'it wrote no log');
+        windows.photograph(join(pictures, 'did-not-start.png'));
+        throw error;
+      }
       await sleep(200);
     }
   }

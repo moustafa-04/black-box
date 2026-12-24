@@ -1,0 +1,42 @@
+# Installs a finished installer on a real Windows and uses the app like a person would.
+name: Try the installer
+
+on:
+  workflow_call:
+    inputs:
+      run:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Number of the run that built the installer
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  try:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: installer
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - run: npm ci --prefix e2e --no-audit --no-fund
+      - run: node e2e/try.mjs (Get-Item installer/*.exe).FullName pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures
+          path: pictures
+          if-no-files-found: ignore
