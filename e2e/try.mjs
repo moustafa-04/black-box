@@ -210,16 +210,18 @@ async function kill() {
   await until('it is gone', 5, isGone);
 }
 
-const startDesktop = () => {
-  const way = windows.startDesktop((failed) =>
-    windows.photograph(join(pictures, `no-desktop-${failed.replaceAll(' ', '-')}.png`)),
-  );
-  console.log(`started ${way}, its rights: ${windows.rights('explorer')}`);
-};
-await step('an ordinary desktop', () => {
+const startDesktop = () =>
+  windows.startDesktop((way, how) => {
+    console.log(`-- ${way}: ${how}`);
+    windows.photograph(join(pictures, `desktop-${count}-${way.replaceAll(' ', '-')}.png`));
+  });
+await step('an ordinary desktop', async () => {
   console.log(windows.describe());
+  for (let i = 0; i < 4; i++) {
+    console.log(windows.desktop());
+    await sleep(4_000);
+  }
   startDesktop();
-  windows.photograph(join(pictures, 'desktop.png'));
 });
 
 let known = 0;

@@ -82,72 +82,117 @@ export const describe = () =>
     $all = Get-Process | Where-Object SessionId -eq $session
     "session $($session): $(($all.Name | Sort-Object -Unique) -join ', ')"`);
 
+const RIGHTS = `
+  Add-Type -Namespace Native -Name Rights -MemberDefinition @'
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr OpenProcess(uint access, bool inherit, int id);
+    [DllImport("advapi32.dll")]
+    public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll")]
+    public static extern bool GetTokenInformation(
+      IntPtr token, int what, IntPtr result, int size, out int needed);
+'@
+  function Rights($id) {
+    $process = [Native.Rights]::OpenProcess(0x1000, $false, $id)
+    $token = [IntPtr]::Zero; $needed = 0
+    [Native.Rights]::OpenProcessToken($process, 8, [ref] $token) | Out-Null
+    $label = [Runtime.InteropServices.Marshal]::AllocHGlobal(256)
+    if (-not [Native.Rights]::GetTokenInformation($token, 25, $label, 256, [ref] $needed)) {
+      return 'secret'
+    }
+    $sid = [Runtime.InteropServices.Marshal]::ReadIntPtr($label)
+    $level = (New-Object Security.Principal.SecurityIdentifier $sid).Value
+    switch ($level) {
+      'S-1-16-8192' { 'ordinary' }
+      'S-1-16-12288' { 'administrator' }
+      default { $level }
+    }
+  }`;
+
+/** Who runs the desktop with which rights, and whether there is a taskbar. */
+export const desktop = () =>
+  powershell(`${NATIVE} ${RIGHTS}
+    $taskbar = [Native.Api]::FindKind('Shell_TrayWnd', [IntPtr]::Zero)
+    $all = @(Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue | ForEach-Object {
+      "$($_.Id) of $($_.UserName) since $($_.StartTime.ToString('T')), rights: $(Rights $_.Id)" })
+    "$(Get-Date -Format T) taskbar: $([Native.Api]::IsWindowVisible($taskbar)), " +
+      "explorer: $(if ($all) { $all -join '; ' } else { 'none' })"`);
+
 const DESKTOP = 'C:\\Windows\\explorer.exe';
 /**
  * The machines of GitHub have no desktop. The one that gets started here must not run as
  * administrator, because Windows lets no ordinary program talk to such a one.
  */
 const WAYS = {
-  'with fewer rights': `cmd.exe /c "runas.exe /trustlevel:0x20000 /machine:amd64 ${DESKTOP}"`,
-  'as the ordinary user': asUser(DESKTOP, [], false),
+  'by a task': `
+      $me = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+      $settings = New-ScheduledTaskSettingsSet -Priority 5
+      $action = New-ScheduledTaskAction -Execute ${DESKTOP}
+      Register-ScheduledTask desktop -Force -Action $action -Principal $me -Settings $settings
+      Start-ScheduledTask desktop`,
   'as administrator': `Start-Process ${DESKTOP}`,
+  'as the ordinary user': asUser(DESKTOP, [], false),
+  'with fewer rights': `cmd.exe /c "runas.exe /trustlevel:0x20000 /machine:amd64 ${DESKTOP}"`,
 };
 let ways = Object.keys(WAYS);
 
-/** Starts the desktop, anew if there is one. Returns how. */
-export function startDesktop(photographFailure) {
+/** Starts the desktop, anew if there is one, so that it takes the icons of the ordinary user. */
+export function startDesktop(report) {
   for (const way of ways) {
-    // What it starts inherits the output, and reading a pipe would last until that ends.
-    powershell(
-      `$logon = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
-      Set-ItemProperty $logon Shell explorer.exe
-      Set-ItemProperty $logon AutoRestartShell 0
-      Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
-      Start-Sleep 2
-      ${WAYS[way]}`,
-      'ignore',
-    );
-    const isThere = powershell(`${NATIVE}
-      $clock = [Diagnostics.Stopwatch]::StartNew()
-      do {
-        Start-Sleep -Milliseconds 200
-        $taskbar = [Native.Api]::FindKind('Shell_TrayWnd', [IntPtr]::Zero)
-        $isThere = [Native.Api]::IsWindowVisible($taskbar)
-      } until ($isThere -or $clock.Elapsed.TotalSeconds -gt 20)
-      Start-Sleep 3
-      $isThere`);
-    if (isThere === 'True') {
-      ways = [way];
-      return way;
+    let seen;
+    try {
+      seen = takesIcons(way);
+    } catch (error) {
+      seen = error;
     }
-    photographFailure(way);
+    report(way, `${desktop()}\n${seen}`);
+    if (seen === 'a small icon') {
+      ways = [way];
+      return;
+    }
   }
-  throw new Error('there is no taskbar');
+  throw new Error('there is no taskbar for the icons of the ordinary user');
 }
 
-/** With whose rights a program runs. */
-export function rights(name) {
-  const level = powershell(`
-    Add-Type -Namespace Native -Name Rights -MemberDefinition @'
-      [DllImport("kernel32.dll")]
-      public static extern IntPtr OpenProcess(uint access, bool inherit, int id);
-      [DllImport("advapi32.dll")]
-      public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
-      [DllImport("advapi32.dll")]
-      public static extern bool GetTokenInformation(
-        IntPtr token, int what, IntPtr result, int size, out int needed);
-'@
-    $process = [Native.Rights]::OpenProcess(0x1000, $false, (Get-Process ${name})[0].Id)
-    $token = [IntPtr]::Zero; $needed = 0
-    [Native.Rights]::OpenProcessToken($process, 8, [ref] $token) | Out-Null
-    $label = [Runtime.InteropServices.Marshal]::AllocHGlobal(256)
-    if (-not [Native.Rights]::GetTokenInformation($token, 25, $label, 256, [ref] $needed)) {
-      throw 'its rights are a secret'
-    }
-    $sid = [Runtime.InteropServices.Marshal]::ReadIntPtr($label)
-    (New-Object Security.Principal.SecurityIdentifier $sid).Value`);
-  return { 'S-1-16-8192': 'ordinary', 'S-1-16-12288': 'administrator' }[level] ?? level;
+/** Returns what is beside the clock after an ordinary program has shown its icon. */
+function takesIcons(way) {
+  // What it starts inherits the output, and reading a pipe would last until that ends.
+  powershell(
+    `$logon = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'
+    Set-ItemProperty $logon Shell explorer.exe
+    Set-ItemProperty $logon AutoRestartShell 0
+    Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep 2
+    ${WAYS[way]}`,
+    'ignore',
+  );
+  powershell(`${NATIVE}
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+      Start-Sleep -Milliseconds 200
+      $taskbar = [Native.Api]::FindKind('Shell_TrayWnd', [IntPtr]::Zero)
+    } until ([Native.Api]::IsWindowVisible($taskbar) -or $clock.Elapsed.TotalSeconds -gt 20)
+    Start-Sleep 5`);
+  const args = ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', SMALL_ICON];
+  powershell(`${asUser('powershell.exe', args, false)} Start-Sleep 6`, 'ignore');
+  return powershell(`${seek('^a small icon$')}
+    if ($none) { $none } else { $icon.Current.Name }`);
 }
+
+/** A program that shows an icon for a while, to tell a bad taskbar from a bad app. */
+const SMALL_ICON = Buffer.from(
+  `Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $icon = New-Object Windows.Forms.NotifyIcon
+  $icon.Icon = [Drawing.SystemIcons]::Information
+  $icon.Text = 'a small icon'
+  $icon.Visible = $true
+  $end = New-Object Windows.Forms.Timer
+  $end.Interval = 20000
+  $end.add_Tick({ $icon.Dispose(); [Windows.Forms.Application]::Exit() })
+  $end.Start()
+  [Windows.Forms.Application]::Run()`,
+  'utf16le',
+).toString('base64');
 
 /** The command with which Windows starts this program for the ordinary user, if it does. */
 export function startsWithWindows(name) {
@@ -273,15 +318,16 @@ const EYES = `${NATIVE}
   function RightClick($thing) { Click $thing 8 16 }`;
 
 /** The icon beside the clock, or behind the arrow there, where Windows puts new ones. */
-const SEEK_ICON = `${EYES}
+const seek = (pattern) => `${EYES}
   $places = 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'
-  $mine = '^(الصندوق الأسود|محاكاة):'
+  $mine = '${pattern}'
   $icon = Named $places $mine
   if (-not $icon) {
     $arrow = Named 'Shell_TrayWnd' 'hidden icons|chevron'
     if ($arrow) { LeftClick $arrow; Start-Sleep 1; $icon = Named $places $mine }
   }
   $none = if (-not $icon) { "no icon among: $((Look $places).Current.Name -join '; ')" }`;
+const SEEK_ICON = seek('^(الصندوق الأسود|محاكاة):');
 const ICON = `${SEEK_ICON}
   if ($none) { throw $none }`;
 
