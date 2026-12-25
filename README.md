@@ -71,8 +71,10 @@ It never touches the game: no injection, no hooks, no reading of its memory, no 
 automation. It does not even open the game's process. It knows the game by its name in the list that
 Task Manager shows, and the small window is an ordinary window that lets every click through.
 
-It sends pings to the devices on the route, to 1.1.1.1 and to 8.8.8.8, looks up four well-known
-names, and opens a test page of Cloudflare and one of Microsoft only when pings fail everywhere.
+It sends pings to the devices on the route, to 1.1.1.1 and to 8.8.8.8, and during a match, if the
+service has found the game server, twice a second to that one or to the last device before it. It
+looks up four well-known names, and opens a test page of Cloudflare and one of Microsoft only when
+pings fail everywhere.
 
 The measurements are in `%LOCALAPPDATA%\net.blackbox.desktop`. Raw data is kept for 7 days and
 one summary per minute for a year. Uninstalling leaves them there.
