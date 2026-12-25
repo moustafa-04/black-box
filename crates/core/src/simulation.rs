@@ -253,6 +253,10 @@ impl Stage {
         } else {
             self.faults_at = None;
             self.network.network().faults = scenario.faults(has_middle(names));
+            // Whoever tries one fault after the other does not mean one that moves.
+            if scenario != Scenario::Fine {
+                self.monitor.start_over();
+            }
         }
         self.scenario = scenario;
         self.since = now;

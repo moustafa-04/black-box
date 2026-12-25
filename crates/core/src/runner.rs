@@ -83,6 +83,7 @@ enum Event {
     SaveRoute(Vec<Target>),
     Trace,
     CheckNames,
+    StartOver,
     Status(SyncSender<Status>),
     Query(Query),
     Quit,
@@ -154,6 +155,11 @@ impl Monitor {
     /// Looks up a name at once instead of waiting for the next turn.
     pub fn check_names(&self) {
         let _ = self.events.send(Event::CheckNames);
+    }
+
+    /// Forgets what has been wrong until now, so that what follows is judged on its own.
+    pub fn start_over(&self) {
+        let _ = self.events.send(Event::StartOver);
     }
 
     /// Runs a question against the storage, with everything measured so far included.
@@ -369,11 +375,17 @@ impl<P: Platform> Runner<P> {
                 self.engine.check_names(now);
                 Vec::new()
             }
+            Event::StartOver => {
+                self.engine.on_link(now, self.platform.link());
+                self.engine.start_over(now)
+            }
             Event::Status(answer) => {
                 let _ = answer.send(self.status());
                 Vec::new()
             }
             Event::Query(query) => {
+                let progress = self.engine.write_progress();
+                self.carry_out(progress);
                 self.flush(now);
                 query(&mut self.store);
                 Vec::new()

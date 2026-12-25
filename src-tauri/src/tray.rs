@@ -28,7 +28,7 @@ pub fn create(handle: &AppHandle) -> tauri::Result<()> {
     let waiting = Face {
         tone: Tone::Waiting,
         simulated: false,
-        sentence: "جارٍ القياس".to_owned(),
+        sentence: "نقيس الآن".to_owned(),
     };
     let tray = TrayIconBuilder::with_id("main")
         .icon(picture(&waiting))

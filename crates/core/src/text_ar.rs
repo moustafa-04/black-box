@@ -90,7 +90,7 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
             vec!["الطريق سليم من جهازك إلى الإنترنت.".to_owned()],
         ),
         _ => (
-            "جارٍ القياس".to_owned(),
+            "نقيس الآن".to_owned(),
             Tone::Waiting,
             vec!["نحتاج بضع ثوانٍ قبل الحكم.".to_owned()],
         ),
@@ -349,7 +349,7 @@ pub fn unjudged(state: State) -> &'static str {
     match state {
         State::PingBlocked => "محجوب",
         State::Waking => "لا بيانات",
-        _ => "جارٍ القياس",
+        _ => "نقيس الآن",
     }
 }
 

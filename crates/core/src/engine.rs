@@ -444,6 +444,17 @@ impl Engine {
         self.last = now;
     }
 
+    /// Forgets what has been wrong until now, so that what follows is judged on its own.
+    pub fn start_over(&mut self, now: Now) -> Vec<Effect> {
+        let mut effects = self.close_incidents(now);
+        self.floor = now.mono;
+        if self.phase == Phase::Live && self.state != State::Healthy {
+            self.wake(now, None);
+            self.go_live(now, &mut effects);
+        }
+        effects
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let now = self.last;
         let router = self
@@ -572,6 +583,15 @@ impl Engine {
         [self.path_faults.close(now), self.dns_faults.close(now)]
             .into_iter()
             .flatten()
+            .map(incident)
+            .collect()
+    }
+
+    /// Brings the running incidents up to date in storage.
+    pub fn write_progress(&self) -> Vec<Effect> {
+        [&self.path_faults, &self.dns_faults]
+            .into_iter()
+            .filter_map(|faults| faults.progress(self.last))
             .map(incident)
             .collect()
     }

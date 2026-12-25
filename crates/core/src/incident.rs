@@ -12,7 +12,7 @@ const DOUBT_FOR_MS: i64 = 10_000;
 /// A verdict that was only fairly sure and lasted less than this was a first guess. What replaces it
 /// corrects it, rather than being a second fault.
 const FIRST_GUESS_MS: i64 = 20_000;
-/// How often a running incident is refreshed in storage.
+/// How often a running incident is refreshed in storage while nobody asks for it.
 const REFRESH_MS: i64 = 15_000;
 /// Trouble that has stopped and come back within this time is expected to do so again.
 const RESTLESS_MS: i64 = 60_000;
@@ -352,6 +352,15 @@ impl Tracker {
         self.open.as_ref().map(|o| &o.incident)
     }
 
+    /// The running incident as it stands now, which may be further than what was written last.
+    pub fn progress(&self, now: Now) -> Option<Change> {
+        let open = self.open.as_ref()?;
+        Some(Change::Write(match open.quiet_since {
+            None => open.incident.clone(),
+            Some(_) => open.finished(now),
+        }))
+    }
+
     /// Whether the running incident is a fault for certain, wherever it may be.
     pub fn is_certain(&self) -> bool {
         self.open.as_ref().is_some_and(|o| o.certain)
@@ -657,6 +666,23 @@ mod tests {
         assert_eq!(last.end, Some(at(14).wall));
         assert_eq!(last.segments, CABLE);
         assert!(t.current().is_none());
+    }
+
+    #[test]
+    fn a_running_incident_can_be_asked_for_before_its_next_refresh() {
+        let mut t = Tracker::default();
+        written(&t.update(at(5), Some(&finding(4, 5, CABLE, 0.99)), &[]));
+        let mut milder = finding(4, 9, CABLE, 0.99);
+        milder.rate = 0.2;
+        assert_eq!(t.update(at(9), Some(&milder), &[]), []);
+        let now = written(&[t.progress(at(9)).unwrap()]);
+        assert_eq!((now.end, now.loss_pct.round()), (None, 20.0));
+
+        // While it pauses, it looks as finished as it was written.
+        let paused = t.update(at(10), None, &[]);
+        assert_eq!(paused, [t.progress(at(10)).unwrap()]);
+        t.update(at(20), None, &[]);
+        assert_eq!(t.progress(at(20)), None);
     }
 
     #[test]

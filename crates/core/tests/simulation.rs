@@ -1,12 +1,14 @@
 //! Simulation mode in real time, as the window and the tray use it.
 
+use blackbox_core::diagnosis::Segment;
 use blackbox_core::model::{GapReason, Role, Target};
 use blackbox_core::route;
 use blackbox_core::runner::Status;
 use blackbox_core::sim::targets;
 use blackbox_core::simulation::{Scenario, Simulation};
+use blackbox_core::store::Store;
 use blackbox_core::text_ar;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn route_with_names() -> Vec<Target> {
     let mut route = targets(false, false);
@@ -69,6 +71,7 @@ fn a_slow_line_stays_as_slow_as_it_is() {
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::ProviderSlow);
     wait_for(&simulation, 5, says("المشكلة من المزوّد"));
+    let mut logged = Vec::new();
     for _ in 0..20 {
         std::thread::sleep(Duration::from_secs(1));
         simulation.tick(Instant::now());
@@ -76,7 +79,37 @@ fn a_slow_line_stays_as_slow_as_it_is() {
         assert_eq!(status.headline.title, "المشكلة من المزوّد");
         let added = status.snapshot.finding.unwrap().added_ms.unwrap();
         assert!((added - 120.0).abs() < 25.0, "{added} ms");
+        let in_log = |store: &mut Store| store.incidents(10).unwrap();
+        let incidents = simulation.monitor().query(in_log).unwrap();
+        assert_eq!(incidents.len(), 1);
+        logged.push(incidents[0].added_ms);
     }
+    // The log keeps up with it, though by itself it is only refreshed now and then.
+    assert!(logged.iter().all(|ms| (ms - 120.0).abs() < 25.0));
+    logged.dedup();
+    assert!(logged.len() > 10, "{logged:?}");
+}
+
+/// Whoever clicks through the faults sees each one on its own, and finds each one in the log.
+#[test]
+fn one_fault_right_after_another_is_a_new_one() {
+    let simulation = Simulation::start(&[]);
+    wait_for(&simulation, 5, says("ممتاز"));
+    simulation.play(Scenario::CableBusy);
+    wait_for(&simulation, 5, says("المشكلة من الكبل أو الراوتر الوسيط"));
+
+    let clicked = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let clicked = clicked.as_millis() as i64;
+    simulation.play(Scenario::ProviderSlow);
+    let status = wait_for(&simulation, 5, says("المشكلة من المزوّد"));
+    assert!(status.snapshot.finding.unwrap().since >= clicked);
+    let incidents = simulation
+        .monitor()
+        .query(|store| store.incidents(10).unwrap())
+        .unwrap();
+    let places: Vec<_> = incidents.iter().map(|i| i.segments.as_slice()).collect();
+    assert_eq!(places, [[Segment::Provider], [Segment::RouterProvider]]);
+    assert!(incidents[1].end.is_some_and(|end| end <= clicked));
 }
 
 #[test]
