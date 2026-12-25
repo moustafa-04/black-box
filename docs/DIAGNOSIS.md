@@ -54,6 +54,45 @@ blocked and the line is fine. Where pings used to work, they have to work twice,
 can slip through a loose cable. Where no server outside has ever answered a ping, the app waits for
 this second opinion before it speaks of an outage.
 
+## What the game's own packets add
+
+Pings say how the line is. The packets of the game say what the match feels of it. The optional
+service (`crates/traffic`) passes on what Windows notes about each of them: when, how large, which
+way and which address, never what is inside. `crates/core/src/stream.rs` makes four things of it:
+
+- **The server.** It is whichever address the game exchanges at least ten packets a second with,
+  both ways, for five seconds. No address is written into the app. The match is over when both sides
+  have been silent for 5 seconds, or the server alone for 10.
+- **Stalls.** The server keeps sending by itself. If nothing arrives for 100 ms, or for six times
+  the usual spacing if that is longer, the way here has failed for that long. A quiet stretch counts
+  as a witness like the pings do, even if the server never answers one. If the game sent nothing
+  either, it hung itself, and that says nothing about the line.
+- **Upload or download.** A ping goes there and back, a packet of the game goes one way. If as many
+  packets arrive as in the calm minute before the fault, what is lost is lost on the way there. If
+  fewer arrive, by about the share of lost pings, it is lost on the way here. If the loss on both
+  ways is within two to one of each other, no direction is named.
+- **Which program uses the line.** The same notes count the bytes of every program. Without the
+  service the app can only guess that from how much each program reads and writes, and says that it
+  is an estimate.
+
+A server that does not answer pings is not lag. The app looks for the last device before it that
+does, and uses only its reply times, never its losses, because such a device drops pings as it
+likes.
+
+## Why it lagged at that moment
+
+"حسيت بلاق" marks a moment. Everything measured 30 seconds before and after it is kept, and
+`crates/core/src/moment.rs` looks for the reason, mostly in the 15 seconds before the key was
+pressed. It takes the first of these that fits:
+
+| Reason | When |
+|---|---|
+| This PC | The game sent nothing for 200 ms, the app itself had to wait 150 ms for a processor, or the processors were 95% busy for 4 seconds, and nothing on the line explains it better |
+| A program on this PC | The line got slow when this PC began to use it at least twice as much as before, and enough to fill a home line |
+| A place on the line | The same diagnosis as in the window, over those seconds, or a known fault that was going on |
+| Probably the game server | No ping was lost, but nothing came from the server for 200 ms. "غير مؤكد", because it was only once |
+| Nothing | Everything answered as usual. The app says so instead of guessing |
+
 ## Every rule and its tests
 
 The tests run the real engine against a simulated network in virtual time. They are in
@@ -77,6 +116,14 @@ The tests run the real engine against a simulated network in virtual time. They 
 | Sleep and shutdown are "no data", never an outage | all of `gaps.rs` |
 | Normal mode: every target once per second, DNS every 30 s | `normal_mode_probes_every_target_once_per_second`, `dns_is_checked_every_thirty_seconds` |
 | Match mode: 4 per second near, 2 per second far | `match_mode_probes_the_near_path_four_times_and_the_internet_twice` |
+| Match mode comes and goes with the game | `match_mode_comes_and_goes_with_the_game` |
+| The game server is found in the game's own traffic | `the_server_is_found_and_the_match_is_noted`, `people_talking_are_not_a_match`, `one_match_follows_the_other` |
+| A server that does not answer pings is measured through its neighbour | `the_last_device_that_answers_stands_in_for_a_silent_server`, `the_last_device_before_the_server_only_tells_the_delay` |
+| Stalls in what arrives are evidence of lag | `a_server_that_stops_again_and_again_is_named`, `an_outage_between_two_pings_is_seen_by_the_stream`, `short_waits_alone_are_nothing`, `a_game_that_hangs_is_not_the_servers_fault` |
+| Upload is told from download, or left open | `the_direction_that_loses_packets_is_named`, `the_lost_direction_is_told_right_or_not_at_all` |
+| A line that slows down with this PC's traffic, and the program behind it | `a_line_that_slows_down_with_this_pc_is_slowed_down_by_it`, `a_download_on_this_pc_is_named` |
+| The PC itself can be the reason | `a_busy_pc_is_named`, `a_pc_that_stood_still_is_not_mistaken_for_a_bad_cable` |
+| A felt moment is kept with 30 seconds before and after it, and explained | `what_was_measured_around_a_moment_is_kept_with_it`, all of `moments.rs` |
 | In parallel | `waiting_for_one_target_does_not_hold_up_the_others` |
 | Raw data for 7 days, minute summaries for a year | `raw_data_lives_seven_days_and_summaries_one_year` |
 
@@ -102,6 +149,10 @@ confidence" named a wrong place in 4 of about 1,050 incidents in normal mode and
 1,380 in match mode. The test fails if that share ever exceeds 1%. Four simulated days on a healthy
 line with a stray loss in every thousand packets raise no alarm.
 
+With the service listening, 432 runs with 5 to 40% loss in one direction or both never named the
+wrong one. Lost upload was named in 143 of 144, lost download in 115 of 144, and the rest was left
+open.
+
 An outage of a minute is recorded as 59 to 62 seconds on average, whether the line was fine around
 it, slow, or losing up to 80% of the packets. The worst single result was 10 seconds off.
 
@@ -123,4 +174,9 @@ know.
   route. A fault there looks exactly like a fault in the cable.
 - Other devices at home can fill the line. That looks similar to a weak cable, but it usually makes
   replies slower before it loses them. The app says which of the two it resembles.
-- Pings show that a packet or its answer was lost, not on which of the two ways.
+- Pings show that a packet or its answer was lost, not on which of the two ways. Only the service
+  can tell that, and only during a match.
+- What the game does inside. If everything arrives in time and it still pulls the player back, the
+  reason is not on the line, and the app says that it found nothing.
+- What the game shows as its own ping. It is measured by the game with its own packets, so it does
+  not have to equal the number in the small window.

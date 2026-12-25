@@ -3,16 +3,19 @@
 A Windows app that watches a home internet connection, says where a problem is, and explains lag in
 Overwatch. Everything it measures stays on the PC.
 
-It is built in four phases. Two are done: probing, storage and diagnosis, and then the main screen,
-the icon beside the clock and a simulation of faults. Match mode for Overwatch with its overlay, and
-the timeline with the report for the provider, are still to come.
+It is built in four phases. Three are done: probing, storage and diagnosis, then the main screen,
+the icon beside the clock and a simulation of faults, then match mode for Overwatch with its small
+window and its key. The timeline, a look back at each match and the report for the provider are
+still to come.
 
 ## Layout
 
 | Folder | What it is |
 |---|---|
 | `crates/core` | Schedule, diagnosis, incidents, storage, Arabic texts and a simulated network. Knows nothing about Windows, so its tests run anywhere. |
-| `crates/platform` | Pings, name lookups, the route, the network link and sleep on Windows. Needs no administrator rights. |
+| `crates/platform` | Pings, name lookups, the route, the network link, sleep and the list of programs on Windows. Needs no administrator rights. |
+| `crates/overlay` | The small window over the game, the key that marks a moment, and the icon beside the clock. |
+| `crates/traffic` | The optional service that times the game's packets, and how the app talks to it. |
 | `src-tauri` | The window, the icon beside the clock, and starting with Windows. |
 | `ui` | The page inside the window (Svelte). |
 | `e2e` | Installs the finished app on a real Windows and uses it. |
@@ -24,15 +27,21 @@ rule.
 
 ```bash
 npm ci --prefix ui
-cargo test -p blackbox-core
+cargo test -p blackbox-core -p blackbox-overlay -p blackbox-traffic
 ```
 
 `ui/node_modules/.bin/tauri dev` opens the window. Outside Windows it shows a simulated network,
 because there is nothing to measure with.
 
 The installer is built by GitHub on every push, or on Windows with
-`ui\node_modules\.bin\tauri build`. GitHub then installs it on a fresh Windows, uses it like a person
-would, and keeps pictures of it.
+
+```bash
+cargo build --release -p blackbox-traffic
+ui/node_modules/.bin/tauri build --config src-tauri/installer/service.json
+```
+
+GitHub then installs it on a fresh Windows, uses it like a person would, with a program that stands
+in for the game, and keeps pictures of it.
 
 ## The window and the simulation
 
@@ -43,10 +52,24 @@ The simulation, in the settings, lets each kind of fault happen on a pretend net
 back from it goes through the same diagnosis, the same texts and the same screen as the real thing,
 but never into the real log. The real measurements go on meanwhile.
 
+## During play
+
+Match mode begins when `Overwatch.exe` shows up in the list of running programs and ends when it is
+gone. A small window over the game shows the state and the reply time and grows only when something
+is wrong. A key, F8 unless one chooses another, marks a moment of lag.
+
+Without administrator rights nobody can see which server the game talks to. The optional service
+can. It is installed from the settings, after Windows has asked, runs only while the app listens
+during a game, and tells the app the address, size and time of every packet of the game, and how
+much each program uses the network. It has the account with the fewest rights that Windows offers
+for this, takes no orders, and lets only one program at a time listen. It can be removed in the
+settings of the app or of Windows, and the uninstaller of the app offers to take it along.
+
 ## What it leaves alone
 
 It never touches the game: no injection, no hooks, no reading of its memory, no changed packets, no
-automation.
+automation. It does not even open the game's process. It knows the game by its name in the list that
+Task Manager shows, and the small window is an ordinary window that lets every click through.
 
 It sends pings to the devices on the route, to 1.1.1.1 and to 8.8.8.8, looks up four well-known
 names, and opens a test page of Cloudflare and one of Microsoft only when pings fail everywhere.
