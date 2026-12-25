@@ -47,8 +47,8 @@ it began. The log keeps the average over all of it, not the worst moment.
 
 Even a weak line lets many packets through in a row now and then. So a fault only counts as gone
 after a run of good packets that a line as bad as that shows once in ten thousand times. In normal
-mode this takes about 3 seconds after a cut, 5 after 40% loss and 21 after 10%, in match mode 2, 3
-and 10.
+mode this takes about 3 seconds after a cut, 5 after 40% loss and 20 after 10%, in match mode 1, 2
+and 9.
 
 A fault that has stopped may be back a moment later. So the window first says that it has just gone,
 and calls the line fine only after 10 quiet seconds. A fault that returns within that time is still
@@ -122,7 +122,7 @@ With the service, an interruption from 200 ms on is written down even if nobody 
 as the pings around it show where it was. If the server alone fell silent for a moment, the page
 mentions how often, but does not count it. Without the service, a short interruption easily falls
 between two pings. In 400 pretend matches in which nobody pressed the key, the number of lags was
-exactly right in 295 with the service and in 101 without it, and mostly too low in the others.
+exactly right in 299 with the service and in 101 without it, and mostly too low in the others.
 
 ## What the timeline shows
 
@@ -189,36 +189,41 @@ place was named, how often the place was left open, and how often a wrong one wa
 | Cut for 5 or 30 s | 100% | 100% |
 | 40 or 100 ms slower | 100% | 100% |
 | 30% loss for 1 min | 99% | 100% |
-| 10% loss for 2 min | 99% | 99% |
-| 5% loss for 3 min | 86% | 99% |
-| 2% loss for 10 min | 74% | 97% |
+| 10% loss for 2 min | 97% | 99% |
+| 5% loss for 3 min | 85% | 99% |
+| 2% loss for 10 min | 70% | 97% |
 
 The rest was left open or not noticed at all, but almost never put in a wrong place. One ping per
 second is too few to place a cut of a second or two, so only match mode can do that. "High
-confidence" named a wrong place in 4 of about 1,050 incidents in normal mode and in 1 of about
+confidence" named a wrong place in 5 of about 1,110 incidents in normal mode and in 1 of about
 1,380 in match mode. The test fails if that share ever exceeds 1%. Four simulated days on a healthy
 line with a stray loss in every thousand packets raise no alarm.
 
+A public server that neglects 5% of the pings, or all of them, changes little as long as there is
+another one and the game to compare it with. In match mode the right place was named in 99% and 98%
+of the same faults, and a wrong one with high confidence in 4 of about 2,740 incidents.
+
 With the service listening, 432 runs with 5 to 40% loss in one direction or both never named the
-wrong one. Lost upload was named in 143 of 144, lost download in 115 of 144, and the rest was left
+wrong one. Lost upload was named in all 144, lost download in 118 of 144, and the rest was left
 open.
 
-An outage of a minute is recorded as 59 to 62 seconds on average, whether the line was fine around
-it, slow, or losing up to 80% of the packets. The worst single result was 10 seconds off.
+An outage of a minute is recorded as 59 to 61 seconds on average, whether the line was fine around
+it, slow, or losing up to 60% of the packets. The worst single result was 10 seconds off. On a line
+that loses 80% anyway, every fourth outage of a minute does not stand out and counts as part of that.
 
-A weak line takes time to notice. In normal mode, the window speaks of 30% loss after 6 seconds on
-average and of 10% after 12, in match mode after 3 and 7. A cut takes 3 seconds at most.
+A weak line takes time to notice. In normal mode, the window speaks of 30% loss after 5 seconds on
+average and of 10% after 11, in match mode after 3 and 6. A cut takes 3 seconds at most.
 
-After a minute in normal mode, 30% loss is shown as 31% on average, give or take 4, and a delay of
-90 ms as 90 ms, give or take 2. A weak trickle looks worse at first, because it is noticed when it
-happens to be at its worst: 5% loss is shown as 9% after 20 seconds and as 6% after two minutes.
+After a minute in normal mode, 30% loss is shown as 31% on average, give or take 3, and a delay of
+90 ms as 90 ms, give or take 3. A weak trickle looks worse at first, because it is noticed when it
+happens to be at its worst: 5% loss is shown as 8% after 20 seconds and as 5.5% after two minutes.
 
-In 3,200 pretend matches with one to six troubles of 0.2 to 4 seconds each, 1,433 conclusions had
-high confidence and 522 medium confidence, and all of them named the place where most of the lags
-that they count came from. Of those that only say "الأقرب", 92% did. The number in a conclusion can
-still be off by one: where four of five lags came from one place, 1.1% of the lags counted with high
-and 3.1% of those counted with medium confidence came from elsewhere, and where the places were
-random, 3.8% and 8.8%.
+In 3,200 pretend matches with one to six troubles of 0.2 to 4 seconds each, 1,475 conclusions had
+high confidence and 542 medium confidence, and all of them named the place where most of the lags
+that they count came from. Of those that only say "الأقرب", 91% did. The number in a conclusion can
+still be off by one: where four of five lags came from one place, 1.0% of the lags counted with high
+and 3.8% of those counted with medium confidence came from elsewhere, and where the places were
+random, 4.8% and 7.2%.
 
 These are results on a simulated network. A real line can behave in ways the simulation does not
 know.
