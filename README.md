@@ -24,7 +24,7 @@ The pictures show the built-in simulation, not somebody's real connection.
 
 ## State of the project
 
-It began as an app for one home and is used there every day. It is not made ready for others yet:
+It began as an app for one home, and it is not made ready for others yet:
 there is no installer to download, so it has to be [built](#working-on-it), and nobody has signed it,
 so Windows warns before it starts. No license has been chosen yet either.
 
