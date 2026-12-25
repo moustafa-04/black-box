@@ -5,21 +5,19 @@ use crate::incident::{self, Incident};
 use crate::model::{Now, Role};
 use crate::pc::{self, History, Load, Part, Usage};
 use crate::stats;
-use crate::stream::{Direction, Stream};
+use crate::stream::{Direction, Stream, FELT_MS};
 use crate::window::Shows;
 use serde::{Deserialize, Serialize};
 
 /// Everything measured this long before and after a moment is kept with it.
 pub const AROUND_MS: i64 = 30_000;
 /// What was felt has most likely happened between these two, seen from the moment.
-const BEFORE_MS: i64 = 15_000;
-const AFTER_MS: i64 = 2_000;
+pub const BEFORE_MS: i64 = 15_000;
+pub const AFTER_MS: i64 = 2_000;
 /// Without measurements for at least this long before the moment, nothing can be ruled out.
 const SEEN_MS: i64 = 8_000;
 /// A game that sends nothing for so long has stood still itself.
 pub(crate) const HANG_MS: u32 = 200;
-/// Shorter waits for the server are bridged by the game. Longer ones are felt.
-const WAIT_MS: u32 = 200;
 
 /// A moment at which the user said that it lags.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,7 +183,7 @@ pub fn explain(evidence: &Evidence, at: Now, until: i64) -> Explanation {
         }
         None if own_fault => (Cause::Pc, Level::Medium),
         // Too short to be sure, but whatever was asked at that time answered.
-        None if facts.receive_gap_ms.is_some_and(|ms| ms >= WAIT_MS) => {
+        None if facts.receive_gap_ms.is_some_and(|ms| ms >= FELT_MS) => {
             let server = Cause::Line {
                 kind: FaultKind::Stall,
                 segments: vec![Segment::Game],

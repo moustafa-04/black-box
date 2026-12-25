@@ -13,6 +13,7 @@ use crate::pc::{History, Load, Part, Usage};
 use crate::route::CLOUDFLARE;
 use crate::schedule::{self, Mode};
 use crate::stream::{Direction, Packet, Second, ServerView, Stream};
+use crate::waits::Waits;
 use crate::window::{Entry, Figures, Kind, Shows, Window};
 use serde::Serialize;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -56,6 +57,8 @@ const REMEMBER_FAULT_MS: i64 = 900_000;
 const SAME_MATCH_MS: i64 = 300_000;
 /// A game server that was heard this lately is there, whatever becomes of the pings.
 const HEARD_MS: i64 = 2_000;
+/// A ping that an interruption has hit was sent this close to it.
+const EDGE_MS: i64 = 1_000;
 /// Shorter waits for the game's next packet are not worth a word.
 const STALL_WORTH_MS: u32 = 100;
 
@@ -333,6 +336,7 @@ pub struct Engine {
     felt: Vec<Felt>,
     /// The latest one.
     moment: Option<Moment>,
+    waits: Waits,
 }
 
 impl Engine {
@@ -375,6 +379,7 @@ impl Engine {
             playing: false,
             felt: Vec::new(),
             moment: None,
+            waits: Waits::new(2 << 32),
         };
         engine.set_targets(now, targets);
         engine
@@ -421,7 +426,9 @@ impl Engine {
 
     /// The game has been closed.
     pub fn end_game(&mut self, now: Now) -> Vec<Effect> {
-        let effects = self.end_match().into_iter().collect();
+        let mut effects = Vec::new();
+        self.explain_waits(now, true, &mut effects);
+        effects.extend(self.end_match());
         self.stream.end();
         // What else stands for a game server was there before.
         if self.stations.iter().any(|s| s.toward != CLOUDFLARE) {
@@ -481,6 +488,7 @@ impl Engine {
         if now.mono >= self.next_eval {
             self.next_eval = now.mono + self.mode.evaluate_every_ms();
             self.evaluate(now, &mut out);
+            self.explain_waits(now, false, &mut out);
             self.explain_moments(now, false, &mut out);
         }
         out
@@ -558,6 +566,9 @@ impl Engine {
             let record = Record::Traffic(now.wall_at(second.at), second);
             out.push(Effect::Store(record));
         }
+        for wait in self.stream.take_waits() {
+            self.waits.push(wait);
+        }
         self.follow_match(now, &mut out);
         out
     }
@@ -612,6 +623,7 @@ impl Engine {
             _ => (now.wall, GapReason::Sleep),
         };
         effects.extend(self.close_incidents(now));
+        self.explain_waits(now, true, &mut effects);
         self.explain_moments(now, true, &mut effects);
         effects.extend(self.end_match());
         self.stream.end();
@@ -733,6 +745,7 @@ impl Engine {
             out.extend(self.path_faults.discard().map(incident));
         }
         out.extend(self.close_incidents(self.last));
+        self.explain_waits(self.last, true, out);
         self.explain_moments(self.last, true, out);
         self.wake(now, gap);
     }
@@ -1127,6 +1140,7 @@ impl Engine {
         } else {
             let changes = self.path_faults.update(now, active.as_ref(), &verdict.over);
             self.remember(now, &changes);
+            out.extend(self.waits.give_way(&changes).into_iter().map(incident));
             out.extend(changes.into_iter().map(incident));
             self.look_for_own_traffic(now);
         }
@@ -1243,6 +1257,24 @@ impl Engine {
             .map(|i| now.mono - (now.wall - i.start));
         if let Some(usage) = since.and_then(|since| self.loads.usage(since, now.mono)) {
             self.path_faults.note_usage(usage);
+        }
+    }
+
+    /// Looks at the interruptions that only the game has noticed.
+    fn explain_waits(&mut self, now: Now, last_chance: bool, out: &mut Vec<Effect>) {
+        let troubles = self.troubles(now);
+        for wait in self.waits.due(now, last_chance, &troubles) {
+            let (from, to) = (wait.from - EDGE_MS, wait.to + EDGE_MS);
+            let hit = |s: &StationState| s.window.counts(Kind::Trouble, from, to).bad > 0;
+            if self.stations.iter().any(hit) {
+                let at = Now {
+                    mono: wait.to,
+                    wall: now.wall_at(wait.to),
+                };
+                let explanation = self.explain(at, self.horizon(now));
+                let change = self.waits.explained(now, wait, explanation);
+                out.extend(change.map(incident));
+            }
         }
     }
 

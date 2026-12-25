@@ -33,6 +33,8 @@ const GIVEN_UP: i64 = 10 * SECOND;
 const STALL: i64 = 100 * MS;
 /// The same for a server that sends less often.
 const STALL_IN_SPACINGS: i64 = 6;
+/// Shorter waits for the server are bridged by the game. Longer ones are felt.
+pub const FELT_MS: u32 = 200;
 /// A stretch without a stall counts as one good result.
 const SLICE: i64 = 250 * MS;
 /// The usual spacing is the median of so many.
@@ -68,6 +70,14 @@ pub struct Second {
     /// The longest waits for a packet that ended in it.
     pub receive_gap_ms: u32,
     pub send_gap_ms: u32,
+}
+
+/// The game went on sending, and nothing came back for so long that it was felt. In monotonic
+/// milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wait {
+    pub from: i64,
+    pub to: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +231,8 @@ pub struct Stream {
     seconds: VecDeque<Second>,
     /// The first second that has not been handed out yet.
     next: i64,
+    /// Those that have not been handed out yet.
+    waits: Vec<Wait>,
     window: Window,
 }
 
@@ -235,6 +247,7 @@ impl Default for Stream {
             server: None,
             seconds: VecDeque::new(),
             next: NEVER,
+            waits: Vec::new(),
             window: Window::default(),
         }
     }
@@ -266,6 +279,11 @@ impl Stream {
             self.choose_server();
         }
         new
+    }
+
+    /// The waits that ended since the last call.
+    pub fn take_waits(&mut self) -> Vec<Wait> {
+        std::mem::take(&mut self.waits)
     }
 
     /// Packets are missing from the report, so what looks like a gap may be none.
@@ -384,7 +402,7 @@ impl Stream {
         same_way.push_back((packet.at, packet.size));
         if let Some(server) = &mut self.server {
             if server.remote == packet.remote {
-                server.note(packet, &mut self.window);
+                self.waits.extend(server.note(packet, &mut self.window));
             }
         }
     }
@@ -471,7 +489,7 @@ impl Stream {
 }
 
 impl Server {
-    fn note(&mut self, packet: Packet, window: &mut Window) {
+    fn note(&mut self, packet: Packet, window: &mut Window) -> Option<Wait> {
         let at = packet.at;
         // If nobody has said anything for so long, the PC may have slept.
         let paused = at - self.received_at.max(self.sent_at) >= OVER;
@@ -491,7 +509,7 @@ impl Server {
                 second.sent += 1;
                 second.send_gap_ms = second.send_gap_ms.max((gap / MS) as u32);
             }
-            return;
+            return None;
         }
 
         let gap = at - self.received_at;
@@ -499,6 +517,7 @@ impl Server {
             second.received += 1;
             second.receive_gap_ms = second.receive_gap_ms.max((gap / MS) as u32);
         }
+        let mut felt = None;
         if gap >= STALL && gap >= STALL_IN_SPACINGS * self.receive_spacing.usual() {
             self.good_until(self.received_at, window);
             // A game that hangs says nothing about the server.
@@ -509,6 +528,10 @@ impl Server {
                     let middle = self.received_at + gap * (2 * i + 1) / (2 * count);
                     window.push(result(middle, false));
                 }
+                felt = (gap >= i64::from(FELT_MS) * MS).then_some(Wait {
+                    from: self.received_at / MS,
+                    to: at / MS,
+                });
             }
             self.judged = at;
         } else {
@@ -517,6 +540,7 @@ impl Server {
         self.receive_spacing.push(gap);
         self.received_at = at;
         self.sent_meanwhile = 0;
+        felt
     }
 
     fn good_until(&mut self, time: i64, window: &mut Window) {

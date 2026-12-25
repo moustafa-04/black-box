@@ -23,5 +23,6 @@ pub mod store;
 pub mod stream;
 pub mod text_ar;
 pub mod timeline;
+pub mod waits;
 pub mod web;
 pub mod window;
