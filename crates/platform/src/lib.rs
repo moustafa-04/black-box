@@ -11,6 +11,9 @@ mod link;
 mod power;
 mod traffic;
 
+/// Whether the optional service is there, and how to install and remove it.
+pub use blackbox_traffic::client as service;
+
 use blackbox_core::model::{LinkInfo, ProbeRequest};
 use blackbox_core::pc::Counters;
 use blackbox_core::route::Echo;

@@ -2,25 +2,60 @@
 //! stand-ins do.
 
 use blackbox_core::log;
+use serde::Serialize;
 
 /// The uninstaller removes the entry with this name.
 pub const NAME: &str = "الصندوق الأسود";
 /// Tells the app to start without a window.
 pub const BACKGROUND: &str = "--background";
 
+/// The optional service that times the game's packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Service {
+    Missing,
+    /// It does not fit to this version of the app.
+    Outdated,
+    Installed,
+}
+
 #[cfg(windows)]
 mod imp {
+    use super::Service;
     pub use blackbox_platform::autostart::{is_on, set};
     pub use blackbox_platform::desktop::{
         choose, color_title_bar, offer_icon_again, small_icon_size, Entry,
     };
+    use blackbox_platform::service::{self, Installed};
+
+    pub fn service() -> Service {
+        match service::installed() {
+            Installed::No => Service::Missing,
+            Installed::Outdated => Service::Outdated,
+            Installed::Yes => Service::Installed,
+        }
+    }
+
+    /// Installs it or removes it, after Windows has asked the user for an administrator. Fails with
+    /// the number that Windows gives the reason.
+    pub fn set_service(on: bool, window: &tauri::WebviewWindow) -> Result<(), u32> {
+        let parent = window
+            .hwnd()
+            .map_or(std::ptr::null_mut(), |handle| handle.0);
+        match on {
+            true => service::install(parent),
+            false => service::uninstall(parent),
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod imp {
+    use super::Service;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static STARTS: AtomicBool = AtomicBool::new(false);
+    static LISTENS: AtomicBool = AtomicBool::new(false);
 
     pub fn is_on(_: &str) -> bool {
         STARTS.load(Ordering::Relaxed)
@@ -28,6 +63,18 @@ mod imp {
 
     pub fn set(_: &str, command: Option<&str>) -> std::io::Result<()> {
         STARTS.store(command.is_some(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn service() -> Service {
+        match LISTENS.load(Ordering::Relaxed) {
+            true => Service::Installed,
+            false => Service::Missing,
+        }
+    }
+
+    pub fn set_service(on: bool, _: &tauri::WebviewWindow) -> Result<(), u32> {
+        LISTENS.store(on, Ordering::Relaxed);
         Ok(())
     }
 }

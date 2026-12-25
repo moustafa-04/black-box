@@ -1,15 +1,16 @@
 <script lang="ts">
-  import { api, type About, type Overlay, type Status } from './api';
+  import { api, type About, type Overlay, type Service, type Status } from './api';
 
   interface Props {
     about: About;
     status: Status | null;
     oneditroute: () => void;
+    onservice: () => void;
     onquit: () => void;
     /** Asks for the new state right away. */
     onchange: () => void;
   }
-  let { about = $bindable(), status, oneditroute, onquit, onchange }: Props = $props();
+  let { about = $bindable(), status, oneditroute, onservice, onquit, onchange }: Props = $props();
 
   const overlays: [Overlay, string][] = [
     ['always', 'دائمًا'],
@@ -17,12 +18,19 @@
     ['never', 'مخفية'],
   ];
 
+  const services: Record<Service, string> = {
+    missing: 'اختيارية، وغير مركّبة. تكشف سيرفر اللعبة وتوقفات حزمها.',
+    outdated: 'مركّبة من إصدار آخر، وتحتاج تحديثًا.',
+    installed: 'مركّبة، وتعمل أثناء اللعب فقط.',
+  };
+
   const play = $derived(status?.play);
 
   let panel: HTMLElement;
   let copied = $state<'' | 'copied' | 'failed'>('');
   let listening = $state(false);
   let refused = $state(false);
+  let service = $state<Service | null>(null);
 
   /** Something else takes the stage now. */
   function leave(work: () => void) {
@@ -54,10 +62,13 @@
     onchange();
   }
 
-  /** Nobody could fix the small window in its place any more. */
-  function closed(e: ToggleEvent) {
-    if (e.newState !== 'closed') return;
+  function toggled(e: ToggleEvent) {
+    if (e.newState === 'open') {
+      api.service().then((s) => (service = s));
+      return;
+    }
     listening = refused = false;
+    // Nobody could fix the small window in its place any more.
     if (play?.moving) api.moveOverlay(false).then(onchange);
   }
 </script>
@@ -77,7 +88,7 @@
   الإعدادات
 </button>
 
-<div id="settings" popover bind:this={panel} ontoggle={closed}>
+<div id="settings" popover bind:this={panel} ontoggle={toggled}>
   <h2 id="playing">أثناء اللعب</h2>
   <p>يبدأ وضع المباراة وحده مع <bdi>Overwatch</bdi>، وينتهي عند إغلاقها.</p>
   <div class="row still">
@@ -142,6 +153,12 @@
       </small>
     </span>
     <kbd class={{ listening }}>{listening ? '…' : play?.key}</kbd>
+  </button>
+  <button type="button" class="row" onclick={() => leave(onservice)}>
+    <span>
+      خدمة توقيت الحزم
+      <small>{service ? services[service] : '…'}</small>
+    </span>
   </button>
 
   <h2>البرنامج</h2>

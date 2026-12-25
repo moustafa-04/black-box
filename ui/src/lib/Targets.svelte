@@ -69,7 +69,7 @@
             <tr>
               <th scope="row">
                 <span class="who">
-                  <bdi class="name">{s.name}</bdi>
+                  <bdi class="name">{s.stand_in ? 'أقرب جهاز لسيرفر اللعبة' : s.name}</bdi>
                   <bdi class="address">{s.address}</bdi>
                 </span>
               </th>
@@ -99,8 +99,32 @@
           </tr>
         </tbody>
       </table>
+      {#if status.server}
+        <table class="more">
+          <thead>
+            <tr>
+              <th scope="col">حزم اللعبة</th>
+              <th scope="col">السيرفر</th>
+              <th scope="col" class="n">تصلك في الثانية</th>
+              <th scope="col" class="n">ترسلها في الثانية</th>
+              <th scope="col" class="n">أطول توقف</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><span class="name">مع السيرفر الآن</span></th>
+              <td><bdi class="address">{status.server.address}</bdi></td>
+              <td class="n">{status.server.received}</td>
+              <td class="n">{status.server.sent}</td>
+              <td class={['n', { lossy: status.server.longest_gap_ms >= 200 }]}>
+                {status.server.longest_gap_ms}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      {/if}
       {#if status.load}
-        <table class="pc">
+        <table class="more">
           <thead>
             <tr>
               <th scope="col">جهازك</th>
@@ -129,7 +153,7 @@
         </table>
       {/if}
       <p class="hint">
-        الأزمنة بالملي ثانية (ms)، والفقد خلال آخر دقيقة.
+        الأزمنة بالملي ثانية (ms)، والفقد {status.server ? 'وأطول توقف ' : ''}خلال آخر دقيقة.
         {#if status.load}
           التحميل والرفع بوحدة <bdi>Mbps</bdi>، ولجهازك وحده: استهلاك الأجهزة الأخرى في البيت لا
           يظهر هنا.
@@ -214,10 +238,10 @@
   .quiet {
     color: var(--muted);
   }
-  .pc {
+  .more {
     margin-block-start: 1rem;
   }
-  .pc small {
+  .more small {
     margin-inline-start: 0.35rem;
     color: var(--muted);
     font-size: 0.8125rem;

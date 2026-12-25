@@ -39,6 +39,8 @@ export interface Station {
   baseline_us: number | null;
   silent: boolean;
   down: boolean;
+  /** It is only the last device before the game server that answers pings. */
+  stand_in: boolean;
 }
 
 export interface Hop {
@@ -66,6 +68,23 @@ export interface Load {
   exact: boolean;
 }
 
+/** What the game exchanges with its server. */
+export interface Server {
+  address: string;
+  /** Packets during the last whole second. */
+  received: number;
+  sent: number;
+  /** The longest wait for a packet during the last minute. */
+  longest_gap_ms: number;
+}
+
+/** How it goes with the optional service that times the game's packets, while the game runs. */
+export type Listening =
+  { state: 'off' | 'missing' | 'outdated' | 'works' } | { state: 'fails'; error: number };
+
+/** Whether that service is there at all. */
+export type Service = 'missing' | 'outdated' | 'installed';
+
 /** When the small window over the game is there. */
 export type Overlay = 'always' | 'trouble' | 'never';
 
@@ -90,7 +109,7 @@ export interface Status {
   };
   legs: Leg[];
   finding: {
-    kind: 'dns' | 'delay' | 'large_loss' | 'loss' | 'outage';
+    kind: 'dns' | 'delay' | 'large_loss' | 'stall' | 'loss' | 'outage';
     level: Level;
     since: number;
     /** When it stopped, if it did. */
@@ -115,6 +134,9 @@ export interface Status {
   moment: { at: number } | null;
   /** Set while the game runs. */
   game: { since: number } | null;
+  listening: Listening;
+  /** Set while the game talks to a server and the service listens. */
+  server: Server | null;
   play: {
     overlay: Overlay;
     /** The name of the key that marks a moment of lag. */
@@ -164,6 +186,9 @@ export const api = {
   /** The name of the new key, or null if this one cannot be had. */
   setKey: (code: string) => invoke<string | null>('set_key', { code }),
   startWithWindows: (on: boolean) => invoke<boolean>('start_with_windows', { on }),
+  service: () => invoke<Service>('service'),
+  /** Installs or removes it. The error that Windows gives if that does not work, or null. */
+  setService: (on: boolean) => invoke<number | null>('set_service', { on }),
   simulate: (scenario: string) => invoke<void>('simulate', { scenario }),
   setTour: (on: boolean) => invoke<void>('set_tour', { on }),
   endSimulation: () => invoke<void>('end_simulation'),

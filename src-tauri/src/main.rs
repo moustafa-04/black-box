@@ -160,6 +160,8 @@ fn main() {
             commands::move_overlay,
             commands::set_key,
             commands::start_with_windows,
+            commands::service,
+            commands::set_service,
             commands::simulate,
             commands::set_tour,
             commands::end_simulation,

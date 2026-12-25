@@ -7,6 +7,7 @@ use crate::model::{GapReason, LinkState, Role, Target, TargetId};
 use crate::moment::{self, Cause, Explanation, Facts, Moment};
 use crate::path;
 use crate::pc::{Load, Part, Usage};
+use crate::runner::Listening;
 use crate::schedule::Mode;
 use crate::simulation::Scenario;
 use crate::store::{self, Store};
@@ -453,10 +454,19 @@ pub const LINK_FINE: &str = "سليم";
 pub const WAS_HERE: &str = "كان العطل هنا";
 pub const MAY_HAVE_BEEN_HERE: &str = "ربما كان هنا";
 pub const BEHIND: &str = "خلف العطل";
-pub const NOT_MEASURED: &str = "لا يُقاس بعد";
 pub const IGNORES_PING: &str = "لا يرد على البنق";
 pub const STAND_IN: &str = "البنق لأقرب جهاز قبله";
 pub const NAMES_FAIL: &str = "الـDNS لا يرد";
+
+/// Why nothing is known about the way to the game server.
+pub fn not_measured(listening: Listening) -> &'static str {
+    match listening {
+        Listening::Off => "لا يُقاس الآن",
+        Listening::Missing | Listening::Outdated | Listening::Fails { .. } => "لا يُقاس",
+        // The game runs, but it exchanges no packets with a server.
+        Listening::Works => "لا مباراة الآن",
+    }
+}
 
 /// What is wrong with a link, in a word or two.
 pub fn damage(finding: &FindingView, certain: bool) -> &'static str {

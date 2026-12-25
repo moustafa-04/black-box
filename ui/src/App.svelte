@@ -10,6 +10,7 @@
   import Path from './lib/Path.svelte';
   import RouteSetup from './lib/RouteSetup.svelte';
   import Search from './lib/Search.svelte';
+  import Service from './lib/Service.svelte';
   import Settings from './lib/Settings.svelte';
   import Simulation from './lib/Simulation.svelte';
   import Targets from './lib/Targets.svelte';
@@ -23,6 +24,7 @@
   /** The user wants to confirm the route another time. */
   let postponed = $state(false);
   let closing: Closing;
+  let service: Service;
 
   /** Changes only when another route is found, not with every new measurement. */
   const routeKey = $derived(status?.route?.hops.map((h) => h.address).join());
@@ -34,6 +36,22 @@
         status.finding?.kind === 'outage' &&
         !status.finding.restless),
   );
+  /** Why nothing is known about the game server, although the game runs. */
+  const unheard = $derived.by((): [string, string] | null => {
+    switch (status?.listening.state) {
+      case 'missing':
+        return ['الطريق إلى سيرفر اللعبة لا يُقاس بدون خدمة توقيت الحزم.', 'ما هي؟'];
+      case 'outdated':
+        return ['خدمة توقيت الحزم من إصدار آخر، فلا يُقاس الطريق إلى سيرفر اللعبة.', 'تحديث الخدمة'];
+      case 'fails':
+        return [
+          `خدمة توقيت الحزم لا تعمل الآن، والمحاولة مستمرة. رقم الخطأ من ويندوز: ${status.listening.error}.`,
+          'عن الخدمة',
+        ];
+      default:
+        return null;
+    }
+  });
   /** What was measured last says nothing about now. */
   const lost = $derived(missed > 3);
 
@@ -123,6 +141,7 @@
           bind:about
           {status}
           oneditroute={editRoute}
+          onservice={() => service.show()}
           onquit={api.quit}
           onchange={refresh}
         />
@@ -198,9 +217,15 @@
 
       <Path legs={status.legs} />
       {#if !status.route_confirmed}
-        <p class="unconfirmed">
+        <p class="aside">
           لم تؤكد المسار بعد، فالأسماء والأدوار تخمين.
           <button type="button" onclick={() => (postponed = false)}>تأكيد المسار</button>
+        </p>
+      {/if}
+      {#if unheard}
+        <p class="aside">
+          {unheard[0]}
+          <button type="button" onclick={() => service.show()}>{unheard[1]}</button>
         </p>
       {/if}
     {/if}
@@ -215,6 +240,7 @@
 </main>
 
 <Closing bind:this={closing} />
+<Service bind:this={service} />
 
 <style>
   :global(:root) {
@@ -279,7 +305,7 @@
     gap: 0.5rem;
     color: var(--doubt);
   }
-  .unconfirmed {
+  .aside {
     display: flex;
     align-items: center;
     gap: 1rem;

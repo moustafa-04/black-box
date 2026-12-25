@@ -6,6 +6,7 @@
 use crate::diagnosis::{links_before, FaultKind, Segment};
 use crate::engine::{FindingView, Snapshot, State, StationView};
 use crate::model::Role;
+use crate::runner::Listening;
 use crate::text_ar::{self, Quantity};
 use serde::Serialize;
 
@@ -48,7 +49,8 @@ pub struct Leg {
     pub trouble: bool,
 }
 
-pub fn legs(snapshot: &Snapshot) -> Vec<Leg> {
+/// `listening` tells how it stands with the game's own packets.
+pub fn legs(snapshot: &Snapshot, listening: Listening) -> Vec<Leg> {
     let chain: Vec<&StationView> = stations(snapshot, Role::is_chain);
     let roles: Vec<Role> = chain.iter().map(|s| s.target.role).collect();
     let servers = stations(snapshot, |r| r == Role::Internet);
@@ -63,10 +65,9 @@ pub fn legs(snapshot: &Snapshot) -> Vec<Leg> {
         links_before(&roles, chain.len()),
         leg(Role::Internet, &servers),
     ));
-    links.push((
-        vec![Segment::Game],
-        game_leg(&game, snapshot.server.is_some()),
-    ));
+    let heard = snapshot.server.is_some();
+    let last = game_leg(&game, heard, listening);
+    links.push((vec![Segment::Game], last));
 
     // A failing name service is no fault of any link.
     let fault = snapshot
@@ -167,7 +168,7 @@ fn leg(role: Role, ends: &[&StationView]) -> Leg {
         says: if measured {
             text_ar::LINK_FINE.to_owned()
         } else {
-            text_ar::NOT_MEASURED.to_owned()
+            text_ar::not_measured(Listening::Off).to_owned()
         },
         value: answer.map(text_ar::reply_time),
         remark: (silent && asked).then(|| text_ar::IGNORES_PING.to_owned()),
@@ -177,12 +178,14 @@ fn leg(role: Role, ends: &[&StationView]) -> Leg {
 
 /// The link to the game server. If the game's own packets are heard, there is no need for pings to
 /// know that it works.
-fn game_leg(ends: &[&StationView], heard: bool) -> Leg {
+fn game_leg(ends: &[&StationView], heard: bool, listening: Listening) -> Leg {
     let mut leg = leg(Role::Game, ends);
     let stand_in = ends.iter().any(|s| s.stand_in && !s.silent);
     if heard {
         leg.condition = Condition::Good;
         leg.says = text_ar::LINK_FINE.to_owned();
+    } else if leg.condition == Condition::Unknown {
+        leg.says = text_ar::not_measured(listening).to_owned();
     }
     if stand_in {
         leg.name = text_ar::role(Role::Game).to_owned();
@@ -247,6 +250,10 @@ mod tests {
         world.engine.snapshot()
     }
 
+    fn legs(snapshot: &Snapshot) -> Vec<Leg> {
+        super::legs(snapshot, Listening::Works)
+    }
+
     fn conditions(legs: &[Leg]) -> Vec<Condition> {
         legs.iter().map(|l| l.condition).collect()
     }
@@ -282,7 +289,7 @@ mod tests {
         let before = game(&world);
         assert_eq!(
             (before.condition, &before.says[..]),
-            (Unknown, "لا يُقاس بعد")
+            (Unknown, "لا مباراة الآن")
         );
         world.play(Some(GAME));
         world.run(10.0);
@@ -298,6 +305,20 @@ mod tests {
         assert_eq!(bad.harm, Some(Harm::Loss));
         let value = bad.value.unwrap();
         assert_eq!((&value.amount[..], value.unit), ("528", "ms"));
+    }
+
+    #[test]
+    fn it_says_why_the_way_to_the_game_server_is_not_measured() {
+        let snapshot = after(targets(false, false), &[], 10.0);
+        for (listening, says) in [
+            (Listening::Off, "لا يُقاس الآن"),
+            (Listening::Missing, "لا يُقاس"),
+            (Listening::Fails { error: 5 }, "لا يُقاس"),
+            (Listening::Works, "لا مباراة الآن"),
+        ] {
+            let last = super::legs(&snapshot, listening).pop().unwrap();
+            assert_eq!((last.condition, &last.says[..]), (Unknown, says));
+        }
     }
 
     #[test]
@@ -461,7 +482,7 @@ mod tests {
 
         let mut world = World::new(7, targets(false, true));
         world.run(1.0);
-        assert_eq!(super::legs(&world.engine.snapshot())[3].remark, None);
+        assert_eq!(legs(&world.engine.snapshot())[3].remark, None);
     }
 
     #[test]

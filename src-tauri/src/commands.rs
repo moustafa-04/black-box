@@ -1,7 +1,8 @@
 //! Everything the page can ask for.
 
 use crate::play::{self, When};
-use crate::{system, window, App};
+use crate::system::{self, Service};
+use crate::{window, App};
 use blackbox_core::model::{Role, Target};
 use blackbox_core::route::{self, Hop};
 use blackbox_core::runner::Status;
@@ -13,7 +14,7 @@ use blackbox_overlay::key::Key;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 
 const EVENTS: u32 = 100;
 
@@ -186,6 +187,28 @@ pub fn start_with_windows(on: bool) -> bool {
 }
 
 #[tauri::command(async)]
+pub fn service() -> Service {
+    system::service()
+}
+
+/// Installs or removes the optional service. Returns when the user has decided and it is done, with
+/// the number that Windows gives the reason if it did not work.
+#[tauri::command(async)]
+pub fn set_service(window: WebviewWindow, on: bool) -> Option<u32> {
+    let what = if on { "installed" } else { "removed" };
+    match system::set_service(on, &window) {
+        Ok(()) => {
+            log!("the service was {what}");
+            None
+        }
+        Err(error) => {
+            log!("the service was not {what}: error {error}");
+            Some(error)
+        }
+    }
+}
+
+#[tauri::command(async)]
 pub fn simulate(app: State<App>, scenario: Scenario) {
     app.simulate().play(scenario);
 }
@@ -205,10 +228,11 @@ pub fn end_simulation(app: State<App>) {
 #[tauri::command(async)]
 pub fn debug_report(app: State<App>) -> String {
     let about = format!(
-        "blackbox {} on {} {}",
+        "blackbox {} on {} {}, service: {:?}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
-        std::env::consts::ARCH
+        std::env::consts::ARCH,
+        system::service()
     );
     report::write(&app.real, &app.folder, &about)
 }

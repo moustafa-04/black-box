@@ -1,0 +1,17 @@
+﻿; Added to the installer that Tauri makes. The encoding mark at the start of this file tells the
+; compiler that it is UTF-8.
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  ; The optional service was installed separately, by an administrator. This uninstaller has no such
+  ; rights, but the service can ask for them itself.
+  ${If} $UpdateMode <> 1
+  ${AndIf} $PassiveMode <> 1
+    SetRegView 64
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\BlackBoxTraffic" "UninstallString"
+    SetRegView lastused
+    ${If} $0 != ""
+    ${AndIf} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "خدمة توقيت الحزم ما زالت مركّبة. هل تريد إزالتها أيضًا؟$\r$\n$\r$\nاختر «لا» إذا كنت ستركّب البرنامج من جديد." /SD IDNO IDYES`
+      ExecWait $0
+    ${EndIf}
+  ${EndIf}
+!macroend

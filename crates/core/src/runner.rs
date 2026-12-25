@@ -534,7 +534,7 @@ impl<P: Platform> Runner<P> {
         let snapshot = self.engine.snapshot();
         Status {
             headline: text_ar::headline(&snapshot),
-            legs: path::legs(&snapshot),
+            legs: path::legs(&snapshot, self.listening),
             snapshot,
             route: self.route.clone(),
             tracing: self.tracing,
