@@ -120,8 +120,8 @@ async function connect() {
   await page.locator('h1').waitFor();
 }
 
-async function start() {
-  console.log(`the window is there after ${windows.start(program, NAME)} ms`);
+async function start(title = NAME) {
+  console.log(`the window is there after ${windows.start(program, title)} ms`);
   await connect();
   await sleep(500);
   console.log(lastInLog('ready after') ?? lastInLog('page ready') ?? 'the page is not ready yet');
@@ -315,22 +315,65 @@ if (older) {
   });
 }
 
-await step('first start', async () => {
-  await start();
+await step('first start, in the language of this Windows', async () => {
+  await start('Black Box');
   assert.equal(windows.owner('blackbox'), 'tester');
   windows.photograph(join(pictures, 'first-start.png'));
   console.log(await headline());
-  const again = button(/^إعادة (البحث|الفحص)$/);
+  const again = button(/^(Search|Check) again$/);
   await again.and(page.locator(':enabled')).waitFor({ timeout: 40_000 });
   console.log(await headline());
   await save('first-start-page.png');
+  await button('Not now').click();
+});
+
+await step('everything in English', async () => {
+  const noArabic = async () => {
+    const left = await page.evaluate(() =>
+      document.body.innerText.split('\n').filter((line) => /[\u0600-\u06ff]/.test(line)),
+    );
+    assert.deepEqual(left, []);
+  };
+  await button('Settings').click();
+  await save('english-settings.png');
+  await button('Simulate faults').click();
+  await button('Cut cable').click();
+  const where = 'the problem is in the cable or the middle router';
+  await until('the cut cable is found', 25, async () =>
+    (await page.locator('h1').innerText()).replace(/\s+/g, ' ').includes(`and ${where}`),
+  );
+  await sleep(1_200);
+  await save('english-cut-cable.png');
+  await noArabic();
+  await checkIcon(`Simulation: The internet is cut, and ${where}`, 'icon-english.png');
+  assert(windows.overlay(), 'the simulation does not show the small window');
+  await part('timeline').scrollIntoViewIfNeeded();
+  await calm();
+  await save('english-timeline.png');
+  const match = part('match');
+  assert.equal(
+    await plain(match.locator('.big')),
+    '5 moments of lag, 4 of them between the router and MikroTik',
+  );
+  await match.scrollIntoViewIfNeeded();
+  await calm();
+  await save('english-match.png');
+  await button('End the simulation').click();
+  await button('End the simulation').waitFor({ state: 'detached', timeout: 3_000 });
+});
+
+await step('it speaks Arabic if one wants', async () => {
+  await button('Settings').click();
+  await page.getByText('العربية', { exact: true }).click();
+  await button('الإعدادات').waitFor();
+  await until('the window has its Arabic name', 5, () => windows.isVisible(NAME));
   await button('ليس الآن').click();
 });
 
 await step('pings are blocked here, although web pages open', async () => {
   const said = new Set();
   const end = Date.now() + 60_000;
-  while (!said.has('القياس محجوب، والنت يعمل')) {
+  while (!said.has('القياس محجوب، والإنترنت يعمل')) {
     assert(Date.now() < end, `it only said ${[...said]}`);
     said.add(await headline());
     const faults = (await events()).filter((e) => !e.includes('كان مغلقًا'));
@@ -444,7 +487,7 @@ await step('match mode comes with the game, and the small window with it', async
 await step('the key marks a moment while the game is in front', async () => {
   assert(await pressed(), 'the key did nothing');
   windows.photograph(join(pictures, 'overlay-noted.png'));
-  await waitForEvent('لحظة لاق', 10);
+  await waitForEvent('لحظة تأخّر', 10);
   await sleep(3_500);
   windows.photograph(join(pictures, 'overlay-reason.png'));
   await button('التفاصيل').first().click();
@@ -484,7 +527,7 @@ await step('over another game there is nothing', async () => {
   copyFileSync(GAME, OTHER);
   windows.startGame(OTHER);
   await page.getByText('Counter-Strike 2 تعمل الآن').waitFor({ timeout: 15_000 });
-  await page.getByText('يُقاس النت وحده').waitFor({ timeout: 5_000 });
+  await page.getByText('يُقاس الإنترنت وحده').waitFor({ timeout: 5_000 });
   await sleep(4_000);
   assert(await toggle('وضع المباراة').isChecked(), 'match mode did not come');
   assert.equal(windows.overlay(), null);
@@ -523,7 +566,7 @@ await step('what was played is looked at', async () => {
   console.log(await match.innerText());
   await save('match.png');
   // This machine stands still for a moment now and then, which counts as well.
-  assert.match(await match.locator('.big').innerText(), /^(لحظتا لاق|\d+ لحظات لاق)/);
+  assert.match(await match.locator('.big').innerText(), /^(لحظتا تأخّر|\d+ لحظات تأخّر)/);
   assert.equal(await match.getByText('ضغطت المفتاح').count(), 2);
 
   await match.getByRole('button', { name: 'كل الجلسات (2)' }).click();
@@ -536,7 +579,7 @@ await step('what was played is looked at', async () => {
     .last()
     .click();
   await look()
-    .getByRole('heading', { name: /لحظة لاق/ })
+    .getByRole('heading', { name: /لحظة تأخّر/ })
     .waitFor();
   await calm();
   console.log(await look().innerText());
@@ -574,11 +617,11 @@ await step('the simulation leaves the real log alone', async () => {
   const cable = 'من الكبل أو الراوتر الوسيط';
   for (const [scenario, says, picture] of [
     ['كبل ضعيف', `المشكلة ${cable}`, 'weak-cable'],
-    ['كبل مقطوع', `النت مقطوع، والمشكلة ${cable}`, 'cut-cable'],
+    ['كبل مقطوع', `الإنترنت مقطوع، والمشكلة ${cable}`, 'cut-cable'],
     ['بطء عند المزوّد', 'المشكلة من المزوّد', 'slow-provider'],
-    ['تعطّل الـDNS', 'المواقع لا تفتح، والمشكلة من الـDNS', 'names-fail'],
+    ['تعطّل الـDNS', 'المواقع لا تُفتح، والمشكلة من الـDNS', 'names-fail'],
     ['سكون الجهاز', 'لا توجد بيانات بعد', 'sleep'],
-    ['النت سليم', 'ممتاز', 'fine-again'],
+    ['الإنترنت سليم', 'ممتاز', 'fine-again'],
   ]) {
     await button(scenario).click();
     await waitForHeadline(says, 25);
@@ -597,7 +640,7 @@ await step('the simulation leaves the real log alone', async () => {
   await match.getByRole('button', { name: 'كل المباريات' }).click();
   await match.locator('.older button').nth(1).click();
   await sleep(300);
-  const conclusion = '5 لحظات لاق، 4 منها بين الراوتر والـMikroTik';
+  const conclusion = '5 لحظات تأخّر، 4 منها بين الراوتر والـMikroTik';
   assert.equal(await plain(match.locator('.big')), conclusion);
   await match.scrollIntoViewIfNeeded();
   await calm();
@@ -783,7 +826,7 @@ await step('the service is offered during play, and Windows is told no', async (
   await button('ما هي؟').click();
   await sleep(400);
   await save('service-asks.png');
-  await button('تركيب الخدمة').click();
+  await button('تثبيت الخدمة').click();
   await page.getByText('ينتظر ويندوز موافقتك').waitFor({ timeout: 3_000 });
   windows.refuse();
   // Whoever says no gets the first answer. Here the question goes away without one.
@@ -802,7 +845,7 @@ await step('it is installed from the page, and finds the server of the game', as
   console.log(`what the app may do without asking: ${windows.letBecomeAdministrator()}`);
   await start();
   await button('ما هي؟').click();
-  await button('تركيب الخدمة').click();
+  await button('تثبيت الخدمة').click();
   const began = Date.now();
   await page.getByText('لا تحتاج أن تفعل شيئًا آخر').waitFor({ timeout: 40_000 });
   console.log(`installed after ${Date.now() - began} ms`);
@@ -819,7 +862,7 @@ await step('it is installed from the page, and finds the server of the game', as
   assert(now.server.received > 40 && now.server.sent > 40);
   assert.equal(now.load.exact, true);
   await waitForHeadline('ممتاز', 10);
-  await page.getByText('الطريق سليم من جهازك إلى سيرفر اللعبة').waitFor({ timeout: 3_000 });
+  await page.getByText('الطريق سليم من جهازك إلى خادم اللعبة').waitFor({ timeout: 3_000 });
   await button('القياسات بالأرقام').click();
   await sleep(400);
   await page.locator('table').last().scrollIntoViewIfNeeded();
@@ -837,7 +880,7 @@ await step('a server that stands still for half a second again and again', async
   await sleep(10_000);
   const now = await status();
   console.log(await headline(), now.finding, now.server);
-  assert.match(await headline(), /سيرفر اللعبة/);
+  assert.match(await headline(), /خادم اللعبة/);
   assert(Math.abs(now.finding.stall_ms - 500) < 120, `${now.finding.stall_ms} ms`);
   await save('service-stalls.png');
   // Only the game is behind it.
@@ -848,7 +891,7 @@ await step('a server that stands still for half a second again and again', async
   windows.restore(NAME);
   server.postMessage(false);
   await waitForHeadline('ممتاز', 90);
-  await waitForEvent('سيرفر اللعبة', 5);
+  await waitForEvent('خادم اللعبة', 5);
   console.log(await events());
 });
 
@@ -876,7 +919,7 @@ await step('the server that stood still is what was wrong in the match', async (
   await calm();
   console.log(await match.innerText());
   await save('match-server.png');
-  assert.match(await match.locator('.big').innerText(), /سيرفر اللعبة/);
+  assert.match(await match.locator('.big').innerText(), /خادم اللعبة/);
   await match.locator('ol button').first().click();
   await look().waitFor();
   await calm();
@@ -887,7 +930,7 @@ await step('the server that stood still is what was wrong in the match', async (
 
 await step('it is removed in the settings', async () => {
   await button('الإعدادات').click();
-  await page.getByText('مركّبة، وتعمل أثناء اللعب فقط').waitFor({ timeout: 3_000 });
+  await page.getByText('مثبّتة، وتعمل أثناء اللعب فقط').waitFor({ timeout: 3_000 });
   await button('خدمة توقيت الحزم').click();
   await button('إزالة الخدمة').click();
   await page.getByText('أُزيلت الخدمة').waitFor({ timeout: 40_000 });
@@ -915,10 +958,10 @@ await step('uninstalled while it runs', async () => {
 await step('uninstalled by hand, and the service with it', async () => {
   install(installer);
   windows.startInBackground(join(home, 'uninstall.exe'), []);
-  console.log(windows.answer('^إزالة$', join(pictures, 'uninstall.png')));
+  console.log(windows.answer('^(إزالة|Uninstall)$', join(pictures, 'uninstall.png')));
   console.log(windows.answer('^(Yes|نعم)$', join(pictures, 'uninstall-service.png')));
   await until('the service is gone', 30, () => windows.service(SERVICE) === '');
-  console.log(windows.answer('^إغلاق$', join(pictures, 'uninstalled.png')));
+  console.log(windows.answer('^(إغلاق|Close)$', join(pictures, 'uninstalled.png')));
   assert(!existsSync(program));
 });
 

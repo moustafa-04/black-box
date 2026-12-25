@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import { api, type Service } from './api';
 
   /** Windows gives this number when the user declines. */
@@ -35,57 +36,119 @@
     if (working) e.preventDefault();
   }}
 >
-  <h2 id="service">خدمة توقيت الحزم</h2>
+  <h2 id="service">{t('خدمة توقيت الحزم', 'Packet timing service')}</h2>
   {#if removed}
-    <p>أُزيلت الخدمة، ولم يبقَ منها شيء يعمل. كل شيء آخر في البرنامج يعمل كما كان.</p>
+    <p>
+      {t(
+        'أُزيلت الخدمة، ولم يبقَ منها شيء يعمل. كل شيء آخر في البرنامج يعمل كما كان.',
+        'The service was removed, and nothing of it is left running. Everything else in the app works as before.',
+      )}
+    </p>
   {:else if service === 'missing'}
     <p>
-      خدمة صغيرة اختيارية، تخبر البرنامج متى تصل كل حزمة من سيرفر اللعبة ومتى تخرج إليه. معها يعرف:
+      {t(
+        'خدمة صغيرة اختيارية، تخبر البرنامج متى تصل كل حزمة من خادم اللعبة ومتى تخرج إليه. معها يعرف:',
+        'A small optional service. It tells the app when each packet from the game server arrives and when one leaves for it. With it the app knows:',
+      )}
     </p>
     <ul>
-      <li>أي سيرفر تلعب عليه، وهل المشكلة في الطريق إليه.</li>
-      <li>التوقفات القصيرة التي ترجّعك إلى الخلف، حتى لو بقي البنق طبيعيًا.</li>
-      <li>هل يضيع ما ترسله أم ما يصلك، وأي برنامج يستهلك النت بالضبط.</li>
+      <li>
+        {t(
+          'أي خادم تلعب عليه، وهل المشكلة في الطريق إليه.',
+          'Which server you play on, and whether the problem is on the way to it.',
+        )}
+      </li>
+      <li>
+        {t(
+          'التوقفات القصيرة التي تعيدك إلى الخلف، حتى لو بقي زمن الاستجابة طبيعيًا.',
+          'The short stops that pull you back, even if the reply time stays normal.',
+        )}
+      </li>
+      <li>
+        {t(
+          'هل يضيع ما ترسله أم ما يصلك، وأي برنامج يستهلك الإنترنت بالضبط.',
+          'Whether what you send or what you receive is lost, and exactly which program uses the internet.',
+        )}
+      </li>
     </ul>
-    <p>تعمل مع <bdi>Overwatch</bdi> فقط، لا مع الألعاب الأخرى.</p>
-    <h3>ماذا تقرأ؟</h3>
     <p>
-      عنوان كل حزمة وحجمها ووقتها من سجل ويندوز، أثناء اللعب فقط. لا تقرأ محتوى الحزم ولا تغيّرها،
-      ولا تلمس اللعبة.
+      {t('تعمل مع', 'It works with')} <bdi>Overwatch</bdi>
+      {t('فقط، لا مع الألعاب الأخرى.', 'only, not with the other games.')}
     </p>
-    <h3>هل فيها خطر على حسابك؟</h3>
+    <h3>{t('ماذا تقرأ؟', 'What does it read?')}</h3>
     <p>
-      قليل، لكنه ليس صفرًا. لم أجد حالة حظر بسبب قراءة هذا السجل، لكن اتفاقية <bdi>Blizzard</bdi> تمنع
-      بعبارة عامة كل برنامج غير مصرّح به يجمع معلومات عن ألعابها. القرار لك، وكل شيء آخر يعمل بدونها.
+      {t(
+        'عنوان كل حزمة وحجمها ووقتها من سجل ويندوز، أثناء اللعب فقط. لا تقرأ محتوى الحزم ولا تغيّرها، ولا تلمس اللعبة.',
+        'The address, size and time of each packet from the notes of Windows, only during play. It never reads or changes what is in the packets, and does not touch the game.',
+      )}
+    </p>
+    <h3>{t('هل فيها خطر على حسابك؟', 'Is it a risk for your account?')}</h3>
+    <p>
+      {t(
+        'قليل، لكنه ليس صفرًا. لم أجد حالة حظر بسبب قراءة هذا السجل، لكن اتفاقية',
+        'A small one, but not zero. I found no ban for reading these notes, but the agreement of',
+      )} <bdi>Blizzard</bdi>
+      {t(
+        'تمنع بعبارة عامة كل برنامج غير مصرّح به يجمع معلومات عن ألعابها. القرار لك، وكل شيء آخر يعمل بدونها.',
+        'forbids, in general words, every unauthorized program that collects information about its games. The decision is yours, and everything else works without the service.',
+      )}
     </p>
   {:else if service === 'outdated'}
-    <p>الخدمة المركّبة من إصدار آخر، فلا يفهمها هذا البرنامج. حدّثها ليعمل التوقيت من جديد.</p>
+    <p>
+      {t(
+        'الخدمة المثبّتة من إصدار آخر، فلا يفهمها هذا البرنامج. حدّثها ليعمل التوقيت من جديد.',
+        'The installed service is from another version, so this app does not understand it. Update it to get the timing back.',
+      )}
+    </p>
   {:else}
-    <p>الخدمة مركّبة. تعمل وحدها عندما تفتح <bdi>Overwatch</bdi>، وتتوقف بعد إغلاقها.</p>
+    <p>
+      {t(
+        'الخدمة مثبّتة. تعمل وحدها عندما تفتح',
+        'The service is installed. It runs by itself when you open',
+      )} <bdi>Overwatch</bdi>{t('، وتتوقف بعد إغلاقها.', ' and stops when you close it.')}
+    </p>
   {/if}
 
   <p class="answer" aria-live="polite">
     {#if working}
-      ينتظر ويندوز موافقتك. قد يكتب «ناشر غير معروف»، لأن البرنامج غير موقّع.
+      {t(
+        'ينتظر ويندوز موافقتك. قد يكتب «ناشر غير معروف»، لأن البرنامج غير موقّع.',
+        'Windows is waiting for your permission. It may say “Unknown publisher”, because the app is not signed.',
+      )}
     {:else if error === DECLINED}
-      لم يتغير شيء، لأنك لم تعطِ الإذن.
+      {t(
+        'لم يتغير شيء، لأنك لم تعطِ الإذن.',
+        'Nothing has changed, because you did not give permission.',
+      )}
     {:else if error !== null}
-      لم ينجح ذلك. رقم الخطأ من ويندوز: <bdi>{error}</bdi>.
+      {t('لم ينجح ذلك. رقم الخطأ من ويندوز:', 'That did not work. The error number from Windows:')}
+      <bdi>{error}</bdi>.
     {:else if removed}
-      يمكنك تركيبها من جديد متى شئت من الإعدادات.
+      {t(
+        'يمكنك تثبيتها من جديد متى شئت من الإعدادات.',
+        'You can install it again in the settings at any time.',
+      )}
     {:else if done}
-      تم. لا تحتاج أن تفعل شيئًا آخر.
+      {t('تم. لا تحتاج أن تفعل شيئًا آخر.', 'Done. You do not have to do anything else.')}
     {:else if service === 'installed'}
-      إزالتها تحتاج إذن المدير أيضًا، ولا تؤثر في بقية البرنامج.
+      {t(
+        'إزالتها تحتاج إذن المدير أيضًا، ولا تؤثر في بقية البرنامج.',
+        "Removing it needs an administrator's permission too, and does not affect the rest of the app.",
+      )}
     {:else}
-      سيطلب ويندوز إذن المدير مرة واحدة.
+      {t(
+        'سيطلب ويندوز إذن المدير مرة واحدة.',
+        "Windows will ask once for an administrator's permission.",
+      )}
     {/if}
   </p>
 
   <div>
     {#if service !== 'installed' && !removed}
       <button type="button" class="primary" disabled={working} onclick={() => change(true)}>
-        {service === 'outdated' ? 'تحديث الخدمة' : 'تركيب الخدمة'}
+        {service === 'outdated'
+          ? t('تحديث الخدمة', 'Update the service')
+          : t('تثبيت الخدمة', 'Install the service')}
       </button>
     {/if}
     <button
@@ -94,11 +157,11 @@
       disabled={working}
       onclick={() => dialog.close()}
     >
-      {service === 'installed' || done ? 'إغلاق' : 'ليس الآن'}
+      {service === 'installed' || done ? t('إغلاق', 'Close') : t('ليس الآن', 'Not now')}
     </button>
     {#if service !== 'missing'}
       <button type="button" class="plain" disabled={working} onclick={() => change(false)}>
-        إزالة الخدمة
+        {t('إزالة الخدمة', 'Remove the service')}
       </button>
     {/if}
   </div>

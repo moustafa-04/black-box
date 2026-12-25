@@ -7,7 +7,7 @@ use crate::diagnosis::{links_before, FaultKind, Segment};
 use crate::engine::{FindingView, Snapshot, State, StationView};
 use crate::model::Role;
 use crate::runner::Listening;
-use crate::text_ar::{self, Quantity};
+use crate::text::{self, Quantity};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -78,12 +78,11 @@ pub fn legs(snapshot: &Snapshot, listening: Listening) -> Vec<Leg> {
         (State::Disconnected, _) => mark(&mut links, &[Segment::PcRouter], |leg| {
             leg.condition = Condition::Bad;
             leg.harm = Some(Harm::Cut);
-            leg.says = text_ar::unlinked(snapshot.link.state).to_owned();
+            leg.says = text::unlinked(snapshot.link.state).to_owned();
             leg.value = None;
         }),
         (State::Problem | State::Uncertain, Some(finding)) => {
-            let certain =
-                snapshot.state == State::Problem && text_ar::known_place(finding).is_some();
+            let certain = snapshot.state == State::Problem && text::known_place(finding).is_some();
             mark(&mut links, &finding.segments, |leg| {
                 leg.condition = if certain {
                     Condition::Bad
@@ -91,15 +90,15 @@ pub fn legs(snapshot: &Snapshot, listening: Listening) -> Vec<Leg> {
                     Condition::Doubt
                 };
                 leg.harm = Some(harm(finding));
-                leg.says = text_ar::damage(finding, certain).to_owned();
-                leg.value = text_ar::extent(finding);
+                leg.says = text::damage(finding, certain).to_owned();
+                leg.value = text::extent(finding);
             });
         }
         // It works again, but this is where one would look first.
         (State::Settling, Some(finding)) => {
-            let says = match text_ar::known_place(finding) {
-                Some(_) => text_ar::WAS_HERE,
-                None => text_ar::MAY_HAVE_BEEN_HERE,
+            let says = match text::known_place(finding) {
+                Some(_) => text::was_here(),
+                None => text::may_have_been_here(),
             };
             let hit = |link: &&mut (Vec<Segment>, Leg)| {
                 link.0.iter().any(|s| finding.segments.contains(s))
@@ -113,7 +112,7 @@ pub fn legs(snapshot: &Snapshot, listening: Listening) -> Vec<Leg> {
         (state, _) => {
             for (_, leg) in &mut links {
                 leg.condition = Condition::Unknown;
-                leg.says = text_ar::unjudged(state).to_owned();
+                leg.says = text::unjudged(state).to_owned();
                 if state != State::Collecting {
                     leg.value = None;
                 }
@@ -128,7 +127,7 @@ pub fn legs(snapshot: &Snapshot, listening: Listening) -> Vec<Leg> {
         .is_some_and(|f| f.kind == FaultKind::Dns)
     {
         if let Some(internet) = legs.iter_mut().find(|l| l.role == Role::Internet) {
-            internet.remark = Some(text_ar::NAMES_FAIL.to_owned());
+            internet.remark = Some(text::names_fail().to_owned());
             internet.trouble = true;
         }
     }
@@ -144,7 +143,7 @@ fn stations(snapshot: &Snapshot, wanted: impl Fn(Role) -> bool) -> Vec<&StationV
 fn leg(role: Role, ends: &[&StationView]) -> Leg {
     let name = match ends {
         [one] if role != Role::Internet => one.target.name.clone(),
-        _ => text_ar::role(role).to_owned(),
+        _ => text::role(role).to_owned(),
     };
     let silent = ends.iter().all(|s| s.silent);
     // Of several servers the fastest one shows best what the line can do.
@@ -166,12 +165,12 @@ fn leg(role: Role, ends: &[&StationView]) -> Leg {
         },
         harm: None,
         says: if measured {
-            text_ar::LINK_FINE.to_owned()
+            text::link_fine().to_owned()
         } else {
-            text_ar::not_measured(Listening::Off).to_owned()
+            text::not_measured(Listening::Off).to_owned()
         },
-        value: answer.map(text_ar::reply_time),
-        remark: (silent && asked).then(|| text_ar::IGNORES_PING.to_owned()),
+        value: answer.map(text::reply_time),
+        remark: (silent && asked).then(|| text::ignores_ping().to_owned()),
         trouble: false,
     }
 }
@@ -183,13 +182,13 @@ fn game_leg(ends: &[&StationView], heard: bool, listening: Listening) -> Leg {
     let stand_in = ends.iter().any(|s| s.stand_in && !s.silent);
     if heard {
         leg.condition = Condition::Good;
-        leg.says = text_ar::LINK_FINE.to_owned();
+        leg.says = text::link_fine().to_owned();
     } else if leg.condition == Condition::Unknown {
-        leg.says = text_ar::not_measured(listening).to_owned();
+        leg.says = text::not_measured(listening).to_owned();
     }
     if stand_in {
-        leg.name = text_ar::role(Role::Game).to_owned();
-        leg.remark = Some(text_ar::STAND_IN.to_owned());
+        leg.name = text::role(Role::Game).to_owned();
+        leg.remark = Some(text::stand_in().to_owned());
     }
     leg
 }
@@ -208,7 +207,7 @@ fn mark(links: &mut [(Vec<Segment>, Leg)], places: &[Segment], damage: impl Fn(&
             }
         } else if passed && link.1.condition == Condition::Good {
             link.1.condition = Condition::Behind;
-            link.1.says = text_ar::BEHIND.to_owned();
+            link.1.says = text::behind().to_owned();
             link.1.value = None;
         }
     }
@@ -238,7 +237,7 @@ mod tests {
     use super::*;
     use crate::model::{LinkInfo, LinkState};
     use crate::sim::{targets, Fault, World, GAME, QUIET_GAME, SERVER_A};
-    use crate::text_ar::{blame, headline};
+    use crate::text::{blame, headline};
     use crate::window::Shows;
     use Condition::*;
 
@@ -295,7 +294,7 @@ mod tests {
         world.run(10.0);
         let after = game(&world);
         assert_eq!((after.condition, &after.says[..]), (Good, "سليم"));
-        assert_eq!(after.remark.as_deref(), Some("لا يرد على البنق"));
+        assert_eq!(after.remark.as_deref(), Some("لا يرد على ping"));
         assert_eq!(after.value, None);
 
         world.net.faults.push(Fault::ServerStalls(2_000, 500));
@@ -331,8 +330,8 @@ mod tests {
         world.measure(hop, QUIET_GAME, Shows::Delay);
         world.run(10.0);
         let leg = legs(&world.engine.snapshot()).pop().unwrap();
-        assert_eq!(leg.name, "سيرفر اللعبة");
-        assert_eq!(leg.remark.as_deref(), Some("البنق لأقرب جهاز قبله"));
+        assert_eq!(leg.name, "خادم اللعبة");
+        assert_eq!(leg.remark.as_deref(), Some("الزمن لأقرب جهاز قبله"));
         assert!(leg.value.is_some());
     }
 
@@ -431,7 +430,7 @@ mod tests {
         ));
         assert_eq!(conditions(&legs), [Good; 4]);
         assert_eq!(legs[1].value, None);
-        assert_eq!(legs[1].remark.as_deref(), Some("لا يرد على البنق"));
+        assert_eq!(legs[1].remark.as_deref(), Some("لا يرد على ping"));
         assert!(!legs[1].trouble);
     }
 
@@ -471,7 +470,7 @@ mod tests {
     fn a_game_server_that_is_not_known_or_never_answered_is_not_judged() {
         let without = legs(&after(targets(false, false), &[], 10.0));
         assert_eq!(conditions(&without), [Good, Good, Good, Unknown]);
-        assert_eq!(without[3].name, "سيرفر اللعبة");
+        assert_eq!(without[3].name, "خادم اللعبة");
         assert_eq!(without[3].remark, None);
 
         let mut world = World::new(3, targets(false, true));

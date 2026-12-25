@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import { SvelteSet } from 'svelte/reactivity';
   import { slide } from 'svelte/transition';
   import { prefersReducedMotion } from 'svelte/motion';
@@ -18,7 +19,11 @@
   } = $props();
 
   const FEW = 4;
-  const levels = { low: 'غير مؤكد', medium: 'ثقة متوسطة', high: 'ثقة عالية' };
+  const levels = {
+    low: t('غير مؤكد', 'Not certain'),
+    medium: t('ثقة متوسطة', 'Medium confidence'),
+    high: t('ثقة عالية', 'High confidence'),
+  };
 
   let all = $state(false);
   /** The moments whose details are shown, by their start. */
@@ -41,10 +46,13 @@
 </script>
 
 <section aria-labelledby="events">
-  <h2 id="events">آخر الأحداث</h2>
+  <h2 id="events">{t('آخر الأحداث', 'Latest events')}</h2>
   {#if rows.length === 0}
     <p class="empty">
-      لم يُسجَّل شيء حتى الآن. كل عطل سيظهر هنا بوقته ومدته ومكانه، حتى لو حدث والنافذة مغلقة.
+      {t(
+        'لم يُسجَّل شيء حتى الآن. كل عطل سيظهر هنا بوقته ومدته ومكانه، حتى لو حدث والنافذة مغلقة.',
+        'Nothing has been recorded so far. Every fault will show up here with its time, length and place, even if it happens while the window is closed.',
+      )}
     </p>
   {:else}
     {#each days as group (group.name)}
@@ -81,7 +89,7 @@
                   aria-expanded={open.has(row.start)}
                   onclick={() => toggle(row)}
                 >
-                  التفاصيل
+                  {t('التفاصيل', 'Details')}
                   <svg
                     class={{ open: open.has(row.start) }}
                     width="12"
@@ -93,7 +101,7 @@
                   </svg>
                 </button>
               {:else if row.end === null}
-                مستمر منذ {duration(now - row.start, true)}
+                {t('مستمر منذ', 'Going on for')} {duration(now - row.start, true)}
               {:else if row.end > row.start}
                 {duration(row.end - row.start)}
               {/if}
@@ -101,7 +109,7 @@
             <button
               type="button"
               class="time"
-              title="عرض في الخط الزمني"
+              title={t('عرض في الخط الزمني', 'Show in the timeline')}
               onclick={() => onopen(row)}
             >
               {clock(row.start)}
@@ -120,7 +128,9 @@
     {/each}
     {#if rows.length > FEW}
       <button type="button" class="plain" onclick={() => (all = !all)}>
-        {all ? 'عرض الأخيرة فقط' : `عرض الكل (${rows.length})`}
+        {all
+          ? t('عرض الأخيرة فقط', 'Show only the latest')
+          : t(`عرض الكل (${rows.length})`, `Show all (${rows.length})`)}
       </button>
     {/if}
   {/if}
@@ -172,7 +182,10 @@
     rotate: 90deg;
     transition: rotate 160ms ease-out;
   }
-  li button .open {
+  li button svg:dir(ltr) {
+    rotate: -90deg;
+  }
+  li button svg.open {
     rotate: 0deg;
   }
   small {

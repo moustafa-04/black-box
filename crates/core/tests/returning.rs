@@ -6,7 +6,7 @@ use blackbox_core::engine::State;
 use blackbox_core::incident::Incident;
 use blackbox_core::schedule::Mode;
 use blackbox_core::sim::{targets, Fault, World, SERVER_A, SERVER_B};
-use blackbox_core::text_ar::headline;
+use blackbox_core::text::headline;
 
 const PLACE: Segment = Segment::RouterProvider;
 const MODES: [Mode; 2] = [Mode::Normal, Mode::Match];
@@ -232,7 +232,9 @@ fn a_crowded_line_is_not_taken_for_a_weak_cable() {
                     for _ in 0..seconds {
                         world.run(1.0);
                         let details = headline(&world.engine.snapshot()).details;
-                        let cable = details.iter().any(|d| d.contains("دون أن يرتفع البنق"));
+                        let cable = details
+                            .iter()
+                            .any(|d| d.contains("دون أن يزيد زمن الاستجابة"));
                         assert!(!cable, "{mode:?} {seed}: {details:?}");
                     }
                 }
@@ -253,7 +255,7 @@ fn a_restless_line_that_stays_dead_is_an_outage() {
             let finding = snapshot.finding.as_ref().unwrap();
             assert_eq!(finding.kind, FaultKind::Outage, "{finding:#?}");
             assert!(!finding.restless, "{finding:#?}");
-            assert!(headline(&snapshot).title.starts_with("النت مقطوع"));
+            assert!(headline(&snapshot).title.starts_with("الإنترنت مقطوع"));
         }
     }
 }

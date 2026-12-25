@@ -1,9 +1,14 @@
 <script lang="ts">
+  import { t } from './language';
   import type { Level } from './api';
 
   let { level }: { level: Level } = $props();
 
-  const names = { low: 'ثقة ضعيفة', medium: 'ثقة متوسطة', high: 'ثقة عالية' };
+  const names = {
+    low: t('ثقة ضعيفة', 'Low confidence'),
+    medium: t('ثقة متوسطة', 'Medium confidence'),
+    high: t('ثقة عالية', 'High confidence'),
+  };
   const filled = $derived({ low: 1, medium: 2, high: 3 }[level]);
 </script>
 

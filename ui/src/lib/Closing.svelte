@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import { api } from './api';
   import Mark from './Mark.svelte';
 
@@ -8,20 +9,37 @@
 </script>
 
 <dialog bind:this={dialog} aria-labelledby="closing">
-  <h2 id="closing">تُغلق النافذة، ويستمر القياس</h2>
-  <p>يبقى البرنامج بجانب الساعة، وأيقونته تخبرك بحال النت:</p>
+  <h2 id="closing">
+    {t('تُغلق النافذة، ويستمر القياس', 'The window closes, and measuring goes on')}
+  </h2>
+  <p>
+    {t(
+      'يبقى البرنامج بجانب الساعة، وأيقونته تخبرك بحال الإنترنت:',
+      'The app stays beside the clock, and its icon tells you how the internet is:',
+    )}
+  </p>
   <ul>
-    <li><Mark tone="good" size={26} />سليم</li>
-    <li><Mark tone="doubt" size={26} />غير مؤكد</li>
-    <li><Mark tone="bad" size={26} />توجد مشكلة</li>
+    <li><Mark tone="good" size={26} />{t('سليم', 'Fine')}</li>
+    <li><Mark tone="doubt" size={26} />{t('غير مؤكد', 'Not certain')}</li>
+    <li><Mark tone="bad" size={26} />{t('توجد مشكلة', 'There is a problem')}</li>
   </ul>
   <p>
-    اضغط الأيقونة لتفتح النافذة من جديد. إذا لم تجدها، فاضغط السهم <bdi class="arrow">^</bdi> بجانب الساعة،
-    واسحبها منه لتبقى ظاهرة.
+    {t(
+      'اضغط الأيقونة لتفتح النافذة من جديد. إذا لم تجدها، فاضغط السهم',
+      'Click the icon to open the window again. If you cannot find it, click the arrow',
+    )} <bdi class="arrow">^</bdi>
+    {t(
+      'بجانب الساعة، واسحبها منه لتبقى ظاهرة.',
+      'beside the clock and drag the icon out to keep it in sight.',
+    )}
   </p>
   <div>
-    <button type="button" class="primary" onclick={api.closeWindow}>فهمت، أغلق النافذة</button>
-    <button type="button" class="plain" onclick={api.quit}>أوقف القياس وأنهِ البرنامج</button>
+    <button type="button" class="primary" onclick={api.closeWindow}>
+      {t('فهمت، أغلق النافذة', 'Got it, close the window')}
+    </button>
+    <button type="button" class="plain" onclick={api.quit}>
+      {t('أوقف القياس وأنهِ البرنامج', 'Stop measuring and quit')}
+    </button>
   </div>
 </dialog>
 

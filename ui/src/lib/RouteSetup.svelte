@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import { untrack, type Snippet } from 'svelte';
   import { api, type Choice, type Hop, type Role, type Station } from './api';
   import Device from './Device.svelte';
@@ -28,8 +29,8 @@
   }
 
   const names: Record<string, string> = {
-    router: 'الراوتر',
-    middle: 'الراوتر الوسيط',
+    router: t('الراوتر', 'Router'),
+    middle: t('الراوتر الوسيط', 'Middle router'),
     provider: 'MikroTik',
   };
   /** Nobody's home is further than this from the provider's first device. */
@@ -70,11 +71,14 @@
     event.preventDefault();
     const wanted = address.trim();
     if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(wanted)) {
-      message = 'اكتب العنوان كاملًا، مثل 192.168.1.1';
+      message = t(
+        'اكتب العنوان كاملًا، مثل 192.168.1.1',
+        'Write the whole address, such as 192.168.1.1',
+      );
       return;
     }
     if (rows.some((r) => r.address === wanted)) {
-      message = 'هذا العنوان موجود في القائمة.';
+      message = t('هذا العنوان موجود في القائمة.', 'This address is already in the list.');
       return;
     }
     trying = true;
@@ -82,7 +86,10 @@
     const works = await api.answers(wanted).catch(() => false);
     trying = false;
     if (!works) {
-      message = 'لا يوجد رد من هذا العنوان، لذلك لن يفيد في القياس.';
+      message = t(
+        'لا يوجد رد من هذا العنوان، لذلك لن يفيد في القياس.',
+        'Nothing answers at this address, so measuring it would not help.',
+      );
       return;
     }
     rows.splice(1, 0, {
@@ -98,16 +105,19 @@
   async function save() {
     const count = (role: Role) => rows.filter((r) => r.role === role).length;
     if (count('provider') !== 1) {
-      message = 'اختر جهازًا واحدًا للمزوّد.';
+      message = t('اختر جهازًا واحدًا للمزوّد.', 'Choose one device for the provider.');
       return;
     }
     if (count('middle') > 1) {
-      message = 'اختر راوترًا وسيطًا واحدًا على الأكثر.';
+      message = t('اختر راوترًا وسيطًا واحدًا على الأكثر.', 'Choose one middle router at most.');
       return;
     }
     const middle = rows.findIndex((r) => r.role === 'middle');
     if (middle > rows.findIndex((r) => r.role === 'provider')) {
-      message = 'الراوتر الوسيط يأتي قبل جهاز المزوّد.';
+      message = t(
+        'الراوتر الوسيط يأتي قبل جهاز المزوّد.',
+        "The middle router comes before the provider's device.",
+      );
       return;
     }
     const choices: Choice[] = rows.flatMap(({ ttl, address, role, name }) =>
@@ -119,42 +129,60 @@
 </script>
 
 <section aria-labelledby="route">
-  <h1 id="route">{confirmed ? 'طريقك إلى الإنترنت' : 'هل هذا طريقك إلى الإنترنت؟'}</h1>
-  <p>هذه الأجهزة بالترتيب من جهازك إلى المزوّد. صحّح ما تعرف أنه مختلف، وسمّ كل جهاز كما تحب.</p>
+  <h1 id="route">
+    {confirmed
+      ? t('طريقك إلى الإنترنت', 'Your way to the internet')
+      : t('هل هذا طريقك إلى الإنترنت؟', 'Is this your way to the internet?')}
+  </h1>
+  <p>
+    {t(
+      'هذه الأجهزة بالترتيب من جهازك إلى المزوّد. صحّح ما تعرف أنه مختلف، وسمّ كل جهاز كما تحب.',
+      'These are the devices in order, from your PC to the provider. Correct what you know to be different, and name each device as you like.',
+    )}
+  </p>
 
   <ol>
-    <li class="end"><span class="device"><Device role="pc" size={22} /></span>جهازك</li>
+    <li class="end">
+      <span class="device"><Device role="pc" size={22} /></span>{t('جهازك', 'Your PC')}
+    </li>
     {#each rows as row (row)}
       <li class={{ unused: row.role === 'other' }}>
         <span class="device">
           <Device role={row.role === 'other' ? 'unknown' : row.role} size={22} />
         </span>
         {#if row.address === null}
-          <span class="hidden">جهاز لا يكشف عن نفسه، فلا يمكن قياسه وحده.</span>
+          <span class="hidden">
+            {t(
+              'جهاز لا يكشف عن نفسه، فلا يمكن قياسه وحده.',
+              'A device that does not reveal itself, so it cannot be measured alone.',
+            )}
+          </span>
         {:else}
           <span class="who">
             <bdi class="address">{row.address}</bdi>
             <small>
               {#if row.rtt !== null}
-                يرد خلال <bdi dir="ltr">{ms(row.rtt)} ms</bdi>
+                {t('يرد خلال', 'Answers within')} <bdi dir="ltr">{ms(row.rtt)} ms</bdi>
               {:else}
                 <!-- One that was added by hand has been tried out. -->
-                {row.ttl === null ? 'يرد على البنق' : 'لا يرد على البنق'}
+                {row.ttl === null
+                  ? t('يرد على ping', 'Answers pings')
+                  : t('لا يرد على ping', 'Does not answer pings')}
               {/if}
             </small>
           </span>
           {#if row.role === 'router'}
-            <span class="fixed">راوترك</span>
+            <span class="fixed">{t('الراوتر الخاص بك', 'Your router')}</span>
           {:else}
             <span class="choice">
               <select
                 bind:value={row.role}
                 onchange={() => rename(row)}
-                aria-label="دور الجهاز {row.address}"
+                aria-label={t(`دور الجهاز ${row.address}`, `Role of the device ${row.address}`)}
               >
-                <option value="provider">جهاز المزوّد</option>
-                <option value="middle">راوتر وسيط</option>
-                <option value="other">جهاز آخر</option>
+                <option value="provider">{t('جهاز المزوّد', "Provider's device")}</option>
+                <option value="middle">{t('راوتر وسيط', 'Middle router')}</option>
+                <option value="other">{t('جهاز آخر', 'Another device')}</option>
               </select>
               <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                 <path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.75" />
@@ -165,19 +193,26 @@
             bind:value={row.name}
             disabled={row.role === 'other'}
             maxlength="30"
-            placeholder="الاسم"
-            aria-label="اسم الجهاز {row.address}"
+            placeholder={t('الاسم', 'Name')}
+            aria-label={t(`اسم الجهاز ${row.address}`, `Name of the device ${row.address}`)}
           />
         {/if}
       </li>
     {/each}
-    <li class="end"><span class="device"><Device role="internet" size={22} /></span>الإنترنت</li>
+    <li class="end">
+      <span class="device"><Device role="internet" size={22} /></span>{t('الإنترنت', 'Internet')}
+    </li>
   </ol>
 
   <form onsubmit={add}>
-    <label for="middle">الراوتر الوسيط لا يظهر؟ إذا كنت تعرف عنوانه فأضفه:</label>
+    <label for="middle">
+      {t(
+        'الراوتر الوسيط لا يظهر؟ إذا كنت تعرف عنوانه فأضفه:',
+        'The middle router is missing? If you know its address, add it:',
+      )}
+    </label>
     <input id="middle" class="ltr" bind:value={address} placeholder="192.168.1.1" />
-    <button disabled={trying}>{trying ? 'أجرّبه…' : 'أضف'}</button>
+    <button disabled={trying}>{trying ? t('أجرّبه…', 'Trying…') : t('أضف', 'Add')}</button>
   </form>
 
   {@render children?.()}
@@ -185,10 +220,10 @@
   <p class="message" role="status">{message}</p>
   <div class="actions">
     <button type="button" class="primary" onclick={save}>
-      {confirmed ? 'حفظ المسار' : 'تأكيد المسار'}
+      {confirmed ? t('حفظ المسار', 'Save the route') : t('تأكيد المسار', 'Confirm the route')}
     </button>
     <button type="button" onclick={() => api.trace()} disabled={tracing}>
-      {tracing ? 'جارٍ الفحص…' : 'إعادة الفحص'}
+      {tracing ? t('جارٍ الفحص…', 'Checking…') : t('إعادة الفحص', 'Check again')}
     </button>
     <button type="button" class="plain" onclick={onlater}>{later}</button>
   </div>

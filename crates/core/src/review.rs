@@ -8,7 +8,7 @@ use crate::pc::Load;
 use crate::stats;
 use crate::store::{Result, Store};
 use crate::stream::{Direction, FELT_MS};
-use crate::text_ar::{self, Tone};
+use crate::text::{self, Tone};
 use crate::timeline::on_route;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -145,13 +145,15 @@ fn review(
 
     let name = |role| {
         let device = targets.iter().find(|t| t.role == role);
-        device.map_or(text_ar::role(role), |t| &t.name).to_owned()
+        let mut name = device.map_or(text::role(role), |t| &t.name).to_owned();
+        text::rename(&mut name);
+        name
     };
     let (outcome, counted) = conclude(&events, middle);
-    let mut details = text_ar::more_on_lags(&outcome, one_way(&events, &counted), name);
+    let mut details = text::more_on_lags(&outcome, one_way(&events, &counted), name);
     details.extend(remarks(store, start, until, &events)?);
     if whole_session {
-        details.push(text_ar::WHOLE_SESSION.to_owned());
+        details.push(text::whole_session().to_owned());
     }
     let total = events.len() as u32;
     let (tone, level) = outcome.sureness();
@@ -160,7 +162,7 @@ fn review(
         start,
         end,
         whole_session,
-        conclusion: text_ar::conclusion(total, &outcome, name),
+        conclusion: text::conclusion(total, &outcome, name),
         details,
         tone,
         level,
@@ -285,7 +287,7 @@ fn events(faults: Vec<Incident>, moments: Vec<Moment>, middle: bool) -> Vec<Even
     }
     let unfelt = faults.iter().zip(felt).filter(|(_, felt)| !felt);
     events.extend(unfelt.map(|(fault, _)| {
-        let (text, level) = text_ar::incident(fault);
+        let (text, level) = text::incident(fault);
         Event {
             lag: Lag {
                 at: fault.focus(),
@@ -313,12 +315,12 @@ fn felt_lag(moment: &Moment, fault: Option<&Incident>, middle: bool) -> Event {
     let unknown = verdict.is_none_or(|v| v.cause == Cause::Unknown);
     let (text, level) = match &fault {
         Some((fault, _)) => {
-            let (text, level) = text_ar::incident(fault);
+            let (text, level) = text::incident(fault);
             (text, Some(level))
         }
         None => (
-            text_ar::felt(verdict),
-            verdict.and_then(text_ar::sureness_of_moment),
+            text::felt(verdict),
+            verdict.and_then(text::sureness_of_moment),
         ),
     };
     let measured = fault.is_some() || !unknown;
@@ -507,14 +509,14 @@ fn remarks(store: &Store, start: i64, until: i64, events: &[Event]) -> Result<Ve
     });
     let silent = silent.count() as u32;
     if silent >= OFTEN_SILENT {
-        remarks.push(text_ar::silent_server(silent));
+        remarks.push(text::silent_server(silent));
     }
 
     let loads = store.loads(start, until)?;
     let busy = |l: &&(i64, Load)| l.1.cpu_pct >= BUSY_PCT;
     let share = loads.iter().filter(busy).count() as f64 / loads.len().max(1) as f64;
     if share >= OFTEN_BUSY {
-        remarks.push(text_ar::busy_pc(share));
+        remarks.push(text::busy_pc(share));
     }
 
     let gaps = store.gaps_between(start, until)?;
@@ -523,7 +525,7 @@ fn remarks(store: &Store, start: i64, until: i64, events: &[Event]) -> Result<Ve
         .map(|g| g.end.min(until) - g.start.max(start))
         .sum();
     if missing >= WORTH_MS {
-        remarks.push(text_ar::missing(missing));
+        remarks.push(text::missing(missing));
     }
     Ok(remarks)
 }

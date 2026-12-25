@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { rightToLeft, t } from './language';
   import {
     api,
     type Flag,
@@ -16,7 +17,7 @@
 
   /**
    * What happened in a part of the time: the reply time, and below it a row for every place where
-   * something can go wrong. Time goes to the left, as everything does in Arabic.
+   * something can go wrong. Time goes on in the direction of the language.
    */
   let {
     view,
@@ -48,6 +49,8 @@
   const NEAR = 8;
   /** Shorter pauses between two measurements are no gap. */
   const BRIDGE_MS = 15_000;
+  /** It waves towards the past, so that the latest one is not cut off. */
+  const FLAG = rightToLeft ? 'M0 0v16M0 1h9l-2 3.5 2 3.5h-9' : 'M0 0v16M0 1h-9l2 3.5 -2 3.5h9';
   const id = $props.id();
 
   let data = $state.raw<Timeline | null>(null);
@@ -99,8 +102,10 @@
   // ---- where everything is ---------------------------------------------------------------------
 
   const scale = $derived(width / (view.to - view.from));
-  const x = (at: number) => (view.to - at) * scale;
-  const timeAt = (px: number) => view.to - px / scale;
+  const x = (at: number) => (rightToLeft ? view.to - at : at - view.from) * scale;
+  const timeAt = (px: number) => (rightToLeft ? view.to - px / scale : view.from + px / scale);
+  /** How much later it is so many pixels further to the right. */
+  const later = (px: number) => (rightToLeft ? -px : px) / scale;
   const end = (period: Period) => period.end ?? view.last;
   const visible = (from: number, to: number) => to >= view.from && from <= view.to;
 
@@ -188,9 +193,9 @@
 
   /** A bar that can always be seen. */
   function bar(period: Period, least: number) {
-    const right = x(period.start);
-    const wide = Math.max(right - x(end(period)), least);
-    return { x: right - wide, width: wide };
+    const start = x(period.start);
+    const wide = Math.max(Math.abs(x(end(period)) - start), least);
+    return { x: rightToLeft ? start - wide : start, width: wide };
   }
   const rowOf = (lane: Lane) => PLACES + ROW * rows.findIndex((r) => r.lane === lane);
 
@@ -251,22 +256,34 @@
   const finely = $derived((data?.step_ms ?? 0) < 60_000);
   const time = (at: number) => {
     const name = day(at, view.last, true);
-    return `${finely ? clock(at) : hour(at)}${name === 'اليوم' ? '' : `، ${name}`}`;
+    return `${finely ? clock(at) : hour(at)}${name === t('اليوم', 'Today') ? '' : `${t('،', ',')} ${name}`}`;
   };
   function reply(p: Point): string {
-    if (p.lost === p.sent) return 'لم يرجع أي رد';
-    const ping = p.ms === null ? '' : `البنق ${inline(p.ms)}`;
+    if (p.lost === p.sent) return t('لم يرجع أي رد', 'No reply came back');
+    const ping =
+      p.ms === null ? '' : t(`زمن الاستجابة ${inline(p.ms)}`, `Reply time ${inline(p.ms)}`);
     const most = p.high_ms !== null && p.ms !== null && p.high_ms > p.ms + 5;
-    const high = most ? `، ووصل إلى ${inline(p.worst_ms ?? p.high_ms!)}` : '';
-    return p.lost ? `${ping}${high}، وضاع ${p.lost} من ${p.sent}` : `${ping}${high}`;
+    const high = most
+      ? t(
+          `، ووصل إلى ${inline(p.worst_ms ?? p.high_ms!)}`,
+          `, up to ${inline(p.worst_ms ?? p.high_ms!)}`,
+        )
+      : '';
+    return p.lost
+      ? t(
+          `${ping}${high}، وضاع ${p.lost} من ${p.sent}`,
+          `${ping}${high}, ${p.lost} of ${p.sent} lost`,
+        )
+      : `${ping}${high}`;
   }
   function words(found: Found): string[] {
     const texts = [...new Set([...found.flags, ...found.spans].map((it) => it.text))];
     const said = texts.slice(0, 3);
-    if (texts.length > 3) said.push('وغيرها. كبّر لتراها كلها.');
+    if (texts.length > 3)
+      said.push(t('وغيرها. كبّر لتراها كلها.', 'And more. Zoom in to see all of it.'));
     if (found.empty) said.push(found.empty);
     else if (found.ping) said.push(reply(found.ping));
-    if (found.played) said.push('أثناء اللعب');
+    if (found.played) said.push(t('أثناء اللعب', 'During play'));
     return said;
   }
 
@@ -303,7 +320,7 @@
     const by = e.clientX - drag.from;
     if (drag.moved || Math.abs(by) > 4) {
       drag = { from: e.clientX, moved: true };
-      view.move(by / scale);
+      view.move(-later(by));
     }
   }
   function up(e: PointerEvent & { currentTarget: HTMLElement }) {
@@ -330,7 +347,7 @@
         view.zoom(Math.exp(e.deltaY * speed), timeAt(e.clientX - box.left));
       } else if (Math.abs(sideways) > Math.abs(e.deltaY) || e.shiftKey) {
         e.preventDefault();
-        view.move(-sideways / scale);
+        view.move(later(sideways));
       } else if (!zoomed) {
         hint = true;
         clearTimeout(hiding);
@@ -353,8 +370,8 @@
       if (cursor < view.from) view.move(cursor - view.from);
     };
     const keys: Record<string, () => void> = {
-      ArrowLeft: () => go(at + by),
-      ArrowRight: () => go(at - by),
+      ArrowLeft: () => go(rightToLeft ? at + by : at - by),
+      ArrowRight: () => go(rightToLeft ? at - by : at + by),
       PageUp: () => go(at + view.length / 4),
       PageDown: () => go(at - view.length / 4),
       Home: () => go(view.from),
@@ -375,12 +392,16 @@
 
 <div class="chart" style:height="{height + AXIS}px">
   <div class="labels" aria-hidden="true">
-    <span class="lane" style:top="0" style:height="{FLAGS}px">حسيت بلاق</span>
-    <span class="caption" style:top="{FLAGS + 14}px">البنق <bdi>(ms)</bdi></span>
-    <bdi class="unit" style:top="{FLAGS}px">{top}</bdi>
-    <bdi class="unit" style:top="{FLAGS + PING / 2}px">{top / 2}</bdi>
-    <bdi class="unit" style:top="{FLAGS + PING}px">0</bdi>
-    <span class="caption" style:top="{PLACES - 24}px">مكان العطل</span>
+    <span class="lane" style:top="0" style:height="{FLAGS}px">{t('شعرتُ بتأخّر', 'I felt lag')}</span>
+    <span class="caption" style:top="{FLAGS + 14}px">
+      {t('الاستجابة', 'Reply time')} <bdi>(ms)</bdi>
+    </span>
+    <span class="unit" style:top="{FLAGS}px">{top}</span>
+    <span class="unit" style:top="{FLAGS + PING / 2}px">{top / 2}</span>
+    <span class="unit" style:top="{FLAGS + PING}px">0</span>
+    <span class="caption" style:top="{PLACES - 24}px">
+      {t('مكان العطل', 'Place of fault')}
+    </span>
     {#each rows as row, i (row.lane)}
       <span
         class={['lane', { troubled: troubled.has(row.lane) }]}
@@ -390,7 +411,7 @@
         {row.name}
       </span>
     {/each}
-    <span class="lane" style:top="{playing}px" style:height="{ROW}px">اللعب</span>
+    <span class="lane" style:top="{playing}px" style:height="{ROW}px">{t('اللعب', 'Play')}</span>
   </div>
 
   <div
@@ -402,7 +423,7 @@
     aria-valuemin={view.from}
     aria-valuemax={view.to}
     aria-valuenow={cursor ?? selected ?? view.to}
-    aria-valuetext={here ? `${time(here.at)}: ${words(here).join('، ')}` : undefined}
+    aria-valuetext={here ? `${time(here.at)}: ${words(here).join(t('، ', ', '))}` : undefined}
     onpointerdown={down}
     onpointermove={move}
     onpointerup={up}
@@ -500,8 +521,14 @@
 
         {#each flags as flag (flag.at)}
           <g class="flag" transform="translate({x(flag.at)} 4)">
-            <path d="M0 0v16M0 1h9l-2 3.5 2 3.5h-9" />
-            {#if flag.count > 1}<text x="13" y="10">{flag.count}</text>{/if}
+            <path d={FLAG} />
+            {#if flag.count > 1}<text
+                x={rightToLeft ? 13 : -13}
+                y="10"
+                text-anchor={rightToLeft ? 'start' : 'end'}
+              >
+                {flag.count}
+              </text>{/if}
           </g>
         {/each}
 
@@ -522,8 +549,8 @@
       </svg>
 
       {#each data.voids as empty (empty.start)}
-        {const left = $derived(Math.max(0, x(empty.end)))}
-        {const wide = $derived(Math.min(width, x(empty.start)) - left)}
+        {const left = $derived(Math.max(0, Math.min(x(empty.start), x(empty.end))))}
+        {const wide = $derived(Math.min(width, Math.max(x(empty.start), x(empty.end))) - left)}
         {#if visible(empty.start, empty.end) && wide > 112}
           <span
             class="empty"
@@ -531,13 +558,18 @@
             style:width="{wide}px"
             style:top="{FLAGS + 34}px"
           >
-            <span>{empty.kind === 'before' ? 'قبل بدء التسجيل' : 'لا توجد بيانات'}</span>
+            <span>
+              {empty.kind === 'before'
+                ? t('قبل بدء التسجيل', 'Before recording began')
+                : t('لا توجد بيانات', 'No data')}
+            </span>
           </span>
         {/if}
       {/each}
       {#each axis as tick (tick.at)}
         {const left = $derived(x(tick.at))}
-        {#if left > (view.follows && live ? 66 : 36) && left < width - 36}
+        {const toEnd = $derived(rightToLeft ? left : width - left)}
+        {#if toEnd > (view.follows && live ? 66 : 36) && toEnd < width - 36}
           <span
             class={['tick', { midnight: tick.midnight }]}
             style:left="{left}px"
@@ -548,7 +580,7 @@
         {/if}
       {/each}
       {#if view.follows && live}
-        <span class="tick now" style:top="{height}px">الآن</span>
+        <span class="tick now" style:top="{height}px">{t('الآن', 'Now')}</span>
       {/if}
 
       {#if here}
@@ -563,10 +595,18 @@
         </div>
       {/if}
       {#if hint}
-        <p class="hint">للتكبير: <bdi>Ctrl</bdi> مع عجلة الفأرة</p>
+        <p class="hint">
+          {t('للتكبير:', 'To zoom:')} <bdi>Ctrl</bdi>
+          {t('مع عجلة الفأرة', 'with the mouse wheel')}
+        </p>
       {/if}
     {:else if failed}
-      <p class="failed">تعذّرت قراءة السجل. سأحاول من جديد.</p>
+      <p class="failed">
+        {t(
+          'تعذّرت قراءة السجل. سأحاول من جديد.',
+          'The records could not be read. I will try again.',
+        )}
+      </p>
     {/if}
   </div>
 </div>
@@ -599,7 +639,7 @@
     color: var(--muted);
   }
   .unit {
-    left: 0.6rem;
+    inset-inline-end: 0.6rem;
     font-size: 0.75rem;
     translate: 0 -50%;
   }
@@ -723,7 +763,7 @@
     color: var(--text);
   }
   .now {
-    left: 0;
+    inset-inline-end: 0;
     color: var(--text);
     translate: none;
   }

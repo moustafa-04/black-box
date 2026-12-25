@@ -3,6 +3,7 @@
 use crate::play::{self, When};
 use crate::system::{self, Service};
 use crate::{window, App};
+use blackbox_core::language::{self, Language};
 use blackbox_core::look::{self, Look};
 use blackbox_core::model::{Role, Target};
 use blackbox_core::pc::TITLES;
@@ -12,7 +13,7 @@ use blackbox_core::runner::Status;
 use blackbox_core::schedule::Mode;
 use blackbox_core::simulation::{self, Scenario};
 use blackbox_core::store::{self, Store};
-use blackbox_core::text_ar::{self, EventRow};
+use blackbox_core::text::{self, EventRow};
 use blackbox_core::timeline::{self, Timeline};
 use blackbox_core::{log, report};
 use blackbox_overlay::key::Key;
@@ -57,6 +58,7 @@ pub struct Named {
 #[derive(Serialize)]
 pub struct About {
     version: &'static str,
+    language: Language,
     starts_with_windows: bool,
     scenarios: Vec<Named>,
     /// The other games that match mode knows.
@@ -76,12 +78,13 @@ pub struct Choice {
 pub fn about() -> About {
     About {
         version: env!("CARGO_PKG_VERSION"),
+        language: language::current(),
         starts_with_windows: system::starts_with_windows(),
         scenarios: Scenario::ALL
             .into_iter()
             .map(|id| Named {
                 id,
-                name: text_ar::scenario(id),
+                name: text::scenario(id),
             })
             .collect(),
         games: TITLES
@@ -114,7 +117,7 @@ pub fn status(app: State<App>) -> Option<View> {
 
 #[tauri::command(async)]
 pub fn events(app: State<App>) -> Vec<EventRow> {
-    match app.shown().query(|store| text_ar::events(store, EVENTS)) {
+    match app.shown().query(|store| text::events(store, EVENTS)) {
         Some(Ok(rows)) => rows,
         Some(Err(error)) => {
             log!("the events cannot be read: {error}");
@@ -216,6 +219,13 @@ pub fn mark(app: State<App>) {
 #[tauri::command(async)]
 pub fn set_overlay(app: State<App>, when: When) {
     app.choose(|c| c.when = when);
+}
+
+/// The page starts anew afterwards, because everything on it changes.
+#[tauri::command(async)]
+pub fn set_language(app: State<App>, window: WebviewWindow, language: Language) {
+    app.speak(language);
+    let _ = window.set_title(system::name());
 }
 
 #[tauri::command(async)]

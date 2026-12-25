@@ -30,9 +30,9 @@ use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath}
 
 const FOLDER: &str = "BlackBox";
 
-const TITLE: &str = "الصندوق الأسود: خدمة توقيت الحزم";
+const TITLE: &str = "الصندوق الأسود: خدمة توقيت الحزم (Black Box: packet timing)";
 const MAKER: &str = "الصندوق الأسود";
-const ABOUT: &str = "تقرأ من سجل ويندوز عنوان كل حزمة ترسلها اللعبة أو تستقبلها وحجمها ووقتها، ولا تقرأ محتواها أبدًا. تعمل أثناء اللعب فقط، ويشغّلها تطبيق الصندوق الأسود.";
+const ABOUT: &str = "تقرأ من سجل ويندوز عنوان كل حزمة ترسلها اللعبة أو تستقبلها وحجمها ووقتها، ولا تقرأ محتواها أبدًا. تعمل أثناء اللعب فقط، ويشغّلها تطبيق الصندوق الأسود. Reads the address, size and time of the game's packets from the notes of Windows, never what is in them. Runs only during play, when the app starts it.";
 
 /// The account with the fewest rights that is still allowed to listen to the notes of Windows.
 const ACCOUNT: &str = r"NT AUTHORITY\LocalService";

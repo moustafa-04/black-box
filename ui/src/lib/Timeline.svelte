@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import { onMount, tick } from 'svelte';
   import { api, type Look as About, type Timeline } from './api';
   import Chart from './Chart.svelte';
@@ -22,10 +23,10 @@
   const MINUTE = 60_000;
   const HOUR = 60 * MINUTE;
   const PRESETS = [
-    { length: 24 * HOUR, name: '24 ساعة' },
-    { length: 6 * HOUR, name: '6 ساعات' },
-    { length: HOUR, name: 'ساعة' },
-    { length: 10 * MINUTE, name: '10 دقائق' },
+    { length: 24 * HOUR, name: t('24 ساعة', '24 hours') },
+    { length: 6 * HOUR, name: t('6 ساعات', '6 hours') },
+    { length: HOUR, name: t('ساعة', 'Hour') },
+    { length: 10 * MINUTE, name: t('10 دقائق', '10 minutes') },
   ];
 
   // svelte-ignore state_referenced_locally
@@ -99,23 +100,28 @@
   const range = $derived.by(() => {
     const name = (at: number) => {
       const that = day(at, now, true);
-      return that === 'اليوم' ? hour(at) : `${hour(at)} ${that}`;
+      return that === t('اليوم', 'Today')
+        ? hour(at)
+        : t(`${hour(at)} ${that}`, `${that.replace(/^Y/, 'y')} ${hour(at)}`);
     };
-    return `من ${name(view.from)} إلى ${view.follows ? 'الآن' : name(view.to)}`;
+    return t(
+      `من ${name(view.from)} إلى ${view.follows ? 'الآن' : name(view.to)}`,
+      `From ${name(view.from)} to ${view.follows ? 'now' : name(view.to)}`,
+    );
   });
   const middle = $derived(selected !== null && view.includes(selected) ? selected : undefined);
 </script>
 
 <section aria-labelledby="timeline" bind:this={section}>
   <header>
-    <h2 id="timeline">الخط الزمني</h2>
+    <h2 id="timeline">{t('الخط الزمني', 'Timeline')}</h2>
     <span class="range">{range}</span>
     {#if !view.follows}
       <button type="button" class="plain" onclick={() => view.latest(view.length)}>
-        العودة إلى الآن
+        {t('العودة إلى الآن', 'Back to now')}
       </button>
     {/if}
-    <div class="presets" role="group" aria-label="المدة المعروضة">
+    <div class="presets" role="group" aria-label={t('المدة المعروضة', 'Length shown')}>
       {#each PRESETS as preset (preset.length)}
         <button
           type="button"
@@ -132,8 +138,8 @@
     <div class="zoom">
       <button
         type="button"
-        aria-label="تكبير"
-        title="تكبير"
+        aria-label={t('تكبير', 'Zoom in')}
+        title={t('تكبير', 'Zoom in')}
         disabled={!view.canShrink}
         onclick={() => view.zoom(0.5, middle)}
       >
@@ -141,8 +147,8 @@
       </button>
       <button
         type="button"
-        aria-label="تصغير"
-        title="تصغير"
+        aria-label={t('تصغير', 'Zoom out')}
+        title={t('تصغير', 'Zoom out')}
         disabled={!view.canGrow}
         onclick={() => view.zoom(2, middle)}
       >
@@ -155,7 +161,7 @@
     {#if ready}
       <Chart
         {view}
-        label="الخط الزمني"
+        label={t('الخط الزمني', 'Timeline')}
         live
         {revision}
         {selected}
@@ -165,18 +171,23 @@
     {/if}
   </div>
   <p class="legend">
-    <span><i class="bad"></i>عطل</span>
-    <span><i class="doubt"></i>مكانه غير مؤكد</span>
+    <span><i class="bad"></i>{t('عطل', 'Fault')}</span>
+    <span><i class="doubt"></i>{t('مكانه غير مؤكد', 'Place not certain')}</span>
     <span>
       <svg width="11" height="14" viewBox="0 0 11 16" aria-hidden="true">
         <path d="M1 0.5v15M1 1.5h9l-2 3.5 2 3.5h-9" />
       </svg>
-      ضغطت <bdi>{flagKey}</bdi>
+      {t('ضغطت', 'You pressed')} <bdi>{flagKey}</bdi>
     </span>
     {#if usual !== null}
-      <span><i class="usual"></i>البنق المعتاد {inline(usual)}</span>
+      <span><i class="usual"></i>{t('الزمن المعتاد', 'Usual time')} {inline(usual)}</span>
     {/if}
-    <span class="how">انقر أي لحظة لتفاصيلها، واسحب للتنقل.</span>
+    <span class="how">
+      {t(
+        'انقر أي لحظة لتفاصيلها، واسحب للتنقل.',
+        'Click any moment for its details, and drag to move.',
+      )}
+    </span>
   </p>
 
   {#if look}<Look {look} {now} onselect={select} />{/if}

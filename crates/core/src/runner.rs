@@ -8,7 +8,7 @@ use crate::route::{self, Echo, Route};
 use crate::schedule::Mode;
 use crate::store::{Store, DAY_MS, DNS_TARGET};
 use crate::stream::Packet;
-use crate::text_ar::{self, Headline};
+use crate::text::{self, Headline};
 use crate::window::Shows;
 use crate::{day, log, logfile};
 use serde::Serialize;
@@ -551,9 +551,12 @@ impl<P: Platform> Runner<P> {
     }
 
     fn status(&self) -> Status {
-        let snapshot = self.engine.snapshot();
+        let mut snapshot = self.engine.snapshot();
+        for station in &mut snapshot.stations {
+            text::rename(&mut station.target.name);
+        }
         Status {
-            headline: text_ar::headline(&snapshot),
+            headline: text::headline(&snapshot),
             legs: path::legs(&snapshot, self.listening),
             snapshot,
             route: self.route.clone(),

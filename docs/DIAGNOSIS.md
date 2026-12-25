@@ -64,7 +64,7 @@ and 10.
 A fault that has stopped may be back a moment later. So the window first says that it has just gone,
 and calls the line fine only after 10 quiet seconds. A fault that returns within that time is still
 the same incident. For the next minute the window keeps to one sentence about it instead of changing
-with every pause. That is "النت يتقطع" if nothing got through at times in the last five minutes. The
+with every pause. That is "الإنترنت يتقطع" if nothing got through at times in the last five minutes. The
 pauses count in the share of lost packets, in the window as in the log, but not in the added
 milliseconds.
 
@@ -114,7 +114,7 @@ is never told with more than medium confidence.
 
 ## Why it lagged at that moment
 
-"حسيت بلاق" marks a moment. Everything measured 30 seconds before and after it is kept, and
+"شعرتُ بتأخّر" marks a moment. Everything measured 30 seconds before and after it is kept, and
 `crates/core/src/moment.rs` looks for the reason, mostly in the 15 seconds before the key was
 pressed. It takes the first of these that fits:
 

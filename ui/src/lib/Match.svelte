@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { rightToLeft, t } from './language';
   import { tick } from 'svelte';
   import { slide } from 'svelte/transition';
   import { prefersReducedMotion } from 'svelte/motion';
@@ -51,15 +52,20 @@
   });
 
   function title(match: Review): string {
-    const what = match.whole_session ? 'جلسة اللعب' : 'المباراة';
-    if (match.end === null) return `${what} الحالية`;
-    if (match === reviews[0]) return match.whole_session ? 'آخر جلسة لعب' : 'آخر مباراة';
-    return match.whole_session ? 'جلسة لعب سابقة' : 'مباراة سابقة';
+    const what = match.whole_session ? t('جلسة اللعب', 'session') : t('المباراة', 'match');
+    if (match.end === null) return t(`${what} الحالية`, `Current ${what}`);
+    if (match === reviews[0])
+      return match.whole_session
+        ? t('آخر جلسة لعب', 'Latest session')
+        : t('آخر مباراة', 'Latest match');
+    return match.whole_session
+      ? t('جلسة لعب سابقة', 'Earlier session')
+      : t('مباراة سابقة', 'Earlier match');
   }
   function when(match: Review): string {
     const name = day(match.start, now, true);
-    const times = `${hour(match.start)} – ${match.end === null ? 'الآن' : hour(match.end)}`;
-    return name === 'اليوم' ? times : `${name}، ${times}`;
+    const times = `${hour(match.start)} – ${match.end === null ? t('الآن', 'now') : hour(match.end)}`;
+    return name === t('اليوم', 'Today') ? times : t(`${name}، ${times}`, `${name}, ${times}`);
   }
 
   const look = (lag: Lag) =>
@@ -72,7 +78,7 @@
     const true_x = shown.lags.map((lag) => (width * (end(shown) - lag.at)) / long);
     const places = [...true_x];
     const half = APART / 2;
-    // Older ones are further to the right, so everybody makes room for the one before.
+    // Counted from the end that the latest are at. Older ones are away, so everybody makes room for the one before.
     for (let i = 0; i < places.length; i++) {
       const most = i === 0 ? width - half : places[i - 1]! - APART;
       places[i] = Math.min(places[i]!, most);
@@ -81,7 +87,8 @@
       const least = i === places.length - 1 ? half : places[i + 1]! + APART;
       places[i] = Math.max(places[i]!, least);
     }
-    return places.map((x, i) => ({ x, true_x: true_x[i]! }));
+    const across = (x: number) => (rightToLeft ? x : width - x);
+    return places.map((x, i) => ({ x: across(x), true_x: across(true_x[i]!) }));
   });
   const crowded = $derived(shown !== undefined && shown.lags.length * APART > width);
 </script>
@@ -103,7 +110,7 @@
           >
             <path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.75" />
           </svg>
-          {shown.whole_session ? 'كل الجلسات' : 'كل المباريات'} ({reviews.length})
+          {shown.whole_session ? t('كل الجلسات', 'All sessions') : t('كل المباريات', 'All matches')} ({reviews.length})
         </button>
       {/if}
     </header>
@@ -172,7 +179,7 @@
       {#if !crowded}
         <div class="ends" aria-hidden="true">
           <span>{hour(shown.start)}</span>
-          <span>{shown.end === null ? 'الآن' : hour(shown.end)}</span>
+          <span>{shown.end === null ? t('الآن', 'Now') : hour(shown.end)}</span>
         </div>
       {/if}
 
@@ -194,9 +201,9 @@
                   <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M5 21.5v-19M5 4h13.5l-3 4.5 3 4.5H5" />
                   </svg>
-                  <span>ضغطت المفتاح</span>
+                  <span>{t('ضغطت المفتاح', 'You pressed the key')}</span>
                 {:else}
-                  <span>من القياس فقط</span>
+                  <span>{t('من القياس فقط', 'Only measured')}</span>
                 {/if}
               </span>
               <span class="sure">
@@ -208,14 +215,19 @@
       </ol>
       {#if shown.lags.length > FEW}
         <button type="button" class="plain more" onclick={() => (all = !all)}>
-          {all ? 'عرض الأولى فقط' : `عرض الكل (${shown.lags.length})`}
+          {all
+            ? t('عرض الأولى فقط', 'Show only the first')
+            : t(`عرض الكل (${shown.lags.length})`, `Show all (${shown.lags.length})`)}
         </button>
       {/if}
     {/if}
   {:else}
-    <h2 id="match">تحليل المباراة</h2>
+    <h2 id="match">{t('تحليل المباراة', 'Match review')}</h2>
     <p class="empty">
-      لم تلعب بعد منذ بدأ التسجيل. بعد أول لعب تظهر هنا كل لحظة لاق وسببها المرجّح، مع خلاصة واحدة.
+      {t(
+        'لم تلعب بعد منذ بدأ التسجيل. بعد أول لعب تظهر هنا كل لحظة تأخّر وسببها المرجّح، مع خلاصة واحدة.',
+        'You have not played since recording began. After you play for the first time, every moment of lag and its likely reason shows up here, with one conclusion.',
+      )}
     </p>
   {/if}
 </section>
@@ -244,10 +256,14 @@
     font-size: 0.875rem;
   }
   header svg {
+    /* Closed, it points to where the text goes on. */
     rotate: 90deg;
     transition: rotate 160ms ease-out;
   }
-  header .open {
+  header svg:dir(ltr) {
+    rotate: -90deg;
+  }
+  header svg.open {
     rotate: 0deg;
   }
   .older {
@@ -391,7 +407,7 @@
   }
   ol button {
     display: grid;
-    grid-template-columns: auto 6.5rem minmax(0, 1fr) auto 6.5rem;
+    grid-template-columns: auto 6.5rem minmax(0, 1fr) auto max-content;
     align-items: baseline;
     gap: 0.9rem;
     width: 100%;

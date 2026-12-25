@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import { fade } from 'svelte/transition';
   import { prefersReducedMotion } from 'svelte/motion';
   import type { Leg, Tone } from './api';
@@ -24,10 +25,14 @@
   });
 </script>
 
-<ol class="path" style:--legs={legs.length} aria-label="الطريق من جهازك إلى سيرفر اللعبة">
+<ol
+  class="path"
+  style:--legs={legs.length}
+  aria-label={t('الطريق من جهازك إلى خادم اللعبة', 'The way from your PC to the game server')}
+>
   <li style:--device={1}>
     <span class="device"><Device role="pc" size={32} /></span>
-    <span class="name">جهازك</span>
+    <span class="name">{t('جهازك', 'Your PC')}</span>
   </li>
   {#each legs as leg, i (leg.role)}
     <li
@@ -38,7 +43,7 @@
       {#key `${leg.condition} ${leg.harm}`}
         <span class="link" in:fade={quickly}>
           {#if leg.condition === 'bad'}
-            <span class="flag">هنا المشكلة</span>
+            <span class="flag">{t('هنا المشكلة', 'The problem is here')}</span>
           {:else if leg.condition === 'doubt'}
             <span class="flag">{leg.says}</span>
           {/if}
@@ -60,7 +65,9 @@
           <Wire condition={leg.condition} harm={leg.harm} />
         </span>
       {/key}
-      {#if leg.trouble}<span class="flag over" in:fade={quickly}>هنا المشكلة</span>{/if}
+      {#if leg.trouble}<span class="flag over" in:fade={quickly}>
+          {t('هنا المشكلة', 'The problem is here')}
+        </span>{/if}
       <span class={['device', leg.role]}><Device role={leg.role} size={32} /></span>
       <span class="name">
         <bdi>{leg.name}</bdi>

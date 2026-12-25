@@ -7,7 +7,7 @@ use blackbox_core::review::{reviews, Review};
 use blackbox_core::schedule::Mode;
 use blackbox_core::sim::{targets, Fault, Rng, World, GAME};
 use blackbox_core::store::Store;
-use blackbox_core::text_ar::{Tone, WHOLE_SESSION};
+use blackbox_core::text::{whole_session, Tone};
 
 const CABLE: Segment = Segment::RouterProvider;
 
@@ -97,7 +97,7 @@ fn one_clear_conclusion() {
     evening.suffer(4, Fault::Cut(CABLE), 1.0, true);
     evening.suffer(1, Fault::Cut(Segment::Provider), 1.5, true);
     let said = evening.over();
-    let wanted = "5 لحظات لاق، 4 منها بين الراوتر والـ\u{2068}MikroTik\u{2069}";
+    let wanted = "5 لحظات تأخّر، 4 منها بين الراوتر والـ\u{2068}MikroTik\u{2069}";
     assert_eq!(said.conclusion, wanted, "{said:#?}");
     assert_eq!((said.tone, said.level), (Tone::Bad, Some(Level::High)));
     assert_eq!(said.details[0], "أي من الكبل أو الراوتر الوسيط.");
@@ -115,7 +115,7 @@ fn a_calm_match_is_praised() {
     let mut evening = Evening::playing(2);
     evening.world.run(200.0);
     let said = evening.over();
-    assert_eq!(said.conclusion, "لا لحظات لاق");
+    assert_eq!(said.conclusion, "لا لحظات تأخّر");
     assert_eq!((said.tone, said.level), (Tone::Good, None));
     assert!(said.lags.is_empty());
 }
@@ -141,7 +141,7 @@ fn what_was_felt_counts_even_if_all_is_well() {
     let said = evening.over();
     assert_eq!(
         said.conclusion,
-        "3 لحظات لاق، والقياسات كانت سليمة فيها كلها"
+        "3 لحظات تأخّر، والقياسات كانت سليمة فيها كلها"
     );
     assert_eq!((said.tone, said.level), (Tone::Doubt, None));
     assert!(said.lags.iter().all(|l| l.felt && !l.counted));
@@ -153,7 +153,7 @@ fn what_was_felt_counts_even_if_all_is_well() {
     evening.world.run(40.0);
     let said = evening.over();
     assert!(
-        said.conclusion.starts_with("لحظتا لاق، واحدة منهما بين")
+        said.conclusion.starts_with("لحظتا تأخّر، واحدة منهما بين")
             && said.conclusion.ends_with("وواحدة بلا سبب ظاهر"),
         "{said:#?}"
     );
@@ -190,7 +190,7 @@ fn doubtful_alone_but_clear_together() {
     assert!(doubtful.count() >= 5, "{said:#?}");
     assert_eq!(
         said.conclusion,
-        "10 لحظات لاق، كلها من سيرفر اللعبة أو طريقه"
+        "10 لحظات تأخّر، كلها من خادم اللعبة أو طريقه"
     );
     assert!(said.level > Some(Level::Low), "{said:#?}");
     assert!(said.details[0].contains("تكرار المكان"), "{said:#?}");
@@ -203,7 +203,7 @@ fn different_places_are_not_forced_into_one() {
         evening.suffer(1, Fault::Cut(place), 2.0, true);
     }
     let said = evening.over();
-    assert_eq!(said.conclusion, "3 لحظات لاق من أماكن مختلفة");
+    assert_eq!(said.conclusion, "3 لحظات تأخّر من أماكن مختلفة");
     assert_eq!(
         said.details[0],
         "واحدة بين جهازك والراوتر، وواحدة بين الراوتر والـ\u{2068}MikroTik\u{2069}، وواحدة من المزوّد."
@@ -220,7 +220,7 @@ fn a_visible_middle_makes_it_more_precise() {
     let said = evening.over();
     assert_eq!(
         said.conclusion,
-        "3 لحظات لاق، كلها بين الراوتر الوسيط والـ\u{2068}MikroTik\u{2069}"
+        "3 لحظات تأخّر، كلها بين الراوتر الوسيط والـ\u{2068}MikroTik\u{2069}"
     );
 }
 
@@ -236,7 +236,7 @@ fn this_pc_is_only_ever_a_likely_reason() {
         evening.world.run(40.0);
     }
     let said = evening.over();
-    assert_eq!(said.conclusion, "3 لحظات لاق، كلها بسبب جهازك نفسه");
+    assert_eq!(said.conclusion, "3 لحظات تأخّر، كلها بسبب جهازك نفسه");
     assert_eq!(said.level, Some(Level::Medium));
 
     let mut evening = Evening::playing(11);
@@ -250,7 +250,7 @@ fn this_pc_is_only_ever_a_likely_reason() {
     let said = evening.over();
     assert_eq!(
         said.conclusion,
-        "3 لحظات لاق، كلها بسبب تحميل أو رفع على جهازك"
+        "3 لحظات تأخّر، كلها بسبب تنزيل أو رفع على جهازك"
     );
     assert_eq!(said.level, Some(Level::Medium));
 }
@@ -265,7 +265,7 @@ fn without_the_service_the_whole_session_counts() {
     assert_eq!((running.start, running.end), (begun, None));
     assert_eq!(running.lags.len(), 3);
     assert!(running.whole_session);
-    assert!(running.details.contains(&WHOLE_SESSION.to_owned()));
+    assert!(running.details.contains(&whole_session().to_owned()));
     let now = evening.world.now.wall;
     let said = evening.over();
     assert_eq!((said.start, said.end), (begun, Some(now)));
@@ -294,7 +294,7 @@ fn a_server_that_falls_silent_is_only_mentioned() {
     evening.world.run_with(fault, 240.0);
     let said = evening.over();
     assert_eq!((said.lags.len(), said.tone), (0, Tone::Good), "{said:#?}");
-    let mentioned = said.details.iter().any(|d| d.starts_with("سكت السيرفر"));
+    let mentioned = said.details.iter().any(|d| d.starts_with("سكت الخادم"));
     assert!(mentioned, "{said:#?}");
 }
 
@@ -317,7 +317,7 @@ fn a_conclusion_without_a_maybe_is_right() {
         (Segment::PcRouter, "بين جهازك والراوتر"),
         (CABLE, "بين الراوتر والـ"),
         (Segment::Provider, "من المزوّد"),
-        (Segment::Game, "من سيرفر اللعبة أو طريقه"),
+        (Segment::Game, "من خادم اللعبة أو طريقه"),
     ];
     let (mut clear, mut wrong) = (0, Vec::new());
     for seed in 0..80 {

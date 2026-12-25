@@ -1,11 +1,30 @@
 //! What the shell needs from Windows. Elsewhere, where the app is only ever tried out, simple
 //! stand-ins do.
 
-use blackbox_core::log;
+use blackbox_core::language::Language;
+use blackbox_core::{log, tr};
 use serde::Serialize;
 
 /// The uninstaller removes the entry with this name.
 pub const NAME: &str = "الصندوق الأسود";
+/// What the app calls itself.
+pub fn name() -> &'static str {
+    tr!(NAME, "Black Box")
+}
+
+/// The language to begin with, until the user chooses one.
+pub fn language() -> Language {
+    #[cfg(windows)]
+    let arabic = blackbox_platform::desktop::speaks_arabic();
+    #[cfg(not(windows))]
+    let arabic = true;
+    if arabic {
+        Language::Arabic
+    } else {
+        Language::English
+    }
+}
+
 /// Tells the app to start without a window.
 pub const BACKGROUND: &str = "--background";
 

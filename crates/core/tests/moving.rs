@@ -6,7 +6,7 @@ use blackbox_core::engine::State;
 use blackbox_core::model::{LinkInfo, LinkState, Medium};
 use blackbox_core::schedule::Mode;
 use blackbox_core::sim::{targets, Fault, World};
-use blackbox_core::text_ar::headline;
+use blackbox_core::text::headline;
 
 const PLACES: [Segment; 3] = [
     Segment::PcRouter,

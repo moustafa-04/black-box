@@ -7,7 +7,7 @@ use crate::model::{Role, Target, TargetId};
 use crate::moment::{Cause, Moment};
 use crate::stats;
 use crate::store::{Result, Store, DAY_MS};
-use crate::text_ar;
+use crate::text;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -429,7 +429,7 @@ fn rows(middle: bool, names_failed: bool) -> Vec<Row> {
     lanes
         .map(|lane| Row {
             lane: *lane,
-            name: text_ar::lane(*lane),
+            name: text::lane(*lane),
         })
         .collect()
 }
@@ -472,7 +472,7 @@ fn spans(faults: &[Incident], middle: bool, near: i64) -> Vec<Span> {
     // Each with the length of its longest fault.
     let mut spans: Vec<(Span, i64)> = Vec::new();
     for fault in faults {
-        let (text, level) = text_ar::incident(fault);
+        let (text, level) = text::incident(fault);
         let span = Span {
             start: fault.start,
             end: fault.end,
@@ -503,7 +503,7 @@ fn spans(faults: &[Incident], middle: bool, near: i64) -> Vec<Span> {
     }
     let mut spans: Vec<Span> = spans.into_iter().map(|(span, _)| span).collect();
     for span in spans.iter_mut().filter(|s| s.count > 1) {
-        span.text = text_ar::several_faults(span.count, &span.text);
+        span.text = text::several_faults(span.count, &span.text);
     }
     spans
 }
@@ -517,8 +517,8 @@ fn flag(moment: &Moment, middle: bool) -> Flag {
             Some(Cause::OwnTraffic | Cause::Pc) => vec![Lane::Pc],
             Some(Cause::Nothing | Cause::Unknown) | None => Vec::new(),
         },
-        text: text_ar::moment(moment),
-        level: verdict.and_then(text_ar::sureness_of_moment),
+        text: text::moment(moment),
+        level: verdict.and_then(text::sureness_of_moment),
     }
 }
 
@@ -559,10 +559,10 @@ fn voids(
         }
     };
     let begun = store.first_seen()?.unwrap_or(i64::MAX);
-    add((i64::MIN, begun), Absence::Before, text_ar::NOT_YET);
+    add((i64::MIN, begun), Absence::Before, text::not_yet());
     let gaps = store.gaps_between(time.0, time.1)?;
     for gap in &gaps {
-        let text = text_ar::gap(gap.reason);
+        let text = text::gap(gap.reason);
         add((gap.start, gap.end), Absence::Off, text);
     }
 
@@ -578,7 +578,7 @@ fn voids(
         let rest = runs(silent, step);
         let rest = rest.into_iter().flat_map(|run| without(run, &known));
         for rest in rest.filter(|(start, end)| end - start >= BLOCKED_MS) {
-            add(rest, Absence::Blocked, text_ar::BLOCKED_THEN);
+            add(rest, Absence::Blocked, text::blocked_then());
         }
     }
 
@@ -592,7 +592,7 @@ fn voids(
             start,
             end,
             kind: Absence::Off,
-            text: text_ar::NO_DATA,
+            text: text::no_data(),
         });
     }
     voids.sort_by_key(|v| v.start);

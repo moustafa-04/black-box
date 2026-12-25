@@ -3,7 +3,8 @@
 **[اقرأ هذه الصفحة بالعربية](README.ar.md)**
 
 A Windows app that watches a home internet connection, says where a problem is, and explains lag in
-Overwatch. Everything it measures stays on the PC. The app itself speaks Arabic.
+Overwatch. Everything it measures stays on the PC. The app speaks English and
+Arabic: it begins in the language of Windows, and the settings change it.
 
 ![The main screen: the internet is cut, and the fault is between the router and the provider's device](docs/pictures/fault.png)
 

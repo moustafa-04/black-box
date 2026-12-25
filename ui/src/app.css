@@ -114,7 +114,9 @@ select option {
   }
   & input:checked::before {
     background: var(--ground);
-    /* The thumb moves towards the end of the line, which is on the left in Arabic. */
+    translate: 1.125rem 0;
+  }
+  &:dir(rtl) input:checked::before {
     translate: -1.125rem 0;
   }
 }

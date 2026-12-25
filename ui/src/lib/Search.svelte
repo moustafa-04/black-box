@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import { api, type Role, type Status } from './api';
   import Device from './Device.svelte';
   import Verdict from './Verdict.svelte';
@@ -20,23 +21,49 @@
 {#if offline}
   <Verdict
     tone="bad"
-    title={link === 'down' ? 'جهازك غير متصل بالشبكة' : 'الراوتر لم يعطِ جهازك عنوانًا'}
+    title={link === 'down'
+      ? t('جهازك غير متصل بالشبكة', 'Your PC is not connected to the network')
+      : t('الراوتر لم يعطِ جهازك عنوانًا', 'The router gave your PC no address')}
   >
     <p>
       {link === 'down'
-        ? 'ركّب كبل الشبكة أو اتصل بالواي فاي، وتأكد من أن الراوتر يعمل.'
-        : 'جهازك موصول، لكنه بلا عنوان على الشبكة. جرّب إعادة تشغيل الراوتر.'}
+        ? t(
+            'صِل كبل الشبكة أو اتصل بالواي فاي، وتأكد من أن الراوتر يعمل.',
+            'Plug in the network cable or connect to Wi-Fi, and make sure that the router is on.',
+          )
+        : t(
+            'جهازك موصول، لكنه بلا عنوان على الشبكة. جرّب إعادة تشغيل الراوتر.',
+            'Your PC is connected but has no address on the network. Try restarting the router.',
+          )}
     </p>
-    <p>حين يعود الاتصال أبحث عن طريقك إلى الإنترنت تلقائيًا.</p>
+    <p>
+      {t(
+        'حين يعود الاتصال أبحث عن طريقك إلى الإنترنت تلقائيًا.',
+        'When the connection is back, I will look for your way to the internet by myself.',
+      )}
+    </p>
   </Verdict>
 {:else if searching}
-  <Verdict tone="waiting" title="أبحث عن طريقك إلى الإنترنت">
-    <p>أسأل كل جهاز على الطريق عن نفسه. يستغرق هذا بضع ثوانٍ.</p>
+  <Verdict
+    tone="waiting"
+    title={t('أبحث عن طريقك إلى الإنترنت', 'Looking for your way to the internet')}
+  >
+    <p>
+      {t(
+        'أسأل كل جهاز على الطريق عن نفسه. يستغرق هذا بضع ثوانٍ.',
+        'I am asking each device on the way about itself. This takes a few seconds.',
+      )}
+    </p>
   </Verdict>
 {:else}
-  <Verdict tone="doubt" title="لم أجد أي جهاز على الطريق">
-    <p>تأكد من أن كبل الشبكة مركّب أو أن الواي فاي متصل، ومن أن الراوتر يعمل.</p>
-    <p>أعيد البحث تلقائيًا كل نصف دقيقة.</p>
+  <Verdict tone="doubt" title={t('لم أجد أي جهاز على الطريق', 'I found no device on the way')}>
+    <p>
+      {t(
+        'تأكد من أن كبل الشبكة موصول أو أن الواي فاي متصل، ومن أن الراوتر يعمل.',
+        'Make sure that the network cable is plugged in or Wi-Fi is connected, and that the router is on.',
+      )}
+    </p>
+    <p>{t('أعيد البحث تلقائيًا كل نصف دقيقة.', 'I search again by myself every half minute.')}</p>
   </Verdict>
 {/if}
 
@@ -49,7 +76,7 @@
 
 <div class="actions">
   <button type="button" onclick={() => api.trace()} disabled={searching || offline}>
-    إعادة البحث
+    {t('إعادة البحث', 'Search again')}
   </button>
   <button type="button" class="plain" onclick={onlater}>{later}</button>
 </div>

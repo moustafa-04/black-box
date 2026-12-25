@@ -1,7 +1,7 @@
 //! Draws the icon beside the clock. Every state has a shape of its own, so that it can be told
 //! without seeing the color.
 
-use blackbox_core::text_ar::Tone;
+use blackbox_core::text::Tone;
 
 type Color = [u8; 3];
 

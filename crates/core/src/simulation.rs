@@ -7,7 +7,7 @@ use crate::diagnosis::Segment;
 use crate::model::{Role, Target};
 use crate::runner::{Events, Monitor, Storage};
 use crate::sim::{targets, Activity, Fault, Pretend};
-use crate::text_ar;
+use crate::text;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -203,7 +203,7 @@ impl Simulation {
         let stage = self.stage();
         View {
             scenario: stage.scenario,
-            pretends: text_ar::pretends(stage.scenario),
+            pretends: text::pretends(stage.scenario),
             tour: stage.tour.is_some(),
         }
     }
@@ -332,7 +332,7 @@ fn pretend_route(names: &[Target], silent_provider: bool) -> Vec<Target> {
         let position = known.iter().position(|t| t.role == target.role);
         target.name = match position {
             Some(i) => known.remove(i).name,
-            None => text_ar::role(target.role).to_owned(),
+            None => text::role(target.role).to_owned(),
         };
         if target.role == Role::Provider {
             target.answers_ping = !silent_provider;
@@ -346,7 +346,7 @@ mod tests {
     use super::*;
     use crate::schedule::Mode;
     use crate::sim::{World, GAME};
-    use crate::text_ar::headline;
+    use crate::text::headline;
 
     fn title(world: &World) -> String {
         headline(&world.engine.snapshot()).title
@@ -367,12 +367,12 @@ mod tests {
         let cable = |cut: bool| match (middle_router, cut) {
             (false, false) => "المشكلة من الكبل أو الراوتر الوسيط",
             (true, false) => "المشكلة بين الراوتر الوسيط وجهاز المزوّد",
-            (false, true) => "النت مقطوع، والمشكلة من الكبل أو الراوتر الوسيط",
-            (true, true) => "النت مقطوع، والمشكلة بين الراوتر الوسيط وجهاز المزوّد",
+            (false, true) => "الإنترنت مقطوع، والمشكلة من الكبل أو الراوتر الوسيط",
+            (true, true) => "الإنترنت مقطوع، والمشكلة بين الراوتر الوسيط وجهاز المزوّد",
         };
         let flapping = match middle_router {
-            false => "النت يتقطع، والمشكلة من الكبل أو الراوتر الوسيط",
-            true => "النت يتقطع، والمشكلة بين الراوتر الوسيط وجهاز المزوّد",
+            false => "الإنترنت يتقطع، والمشكلة من الكبل أو الراوتر الوسيط",
+            true => "الإنترنت يتقطع، والمشكلة بين الراوتر الوسيط وجهاز المزوّد",
         };
         match scenario {
             Scenario::Fine
@@ -390,12 +390,12 @@ mod tests {
             Scenario::CableFlaps => (flapping, 14.0),
             Scenario::CableCut => (cable(true), 5.0),
             Scenario::ProviderSlow => ("المشكلة من المزوّد", 3.0),
-            Scenario::ProviderCut => ("النت مقطوع، والمشكلة من المزوّد", 5.0),
-            Scenario::GameSlow => ("المشكلة من سيرفر اللعبة أو طريقه", 5.0),
-            Scenario::ServerStalls => ("المشكلة من سيرفر اللعبة أو طريقه", 4.0),
+            Scenario::ProviderCut => ("الإنترنت مقطوع، والمشكلة من المزوّد", 5.0),
+            Scenario::GameSlow => ("المشكلة من خادم اللعبة أو طريقه", 5.0),
+            Scenario::ServerStalls => ("المشكلة من خادم اللعبة أو طريقه", 4.0),
             Scenario::Unplugged => ("جهازك غير متصل بالشبكة", 4.0),
-            Scenario::NamesFail => ("المواقع لا تفتح، والمشكلة من الـDNS", 15.0),
-            Scenario::PingsBlocked => ("القياس محجوب، والنت يعمل", 11.0),
+            Scenario::NamesFail => ("المواقع لا تُفتح، والمشكلة من الـDNS", 15.0),
+            Scenario::PingsBlocked => ("القياس محجوب، والإنترنت يعمل", 11.0),
             Scenario::UnclearPlace => ("توجد مشكلة، ومكانها غير مؤكد", 9.0),
             Scenario::WeakEvidence => ("غير مؤكد", 20.0),
         }
@@ -491,7 +491,7 @@ mod tests {
         };
         details(Scenario::OwnDownload, "steam.exe");
         details(Scenario::BusyPc, "chrome.exe");
-        details(Scenario::ServerStalls, "تتوقف حزم السيرفر");
+        details(Scenario::ServerStalls, "تتوقف حزم الخادم");
         details(Scenario::UploadLoss, "الضائع هو ما يرسله جهازك");
     }
 }

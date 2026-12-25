@@ -1,6 +1,7 @@
-//! Turns a line of Arabic, with numbers and Latin names in it, into shapes.
+//! Turns a line of Arabic or English, with numbers and names in it, into shapes.
 
 use ab_glyph_rasterizer::{point, Point, Rasterizer};
+use blackbox_core::language::{self, Language};
 use rustybuzz::ttf_parser::{GlyphId, OutlineBuilder};
 use rustybuzz::{Direction, Face, Feature, UnicodeBuffer};
 use unicode_bidi::{BidiInfo, Level};
@@ -39,7 +40,11 @@ impl Font {
             1,
             ..,
         )];
-        let order = BidiInfo::new(text, Some(Level::rtl()));
+        let base = match language::current() {
+            Language::Arabic => Level::rtl(),
+            Language::English => Level::ltr(),
+        };
+        let order = BidiInfo::new(text, Some(base));
         let mut glyphs = Vec::new();
         let mut x = 0.0;
         for paragraph in &order.paragraphs {

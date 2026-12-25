@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, type About, type Overlay, type Service, type Status } from './api';
+  import { t } from './language';
+  import { api, type About, type Language, type Overlay, type Service, type Status } from './api';
 
   interface Props {
     about: About;
@@ -13,15 +14,27 @@
   let { about = $bindable(), status, oneditroute, onservice, onquit, onchange }: Props = $props();
 
   const overlays: [Overlay, string][] = [
-    ['always', 'دائمًا'],
-    ['trouble', 'عند المشكلة'],
-    ['never', 'مخفية'],
+    ['always', t('دائمًا', 'Always')],
+    ['trouble', t('عند المشكلة', 'With trouble')],
+    ['never', t('مخفية', 'Hidden')],
+  ];
+
+  // Whoever cannot read the page still finds their own.
+  const languages: [Language, string][] = [
+    ['arabic', 'العربية'],
+    ['english', 'English'],
   ];
 
   const services: Record<Service, string> = {
-    missing: 'اختيارية، وغير مركّبة. تكشف سيرفر اللعبة وتوقفات حزمها.',
-    outdated: 'مركّبة من إصدار آخر، وتحتاج تحديثًا.',
-    installed: 'مركّبة، وتعمل أثناء اللعب فقط.',
+    missing: t(
+      'اختيارية، وغير مثبّتة. تكشف خادم اللعبة وتوقفات حزمها.',
+      'Optional and not installed. Shows the game server and the stops in its packets.',
+    ),
+    outdated: t(
+      'مثبّتة من إصدار آخر، وتحتاج تحديثًا.',
+      'Installed from another version, and needs an update.',
+    ),
+    installed: t('مثبّتة، وتعمل أثناء اللعب فقط.', 'Installed, and runs only during play.'),
   };
 
   const play = $derived(status?.play);
@@ -85,19 +98,32 @@
       stroke-linecap="round"
     />
   </svg>
-  الإعدادات
+  {t('الإعدادات', 'Settings')}
 </button>
 
 <div id="settings" popover bind:this={panel} ontoggle={toggled}>
-  <h2 id="playing">أثناء اللعب</h2>
-  <p>يبدأ وضع المباراة وحده مع <bdi>Overwatch</bdi> ومع الألعاب التالية، وينتهي عند إغلاق اللعبة.</p>
+  <h2 id="playing">{t('أثناء اللعب', 'During play')}</h2>
+  <p>
+    {t('يبدأ وضع المباراة وحده مع', 'Match mode begins by itself with')} <bdi>Overwatch</bdi>
+    {t(
+      'ومع الألعاب التالية، وينتهي عند إغلاق اللعبة.',
+      'and the following games, and ends when you close the game.',
+    )}
+  </p>
   <p class="games" dir="ltr">{about.games.join(' · ')}</p>
   <label class="switch row">
     <span>
-      النافذة والمفتاح مع هذه الألعاب أيضًا
+      {t('النافذة والمفتاح مع هذه الألعاب أيضًا', 'The window and the key with these games too')}
       <small>
-        بدونهما يُقاس النت فقط ولا يظهر شيء فوق اللعبة. هذا أسلم مع ألعاب حمايتها متشددة، مثل
-        <bdi>Valorant</bdi> و<bdi>Call of Duty</bdi>. لم تُجرَّب أي منها بعد.
+        {t(
+          'بدونهما يُقاس الإنترنت فقط ولا يظهر شيء فوق اللعبة. هذا أسلم مع ألعاب حمايتها متشددة، مثل',
+          'Without them only the internet is measured, and nothing appears over the game. That is safer with games that guard themselves strictly, such as',
+        )}
+        <bdi>Valorant</bdi>
+        {t('و', 'and ')}<bdi>Call of Duty</bdi>{t(
+          '. لم تُجرَّب أي منها بعد.',
+          '. None of them has been tried yet.',
+        )}
       </small>
     </span>
     <input
@@ -110,8 +136,13 @@
   </label>
   <div class="row still">
     <span id="overlay">
-      النافذة الصغيرة فوق اللعبة
-      <small>تعرض البنق ومكان المشكلة، ولا تعترض الفأرة.</small>
+      {t('النافذة الصغيرة فوق اللعبة', 'Small window over the game')}
+      <small>
+        {t(
+          'تعرض زمن الاستجابة ومكان المشكلة، ولا تعترض الفأرة.',
+          'Shows the reply time and where the problem is, and lets the mouse through.',
+        )}
+      </small>
     </span>
   </div>
   <div class="choice" role="radiogroup" aria-labelledby="overlay">
@@ -137,12 +168,17 @@
   >
     {#if play?.moving}
       <span>
-        اسحبها الآن إلى المكان المناسب
-        <small>يُحفظ المكان وحده. اضغط هنا عندما تنتهي.</small>
+        {t('اسحبها الآن إلى المكان المناسب', 'Now drag it to where you want it')}
+        <small>
+          {t(
+            'يُحفظ المكان وحده. اضغط هنا عندما تنتهي.',
+            'The place is saved by itself. Click here when you are done.',
+          )}
+        </small>
       </span>
-      <b>تم</b>
+      <b>{t('تم', 'Done')}</b>
     {:else}
-      <span>تغيير مكان النافذة الصغيرة</span>
+      <span>{t('تغيير مكان النافذة الصغيرة', 'Move the small window')}</span>
     {/if}
   </button>
   <button
@@ -157,15 +193,24 @@
     onblur={() => (listening = false)}
   >
     <span>
-      مفتاح «حسيت بلاق»
+      {t('مفتاح «شعرتُ بتأخّر»', '“I felt lag” key')}
       <small aria-live="polite">
         {#if refused}
-          هذا المفتاح قد تحتاجه في اللعب. اختر من <bdi>F1</bdi> إلى <bdi>F11</bdi>، أو مثل
-          <bdi>Insert</bdi> و<bdi>Home</bdi>.
+          {t(
+            'هذا المفتاح قد تحتاجه في اللعب. اختر من',
+            'You may need this key in the game. Choose one from',
+          )} <bdi>F1</bdi>
+          {t('إلى', 'to')} <bdi>F11</bdi>{t('، أو مثل', ', or one such as')}
+          <bdi>Insert</bdi>
+          {t('و', 'or ')}<bdi>Home</bdi>.
         {:else if listening}
-          اضغط المفتاح الجديد، أو <bdi>Esc</bdi> للإلغاء.
+          {t('اضغط المفتاح الجديد، أو', 'Press the new key, or')} <bdi>Esc</bdi>
+          {t('للإلغاء.', 'to cancel.')}
         {:else}
-          يسجّل اللحظة واللعبة أمامك، ثم يبحث عن سببها.
+          {t(
+            'يسجّل اللحظة واللعبة أمامك، ثم يبحث عن سببها.',
+            'Notes the moment while you play, then looks for its reason.',
+          )}
         {/if}
       </small>
     </span>
@@ -173,16 +218,35 @@
   </button>
   <button type="button" class="row" onclick={() => leave(onservice)}>
     <span>
-      خدمة توقيت الحزم
+      {t('خدمة توقيت الحزم', 'Packet timing service')}
       <small>{service ? services[service] : '…'}</small>
     </span>
   </button>
 
-  <h2>البرنامج</h2>
+  <h2>{t('البرنامج', 'App')}</h2>
+  <div class="row still"><span id="language">{t('اللغة', 'Language')}</span></div>
+  <div class="choice" role="radiogroup" aria-labelledby="language">
+    {#each languages as [id, name] (id)}
+      <label>
+        <input
+          type="radio"
+          name="language"
+          checked={about.language === id}
+          onchange={() => api.setLanguage(id).then(() => location.reload())}
+        />
+        <bdi lang={id === 'arabic' ? 'ar' : 'en'}>{name}</bdi>
+      </label>
+    {/each}
+  </div>
   <label class="switch row">
     <span>
-      التشغيل مع ويندوز
-      <small>يبدأ القياس بجانب الساعة دون فتح النافذة.</small>
+      {t('التشغيل مع ويندوز', 'Start with Windows')}
+      <small>
+        {t(
+          'يبدأ القياس بجانب الساعة دون فتح النافذة.',
+          'Measuring starts beside the clock, without opening the window.',
+        )}
+      </small>
     </span>
     <input
       type="checkbox"
@@ -194,7 +258,10 @@
     />
   </label>
   <button type="button" class="row" onclick={() => leave(oneditroute)} disabled={!status}>
-    <span>تعديل المسار <small>أسماء الأجهزة وأدوارها.</small></span>
+    <span>
+      {t('تعديل المسار', 'Edit the route')}
+      <small>{t('أسماء الأجهزة وأدوارها.', 'Names and roles of the devices.')}</small>
+    </span>
   </button>
   <button
     type="button"
@@ -203,24 +270,39 @@
     disabled={!status || status.simulation !== null}
   >
     <span>
-      محاكاة الأعطال
-      <small>أعطال وهمية لتعرف كيف يبدو كل عطل. لا تدخل سجلك.</small>
+      {t('محاكاة الأعطال', 'Simulate faults')}
+      <small>
+        {t(
+          'أعطال وهمية لتعرف كيف يبدو كل عطل. لا تدخل سجلك.',
+          'Pretended faults that show what each one looks like. They stay out of your records.',
+        )}
+      </small>
     </span>
   </button>
   <button type="button" class="row" onclick={copyReport}>
     <span>
       {copied === 'copied'
-        ? 'نُسخت المعلومات'
+        ? t('نُسخت المعلومات', 'Copied')
         : copied === 'failed'
-          ? 'تعذّر النسخ'
-          : 'نسخ معلومات الفحص'}
-      <small>نص تلصقه لمن يساعدك في حل المشكلة.</small>
+          ? t('تعذّر النسخ', 'Copying failed')
+          : t('نسخ معلومات الفحص', 'Copy diagnostic information')}
+      <small>
+        {t(
+          'نص تلصقه لمن يساعدك في حل المشكلة.',
+          'A text to paste for somebody who helps you with a problem.',
+        )}
+      </small>
     </span>
   </button>
   <button type="button" class="row" onclick={() => leave(onquit)}>
-    <span>إنهاء البرنامج <small>يتوقف القياس حتى تفتحه من جديد.</small></span>
+    <span>
+      {t('إنهاء البرنامج', 'Quit')}
+      <small>
+        {t('يتوقف القياس حتى تفتحه من جديد.', 'Measuring stops until you open the app again.')}
+      </small>
+    </span>
   </button>
-  <p>الإصدار <bdi>{about.version}</bdi></p>
+  <p>{t('الإصدار', 'Version')} <bdi>{about.version}</bdi></p>
 </div>
 
 <style>
@@ -232,7 +314,8 @@
   }
   [popover] {
     /* Where anchors are not known it stays at the corner that the button is in. */
-    inset: 4.5rem auto auto 2rem;
+    inset-block: 4.5rem auto;
+    inset-inline: auto 2rem;
     width: 22.5rem;
     max-height: calc(100vh - 5.5rem);
     margin: 0;
@@ -257,7 +340,8 @@
   @supports (anchor-name: --a) {
     [popover] {
       position-anchor: --settings;
-      inset: calc(anchor(bottom) + 0.5rem) auto auto anchor(left);
+      inset-block: calc(anchor(bottom) + 0.5rem) auto;
+      inset-inline: auto anchor(end);
     }
   }
   .games {

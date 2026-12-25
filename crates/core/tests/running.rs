@@ -82,7 +82,7 @@ fn a_first_run_finds_the_route_and_a_second_one_remembers_it() {
     monitor.save_route(targets);
     network.network().faults.push(Fault::Cut(Segment::Provider));
     wait_for(&monitor, 15, |s| {
-        s.headline.title == "النت مقطوع، والمشكلة من المزوّد"
+        s.headline.title == "الإنترنت مقطوع، والمشكلة من المزوّد"
     });
     network.network().faults.clear();
     monitor.stop();

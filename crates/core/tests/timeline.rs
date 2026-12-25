@@ -10,7 +10,7 @@ use blackbox_core::pc::{Load, Share};
 use blackbox_core::schedule::Mode;
 use blackbox_core::sim::{targets, Fault, World, GAME, SERVER_A, SERVER_B};
 use blackbox_core::store::{Store, DAY_MS, KEEP_RAW_MS};
-use blackbox_core::text_ar::{self, Tone};
+use blackbox_core::text::{self, Tone};
 use blackbox_core::timeline::{self, Absence, Lane, Timeline};
 
 const SECOND: i64 = 1_000;
@@ -224,7 +224,7 @@ fn sleep_is_a_hole_and_no_outage() {
         assert_eq!(shown.voids.len(), 1, "{:?}", shown.voids);
         let void = &shown.voids[0];
         assert_eq!(void.kind, Absence::Off);
-        assert_eq!(void.text, text_ar::gap(GapReason::Sleep));
+        assert_eq!(void.text, text::gap(GapReason::Sleep));
         assert!((void.start - asleep).abs() < 3 * SECOND, "{void:?}");
         assert!((void.end - awake).abs() < 3 * SECOND, "{void:?}");
     }
@@ -265,7 +265,7 @@ fn what_was_never_recorded_is_not_shown_as_anything() {
     // Nothing has come in since then. That is worth a word once it takes too long.
     let closer = timeline::read(&home.store, home.begun, now, SECOND, now).unwrap();
     assert_eq!(closer.voids.len(), 1);
-    assert_eq!(closer.voids[0].text, text_ar::NO_DATA);
+    assert_eq!(closer.voids[0].text, text::no_data());
     assert!((closer.voids[0].start - home.now()).abs() <= 2 * SECOND);
     let soon = home.now() + 10 * SECOND;
     let soon = timeline::read(&home.store, home.begun, soon, SECOND, soon).unwrap();
@@ -324,7 +324,7 @@ fn after_a_week_only_the_minutes_are_left() {
     assert!(look(felt).devices.iter().all(|d| d.pings.len() > 55));
     for at in [home.begun + MINUTE, felt + 40 * SECOND] {
         let look = look(at);
-        assert_eq!(look.title, text_ar::WAS_FINE);
+        assert_eq!(look.title, text::was_fine());
         assert_eq!(look.devices.len(), 5);
         for device in look.devices {
             assert!(device.pings.is_empty(), "{device:?}");
@@ -432,7 +432,7 @@ fn what_this_pc_does_to_the_line_is_its_own_row() {
     home.save();
     assert_eq!(lanes(&home.all(SECOND)), [[Lane::Pc]]);
     let said = home.look(at);
-    assert!(said.title.contains("والسبب تحميل على جهازك"), "{said:#?}");
+    assert!(said.title.contains("والسبب تنزيل على جهازك"), "{said:#?}");
     assert!(said.pc.unwrap().contains("steam.exe"));
 }
 
@@ -569,10 +569,7 @@ fn a_look_at_a_quiet_moment_says_so() {
     home.world.run(100.0);
     home.save();
     let said = home.look(home.begun + 100 * SECOND);
-    assert_eq!(
-        (&said.title[..], said.tone),
-        (text_ar::WAS_FINE, Tone::Good)
-    );
+    assert_eq!((&said.title[..], said.tone), (text::was_fine(), Tone::Good));
     assert!(
         said.details[0].contains("لم تضع أي حزمة إلى الإنترنت"),
         "{said:#?}"
@@ -585,7 +582,7 @@ fn a_look_at_a_quiet_moment_says_so() {
     );
     // Shortly before the outage all was well, and what it swallowed later does not change that.
     let said = home.look(cut - 5 * SECOND);
-    assert_eq!(said.title, text_ar::WAS_FINE);
+    assert_eq!(said.title, text::was_fine());
     assert!(said.devices.last().unwrap().lost > 10);
 }
 
@@ -671,18 +668,18 @@ fn a_look_at_nothing_says_why() {
     home.world.run_with(Fault::PingsBlocked, 600.0);
     home.save();
     let title = |at| home.look(at).title;
-    assert_eq!(title(home.begun - MINUTE), text_ar::NOT_YET);
+    assert_eq!(title(home.begun - MINUTE), text::not_yet());
     let asleep = home.look(home.begun + 400 * SECOND);
-    assert_eq!(asleep.title, text_ar::gap(GapReason::Sleep));
+    assert_eq!(asleep.title, text::gap(GapReason::Sleep));
     assert_eq!(asleep.tone, Tone::Waiting);
     let period = asleep.period.unwrap();
     assert!((period.end.unwrap() - period.start - 600 * SECOND).abs() < 3 * SECOND);
     let blocked = home.look(home.now() - 100 * SECOND);
-    assert_eq!(blocked.title, text_ar::BLOCKED_THEN);
+    assert_eq!(blocked.title, text::blocked_then());
     assert_eq!(blocked.tone, Tone::Doubt);
 
     let nothing = Store::in_memory().unwrap();
-    assert_eq!(look(&nothing, 0, 0).unwrap().title, text_ar::NOT_YET);
+    assert_eq!(look(&nothing, 0, 0).unwrap().title, text::not_yet());
 }
 
 #[test]
@@ -698,7 +695,7 @@ fn a_few_lost_packets_are_not_called_a_fault() {
     let shown = home.all(SECOND);
     assert!(shown.spans.is_empty(), "{:?}", shown.spans);
     let said = home.look(at);
-    assert_eq!(said.title, text_ar::WAS_FINE, "{said:#?}");
+    assert_eq!(said.title, text::was_fine(), "{said:#?}");
 }
 
 #[test]
@@ -722,7 +719,7 @@ fn a_look_speaks_about_the_same_server_as_the_line() {
 
     let said = |at: i64| {
         let said = home.look(at);
-        assert_eq!(said.title, text_ar::WAS_FINE, "{said:#?}");
+        assert_eq!(said.title, text::was_fine(), "{said:#?}");
         // The table below it has the same number.
         let outside = said.devices.iter().filter(|d| d.role == Role::Internet);
         let nearest = outside.filter_map(|d| d.median_ms).fold(1e3, f64::min);

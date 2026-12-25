@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import type { Status } from './api';
   import Mark from './Mark.svelte';
 
@@ -16,11 +17,11 @@
 <button type="button" onclick={onmark}>
   <!-- Both lie on top of each other, so that nothing moves. -->
   <span class={{ hidden: noted }} aria-hidden={noted}>
-    حسيت بلاق
+    {t('شعرتُ بتأخّر', 'I felt lag')}
     {#if keyed}<kbd>{status.play.key}</kbd>{/if}
   </span>
   <span class={{ hidden: !noted }} aria-live="polite">
-    {#if noted}<Mark tone="good" size={18} />سُجّلت اللحظة{/if}
+    {#if noted}<Mark tone="good" size={18} />{t('سُجّلت اللحظة', 'Moment noted')}{/if}
   </span>
 </button>
 

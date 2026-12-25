@@ -10,8 +10,15 @@
     ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\BlackBoxTraffic" "UninstallString"
     SetRegView lastused
     ${If} $0 != ""
-    ${AndIf} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "خدمة توقيت الحزم ما زالت مركّبة. هل تريد إزالتها أيضًا؟$\r$\n$\r$\nاختر «لا» إذا كنت ستركّب البرنامج من جديد." /SD IDNO IDYES`
-      ExecWait $0
+      ; 1025 is Arabic.
+      ${If} $LANGUAGE = 1025
+        StrCpy $1 "خدمة توقيت الحزم ما زالت مثبّتة. هل تريد إزالتها أيضًا؟$\r$\n$\r$\nاختر «لا» إذا كنت ستثبّت البرنامج من جديد."
+      ${Else}
+        StrCpy $1 "The packet timing service is still installed. Do you want to remove it too?$\r$\n$\r$\nChoose No if you are going to install the app again."
+      ${EndIf}
+      ${If} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "$1" /SD IDNO IDYES`
+        ExecWait $0
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 !macroend

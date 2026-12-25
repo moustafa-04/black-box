@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import type { Snippet } from 'svelte';
   import { prefersReducedMotion } from 'svelte/motion';
   import { fade } from 'svelte/transition';
@@ -9,8 +10,8 @@
 
   /** Most sentences have two parts: what is the matter, and where or why. */
   const parts = $derived.by(() => {
-    const [first = '', second] = title.split('، ');
-    return { first, second, size: first.length <= 12 ? 'l' : first.length <= 24 ? 'm' : 's' };
+    const [first = '', second] = title.split(t('، ', ', '));
+    return { first, second, size: first.length <= 15 ? 'l' : first.length <= 24 ? 'm' : 's' };
   });
 </script>
 

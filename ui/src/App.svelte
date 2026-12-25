@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './lib/language';
   import { onMount, tick } from 'svelte';
   import { api, type About, type EventRow, type Review, type Status } from './lib/api';
   import Closing from './lib/Closing.svelte';
@@ -45,13 +46,28 @@
   const unheard = $derived.by((): [string, string] | null => {
     switch (status?.listening.state) {
       case 'missing':
-        return ['الطريق إلى سيرفر اللعبة لا يُقاس بدون خدمة توقيت الحزم.', 'ما هي؟'];
+        return [
+          t(
+            'الطريق إلى خادم اللعبة لا يُقاس بدون خدمة توقيت الحزم.',
+            'The way to the game server is not measured without the packet timing service.',
+          ),
+          t('ما هي؟', 'What is that?'),
+        ];
       case 'outdated':
-        return ['خدمة توقيت الحزم من إصدار آخر، فلا يُقاس الطريق إلى سيرفر اللعبة.', 'تحديث الخدمة'];
+        return [
+          t(
+            'خدمة توقيت الحزم من إصدار آخر، فلا يُقاس الطريق إلى خادم اللعبة.',
+            'The packet timing service is from another version, so the way to the game server is not measured.',
+          ),
+          t('تحديث الخدمة', 'Update the service'),
+        ];
       case 'fails':
         return [
-          `خدمة توقيت الحزم لا تعمل الآن، والمحاولة مستمرة. رقم الخطأ من ويندوز: ${status.listening.error}.`,
-          'عن الخدمة',
+          t(
+            `خدمة توقيت الحزم لا تعمل الآن، والمحاولة مستمرة. رقم الخطأ من ويندوز: ${status.listening.error}.`,
+            `The packet timing service does not work now, and the app keeps trying. The error number from Windows: ${status.listening.error}.`,
+          ),
+          t('عن الخدمة', 'About the service'),
         ];
       default:
         return null;
@@ -163,7 +179,9 @@
 <main>
   <div class={['stage', { outage: outage && !setup && !lost }]}>
     <header>
-      <p class="question">{setup && !lost ? '' : 'كيف النت الآن؟'}</p>
+      <p class="question">
+        {setup && !lost ? '' : t('كيف حال الإنترنت الآن؟', 'How is the internet now?')}
+      </p>
       {#if status?.mode === 'match' && !setup && !lost}
         <Felt {status} onmark={() => api.mark().then(refresh)} />
       {/if}
@@ -176,8 +194,11 @@
             onchange={(e) => api.setMatchMode(e.currentTarget.checked)}
           />
           <span>
-            وضع المباراة
-            {#if status.game}<small><bdi>{status.game.name}</bdi> تعمل الآن</small>{/if}
+            {t('وضع المباراة', 'Match mode')}
+            {#if status.game}<small>
+                <bdi>{status.game.name}</bdi>
+                {t('تعمل الآن', 'is running')}
+              </small>{/if}
           </span>
         </label>
       {/if}
@@ -194,13 +215,18 @@
     </header>
 
     {#if lost}
-      <Verdict tone="doubt" title="القياس لا يرد">
-        <p>لذلك لا أعرف حال النت الآن. أنهِ البرنامج من الإعدادات وافتحه من جديد.</p>
+      <Verdict tone="doubt" title={t('القياس لا يرد', 'The measurements do not answer')}>
+        <p>
+          {t(
+            'لذلك لا أعرف حال الإنترنت الآن. أنهِ البرنامج من الإعدادات وافتحه من جديد.',
+            'So I do not know how the internet is now. Quit the app in the settings and open it again.',
+          )}
+        </p>
       </Verdict>
     {:else if !status}
-      <div class="late"><Verdict tone="waiting" title="جارٍ التشغيل" /></div>
+      <div class="late"><Verdict tone="waiting" title={t('جارٍ التشغيل', 'Starting')} /></div>
     {:else if setup}
-      {const later = $derived(editing ? 'إلغاء' : 'ليس الآن')}
+      {const later = $derived(editing ? t('إلغاء', 'Cancel') : t('ليس الآن', 'Not now'))}
       {#if found && status.route}
         {#key routeKey}
           <RouteSetup
@@ -223,7 +249,10 @@
                     if (about) about.starts_with_windows = starts;
                   }}
                 />
-                شغّل البرنامج مع ويندوز، حتى لا يفوته شيء
+                {t(
+                  'شغّل البرنامج مع ويندوز، حتى لا يفوته شيء',
+                  'Start the app with Windows, so that it misses nothing',
+                )}
               </label>
             {/if}
           </RouteSetup>
@@ -242,19 +271,26 @@
           <p class="meta">
             {#if status.headline.level}<Confidence level={status.headline.level} />{/if}
             {#if status.state === 'settling' && status.finding.until}
-              <span>استمرت {duration(status.finding.until - status.finding.since, true)}</span>
+              <span>
+                {t('استمرت', 'Lasted')}
+                {duration(status.finding.until - status.finding.since, true)}
+              </span>
             {:else}
               <span class={{ long: outage }}>
-                منذ {duration(status.at - status.finding.since, true)}
+                {t('منذ', 'For')}
+                {duration(status.at - status.finding.since, true)}
               </span>
             {/if}
-            <span>بدأت {clock(status.finding.since)}</span>
+            <span>{t('بدأت', 'Began at')} {clock(status.finding.since)}</span>
           </p>
         {/if}
         {#each status.headline.details as line}<p>{line}</p>{/each}
         {#if status.storage_error}
           <p class="warn">
-            <Mark tone="doubt" size={18} />القياسات لا تُحفظ على القرص:
+            <Mark tone="doubt" size={18} />{t(
+              'القياسات لا تُحفظ على القرص:',
+              'The measurements are not saved to the disk:',
+            )}
             <bdi>{status.storage_error}</bdi>
           </p>
         {/if}
@@ -263,14 +299,23 @@
       <Path legs={status.legs} />
       {#if !status.route_confirmed}
         <p class="aside">
-          لم تؤكد المسار بعد، فالأسماء والأدوار تخمين.
-          <button type="button" onclick={() => (postponed = false)}>تأكيد المسار</button>
+          {t(
+            'لم تؤكد المسار بعد، فالأسماء والأدوار تخمين.',
+            'You have not confirmed the route yet, so the names and roles are guesses.',
+          )}
+          <button type="button" onclick={() => (postponed = false)}>
+            {t('تأكيد المسار', 'Confirm the route')}
+          </button>
         </p>
       {/if}
       {#if status?.listening.state === 'unsupported'}
         <p class="aside">
           <span>
-            مع <bdi>{status.game?.name}</bdi> يُقاس النت وحده، لا الطريق إلى سيرفر اللعبة.
+            {t('مع', 'With')} <bdi>{status.game?.name}</bdi>
+            {t(
+              'يُقاس الإنترنت وحده، لا الطريق إلى خادم اللعبة.',
+              'only the internet is measured, not the way to the game server.',
+            )}
           </span>
         </p>
       {:else if unheard}
@@ -282,11 +327,13 @@
       {#if ended}
         <p class="aside">
           <span>
-            {ended.whole_session ? 'انتهى اللعب' : 'انتهت المباراة'}:
+            {ended.whole_session
+              ? t('انتهى اللعب', 'You stopped playing')
+              : t('انتهت المباراة', 'The match is over')}:
             <b>{ended.conclusion}</b>
           </span>
           <button type="button" onclick={() => ((seen = ended.start), match?.show())}>
-            التحليل
+            {t('التحليل', 'Review')}
           </button>
         </p>
       {/if}

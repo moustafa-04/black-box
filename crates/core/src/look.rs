@@ -9,7 +9,7 @@ use crate::moment::{Moment, AROUND_MS};
 use crate::pc;
 use crate::stats;
 use crate::store::{MinuteSummary, Result, Store, DAY_MS};
-use crate::text_ar::{self, Tone};
+use crate::text::{self, Tone};
 use crate::timeline::{to_ms, Period};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -111,7 +111,7 @@ pub fn look(store: &Store, at: i64, now: i64) -> Result<Look> {
         from,
         to,
         waits: waits.collect(),
-        pc: pc::most(loads.iter().map(|(_, load)| load)).map(|load| text_ar::pc_then(&load)),
+        pc: pc::most(loads.iter().map(|(_, load)| load)).map(|load| text::pc_then(&load)),
         previous,
         next,
         devices,
@@ -151,23 +151,23 @@ fn period(incident: &Incident) -> Period {
 
 fn at_moment(moment: &Moment, fault: Option<&Incident>) -> Said {
     let verdict = moment.verdict.as_ref();
-    let level = verdict.and_then(text_ar::sureness_of_moment);
+    let level = verdict.and_then(text::sureness_of_moment);
     Said {
-        title: text_ar::moment(moment),
+        title: text::moment(moment),
         tone: tone(level),
         level,
-        details: verdict.map(text_ar::facts).unwrap_or_default(),
+        details: verdict.map(text::facts).unwrap_or_default(),
         period: fault.map(period),
     }
 }
 
 fn at_fault(fault: &Incident) -> Said {
-    let (title, level) = text_ar::incident(fault);
+    let (title, level) = text::incident(fault);
     Said {
         title,
         tone: tone(Some(level)),
         level: Some(level),
-        details: text_ar::aftermath(fault),
+        details: text::aftermath(fault),
         period: Some(period(fault)),
     }
 }
@@ -178,11 +178,11 @@ fn at_rest(store: &Store, at: i64, devices: &[Device], faults: &[Incident]) -> R
         title: title.to_owned(),
         tone,
         level: None,
-        details: vec![text_ar::NOT_COUNTED.to_owned()],
+        details: vec![text::not_counted().to_owned()],
         period,
     };
     if store.first_seen()?.is_none_or(|first| at < first) {
-        return Ok(absent(text_ar::NOT_YET, Tone::Waiting, None));
+        return Ok(absent(text::not_yet(), Tone::Waiting, None));
     }
     // It begins with the last thing that was measured before it.
     if let Some(gap) = store.gaps_between(at, at + 1)?.pop() {
@@ -190,7 +190,7 @@ fn at_rest(store: &Store, at: i64, devices: &[Device], faults: &[Incident]) -> R
             start: gap.start,
             end: Some(gap.end),
         };
-        let title = text_ar::gap(gap.reason);
+        let title = text::gap(gap.reason);
         return Ok(absent(title, Tone::Waiting, Some(period)));
     }
     // What was lost in a fault nearby has nothing to do with this moment.
@@ -207,28 +207,28 @@ fn at_rest(store: &Store, at: i64, devices: &[Device], faults: &[Incident]) -> R
     let outside = outside.map(|device| {
         let (sent, lost) = quiet(device);
         let name = &device.name[..];
-        text_ar::Lost { name, sent, lost }
+        text::Lost { name, sent, lost }
     });
-    let mut outside: Vec<text_ar::Lost> = outside.filter(|o| o.sent > 0).collect();
+    let mut outside: Vec<text::Lost> = outside.filter(|o| o.sent > 0).collect();
     outside.sort_by(|a, b| a.share().total_cmp(&b.share()));
     let (Some(best), Some(worst)) = (outside.first(), outside.last()) else {
-        return Ok(absent(text_ar::NO_DATA, Tone::Waiting, None));
+        return Ok(absent(text::no_data(), Tone::Waiting, None));
     };
     if best.lost == best.sent {
-        return Ok(absent(text_ar::BLOCKED_THEN, Tone::Doubt, None));
+        return Ok(absent(text::blocked_then(), Tone::Doubt, None));
     }
     // The line of the timeline is about the nearest one too.
     let medians = devices.iter().filter(|d| d.role == Role::Internet);
     let nearest = medians.filter_map(|d| d.median_ms).min_by(f64::total_cmp);
     let (title, tone) = match best.lost {
-        0..FEW => (text_ar::WAS_FINE, Tone::Good),
-        _ => (text_ar::NO_CLEAR_FAULT, Tone::Doubt),
+        0..FEW => (text::was_fine(), Tone::Good),
+        _ => (text::no_clear_fault(), Tone::Doubt),
     };
     let detail = match (best.lost, worst.lost) {
-        (_, 0) => text_ar::none_lost(nearest),
-        (0..FEW, FEW..) => text_ar::one_server_lost(nearest, worst),
-        (0..FEW, _) => text_ar::a_few_lost(nearest, worst),
-        _ => text_ar::a_few_lost(nearest, best),
+        (_, 0) => text::none_lost(nearest),
+        (0..FEW, FEW..) => text::one_server_lost(nearest, worst),
+        (0..FEW, _) => text::a_few_lost(nearest, worst),
+        _ => text::a_few_lost(nearest, best),
     };
     Ok(Said {
         title: title.to_owned(),

@@ -1,10 +1,10 @@
 //! The icon beside the clock. It follows the monitor whether the window is open or not.
 
-use crate::system::NAME;
+use crate::system::name;
 use crate::{play, window, App};
-use blackbox_core::log;
 use blackbox_core::runner::Status;
-use blackbox_core::text_ar::Tone;
+use blackbox_core::text::Tone;
+use blackbox_core::{log, tr};
 use blackbox_overlay::icon;
 use std::time::{Duration, Instant};
 use tauri::image::Image;
@@ -30,12 +30,12 @@ pub fn create(handle: &AppHandle) -> tauri::Result<()> {
     let waiting = Face {
         tone: Tone::Waiting,
         simulated: false,
-        sentence: "نقيس الآن".to_owned(),
+        sentence: tr!("نقيس الآن", "Measuring now").to_owned(),
     };
     let tray = TrayIconBuilder::with_id("main")
         .icon(picture(&waiting))
         // Windows 11 keeps reading out the first thing that the icon said, before what it says now.
-        .tooltip(NAME)
+        .tooltip(name())
         .show_menu_on_left_click(false)
         .show_menu_on_right_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -131,7 +131,10 @@ fn offer_again(tray: &TrayIcon) {
 fn face(app: &App, status: Option<Status>) -> Face {
     let (tone, sentence) = match status {
         Some(status) => (status.headline.tone, status.headline.title),
-        None => (Tone::Waiting, "القياس لا يرد".to_owned()),
+        None => (
+            Tone::Waiting,
+            tr!("القياس لا يرد", "The measurements do not answer").to_owned(),
+        ),
     };
     Face {
         tone,
@@ -149,7 +152,11 @@ fn picture(face: &Face) -> Image<'static> {
 }
 
 fn tooltip(face: &Face) -> String {
-    let what = if face.simulated { "محاكاة" } else { NAME };
+    let what = if face.simulated {
+        tr!("محاكاة", "Simulation")
+    } else {
+        name()
+    };
     format!("{what}: {}", face.sentence)
 }
 
@@ -182,25 +189,31 @@ fn open_menu(handle: &AppHandle) {
             Entry::default(),
             Entry {
                 default: true,
-                ..item("افتح الصندوق الأسود")
+                ..item(tr!("افتح الصندوق الأسود", "Open Black Box"))
             },
             Entry {
                 checked: match_mode,
-                ..item("وضع المباراة")
+                ..item(tr!("وضع المباراة", "Match mode"))
             },
             Entry {
                 checked: overlay,
-                ..item("النافذة الصغيرة فوق اللعبة")
+                ..item(tr!(
+                    "النافذة الصغيرة فوق اللعبة",
+                    "Small window over the game"
+                ))
             },
             Entry {
                 checked: starts,
-                ..item("التشغيل مع ويندوز")
+                ..item(tr!("التشغيل مع ويندوز", "Start with Windows"))
             },
             Entry::default(),
-            item("إنهاء البرنامج وإيقاف القياس"),
+            item(tr!(
+                "إنهاء البرنامج وإيقاف القياس",
+                "Quit and stop measuring"
+            )),
         ];
         if simulated {
-            entries.push(item("إنهاء المحاكاة"));
+            entries.push(item(tr!("إنهاء المحاكاة", "End the simulation")));
             // Next to the sentence that it is about.
             entries[1..].rotate_right(1);
         }

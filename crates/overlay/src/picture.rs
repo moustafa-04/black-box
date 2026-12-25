@@ -4,7 +4,9 @@
 use crate::icon;
 use crate::text::{Font, Line};
 use blackbox_core::glance::Glance;
-use blackbox_core::text_ar::Tone;
+use blackbox_core::language::{self, Language};
+use blackbox_core::text::Tone;
+use blackbox_core::tr;
 
 type Color = [u8; 3];
 
@@ -64,7 +66,7 @@ struct Canvas {
     pixels: Vec<[f32; 4]>,
 }
 
-/// Something in the pill, from right to left.
+/// Something in the pill, from right to left in Arabic, and the other way round in English.
 enum Part {
     Gap(f32),
     Icon,
@@ -86,9 +88,16 @@ impl Painter {
         canvas.pill(face, scale);
 
         let middle = height / 2.0;
-        let mut x = width - AROUND * scale;
+        let arabic = language::current() == Language::Arabic;
+        let mut next = if arabic {
+            width - AROUND * scale
+        } else {
+            AROUND * scale
+        };
         for part in &parts {
-            x -= part.width(scale);
+            let wide = part.width(scale);
+            let x = if arabic { next - wide } else { next };
+            next = if arabic { x } else { next + wide };
             match part {
                 Part::Gap(_) => {}
                 Part::Icon => {
@@ -126,22 +135,31 @@ impl Painter {
         let glance = &face.glance;
         let mut parts = vec![Part::Gap(PADDING - 2.0), Part::Icon];
         if let Some(ping) = &glance.ping {
-            parts.extend([
-                Part::Gap(NEAR),
+            // The unit stands to the right of the number in both languages.
+            let mut time = [
                 text("ms", UNIT, MUTED),
                 Part::Gap(3.0),
                 text(ping, PING, TEXT),
-            ]);
+            ];
+            if language::current() == Language::English {
+                time.reverse();
+            }
+            parts.push(Part::Gap(NEAR));
+            parts.extend(time);
         }
         let mut words = Vec::new();
         if face.loose {
-            words.push(text("اسحبني إلى المكان المناسب", WORDS, TEXT));
+            words.push(text(
+                tr!("اسحبني إلى المكان المناسب", "Drag me where you want me"),
+                WORDS,
+                TEXT,
+            ));
         } else {
             words.extend(glance.place.as_ref().map(|p| text(p, WORDS, TEXT)));
             words.extend(glance.damage.as_ref().map(|d| text(d, WORDS, MUTED)));
         }
         if face.simulated {
-            words.push(text("محاكاة", UNIT, MUTED));
+            words.push(text(tr!("محاكاة", "simulation"), UNIT, MUTED));
         }
         for (i, word) in words.into_iter().enumerate() {
             parts.extend(match i {
@@ -272,11 +290,11 @@ mod tests {
             face(Tone::Good, Some("104"), None, None),
             face(Tone::Bad, None, Some("الكبل"), Some("مقطوع منذ 14 ث")),
             face(Tone::Bad, Some("128"), Some("المزوّد"), Some(added)),
-            face(Tone::Bad, Some("44"), Some("السيرفر"), Some(share)),
+            face(Tone::Bad, Some("44"), Some("الخادم"), Some(share)),
             face(
                 Tone::Bad,
                 Some("190"),
-                Some("تحميل على جهازك"),
+                Some("تنزيل على جهازك"),
                 Some("steam.exe"),
             ),
             face(

@@ -422,7 +422,7 @@ export const answer = (button, picture) =>
 /** The icon beside the clock, or behind the arrow there, where Windows puts new ones. */
 const SEEK_ICON = `${EYES}
   $places = 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'
-  $mine = '(الصندوق الأسود|محاكاة): '
+  $mine = '(الصندوق الأسود|محاكاة|Black Box|Simulation): '
   $icon = Named $places $mine
   if (-not $icon) {
     $arrow = Named 'Shell_TrayWnd' 'hidden icons|chevron'

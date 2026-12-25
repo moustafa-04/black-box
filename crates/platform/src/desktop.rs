@@ -1,17 +1,27 @@
 //! The few things about windows, menus and icons that Tauri does not offer.
 
+use blackbox_core::language::{self, Language};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetCursorPos,
     GetSystemMetrics, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
     SetMenuDefaultItem, TrackPopupMenu, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-    SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LAYOUTRTL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
-    WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
+    SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LAYOUTRTL, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTALIGN, WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
 };
+
+/// Whether Windows itself speaks Arabic to this user.
+pub fn speaks_arabic() -> bool {
+    const ARABIC: u16 = 1;
+    // The lower ten bits are the language, and the others the country.
+    // SAFETY: no pointers are involved.
+    unsafe { GetUserDefaultUILanguage() & 0x3ff == ARABIC }
+}
 
 /// The size of an icon beside the clock, in pixels.
 pub fn small_icon_size() -> u32 {
@@ -97,11 +107,15 @@ pub fn choose(entries: &[Entry]) -> Option<usize> {
         }
         let mut at = POINT::default();
         GetCursorPos(&mut at);
+        let side = match language::current() {
+            Language::Arabic => TPM_LAYOUTRTL | TPM_RIGHTALIGN,
+            Language::English => TPM_LEFTALIGN,
+        };
         // Without both of these the menu would stay open when the user clicks elsewhere.
         SetForegroundWindow(owner);
         let chosen = TrackPopupMenu(
             menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_LAYOUTRTL | TPM_RIGHTALIGN | TPM_BOTTOMALIGN,
+            TPM_RETURNCMD | TPM_NONOTIFY | side | TPM_BOTTOMALIGN,
             at.x,
             at.y,
             0,

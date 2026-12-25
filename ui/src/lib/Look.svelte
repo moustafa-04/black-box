@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { rightToLeft, t } from './language';
   import Confidence from './Confidence.svelte';
   import Mark from './Mark.svelte';
   import type { Look } from './api';
@@ -11,19 +12,27 @@
   const HEIGHT = 18;
   let width = $state(0);
 
-  /** Time goes to the left, as in the chart. */
-  const x = (at: number) => (width * (look.to - at)) / (look.to - look.from);
+  /** Time goes on in the same direction as in the chart. */
+  const x = (at: number) =>
+    (width * (rightToLeft ? look.to - at : at - look.from)) / (look.to - look.from);
   const strokes = (times: { at: number }[], tall: number) =>
     times.map(({ at }) => `M${x(at).toFixed(1)} ${HEIGHT}v-${tall}`).join('');
 
   const when = $derived.by(() => {
     const name = day(look.at, now);
-    return name === 'اليوم' ? clock(look.at) : `${clock(look.at)}، ${name}`;
+    return name === t('اليوم', 'Today')
+      ? clock(look.at)
+      : t(`${clock(look.at)}، ${name}`, `${name}, ${clock(look.at)}`);
   });
   const lasted = $derived.by(() => {
     const { period } = look;
-    if (!period || period.end === null) return period ? 'ما زال مستمرًا' : null;
-    return period.end > period.start ? `استمر ${duration(period.end - period.start, true)}` : null;
+    if (!period || period.end === null) return period ? t('ما زال مستمرًا', 'Still going on') : null;
+    return period.end > period.start
+      ? t(
+          `استمر ${duration(period.end - period.start, true)}`,
+          `Lasted ${duration(period.end - period.start, true)}`,
+        )
+      : null;
   });
   const anything = $derived(look.devices.some((d) => d.pings.length > 0));
   const longest = $derived(Math.max(0, ...look.waits.map((w) => w.ms)));
@@ -42,12 +51,14 @@
         disabled={look.previous === null}
         onclick={() => onselect(look.previous)}
       >
-        المشكلة السابقة
+        {t('المشكلة السابقة', 'Previous problem')}
       </button>
       <button type="button" disabled={look.next === null} onclick={() => onselect(look.next)}>
-        التالية
+        {t('التالية', 'Next')}
       </button>
-      <button type="button" class="plain" onclick={() => onselect(null)}>إغلاق</button>
+      <button type="button" class="plain" onclick={() => onselect(null)}>
+        {t('إغلاق', 'Close')}
+      </button>
     </span>
   </header>
   <p class="when">
@@ -61,17 +72,17 @@
     <table>
       <thead>
         <tr>
-          <th scope="col">30 ثانية قبلها وبعدها</th>
+          <th scope="col">{t('30 ثانية قبلها وبعدها', '30 seconds before and after')}</th>
           <th scope="col" class="strip">
             {#if anything}
-              <span class="key"><i class="fine"></i>وصل</span>
-              <span class="key"><i class="late"></i>تأخر</span>
-              <span class="key"><i class="lost"></i>ضاع</span>
+              <span class="key"><i class="fine"></i>{t('وصل', 'arrived')}</span>
+              <span class="key"><i class="late"></i>{t('تأخر', 'late')}</span>
+              <span class="key"><i class="lost"></i>{t('ضاع', 'lost')}</span>
             {/if}
           </th>
-          <th scope="col" class="n">البنق</th>
-          <th scope="col" class="n">الأطول</th>
-          <th scope="col" class="n">ضاع</th>
+          <th scope="col" class="n">{t('الاستجابة', 'Usual')}</th>
+          <th scope="col" class="n">{t('الأطول', 'Longest')}</th>
+          <th scope="col" class="n">{t('ضاع', 'Lost')}</th>
         </tr>
       </thead>
       <tbody>
@@ -106,7 +117,9 @@
                     />
                   </svg>
                 {:else}
-                  <span class="quiet">ملخص الدقيقة فقط</span>
+                  <span class="quiet">
+                    {t('ملخص الدقيقة فقط', 'Only the summary of the minute')}
+                  </span>
                 {/if}
               </div>
             </td>
@@ -117,7 +130,7 @@
         {/each}
         {#if look.waits.length}
           <tr>
-            <th scope="row">حزم اللعبة</th>
+            <th scope="row">{t('حزم اللعبة', 'Game packets')}</th>
             <td class="strip">
               <svg {width} height={HEIGHT + 1} aria-hidden="true">
                 <line class="middle" x1={x(look.at)} x2={x(look.at)} y1="0" y2={HEIGHT} />
@@ -145,8 +158,14 @@
       </tbody>
     </table>
     <p class="hint">
-      كل خط بنق واحد، والأزمنة بالملي ثانية (ms).
-      {#if look.waits.length}لحزم اللعبة: أطول توقف في كل ثانية.{/if}
+      {t(
+        'كل خط طلب واحد، والأزمنة بالملي ثانية (ms).',
+        'Each line is one ping, and times are in milliseconds (ms).',
+      )}
+      {#if look.waits.length}{t(
+          'لحزم اللعبة: أطول توقف في كل ثانية.',
+          'For game packets: the longest wait in each second.',
+        )}{/if}
     </p>
   {/if}
 </div>

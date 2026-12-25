@@ -7,6 +7,7 @@ mod system;
 mod tray;
 mod window;
 
+use blackbox_core::language::{self, Language};
 use blackbox_core::runner::{Monitor, Storage};
 use blackbox_core::simulation::Simulation;
 use blackbox_core::{log, logfile, store};
@@ -17,6 +18,7 @@ use std::time::Instant;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 const CLOSE_EXPLAINED: &str = "close_explained";
+const LANGUAGE: &str = "language";
 
 struct App {
     real: Arc<Monitor>,
@@ -67,6 +69,38 @@ impl App {
         }
     }
 
+    /// Finds out in which language to speak. Whoever has used the app since before it knew English
+    /// keeps the Arabic one.
+    fn find_language(&self, new_here: bool) {
+        let first = if new_here {
+            system::language()
+        } else {
+            Language::Arabic
+        };
+        let chosen = self.real.query(move |store| {
+            let stored = store.setting(LANGUAGE)?;
+            let stored = stored.and_then(|text| serde_json::from_str(&text).ok());
+            if stored.is_none() {
+                store.set_setting(LANGUAGE, &in_words(first))?;
+            }
+            store::Result::Ok(stored.unwrap_or(first))
+        });
+        if let Some(Err(error)) = &chosen {
+            log!("the language cannot be read: {error}");
+        }
+        language::set(chosen.and_then(Result::ok).unwrap_or(first));
+        log!("language: {:?}", language::current());
+    }
+
+    fn speak(&self, wanted: Language) {
+        language::set(wanted);
+        self.real.query(move |store| {
+            if let Err(error) = store.set_setting(LANGUAGE, &in_words(wanted)) {
+                log!("the language could not be saved: {error}");
+            }
+        });
+    }
+
     fn remember_close_explained(&self) {
         self.close_explained.store(true, Ordering::Relaxed);
         self.real.query(|store| {
@@ -96,6 +130,10 @@ impl App {
     }
 }
 
+fn in_words(language: Language) -> String {
+    serde_json::to_string(&language).expect("it is a plain value")
+}
+
 #[cfg(windows)]
 fn monitor(folder: PathBuf) -> Monitor {
     Monitor::start(Storage::Folder(folder), blackbox_platform::Windows::new)
@@ -123,6 +161,7 @@ fn main() {
             let folder = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&folder)?;
             logfile::open(&folder);
+            let new_here = !folder.join("blackbox.db").exists();
             app.manage(App {
                 real: Arc::new(monitor(folder.clone())),
                 simulation: Mutex::default(),
@@ -134,6 +173,7 @@ fn main() {
                 bounds: Mutex::default(),
                 play: play::Play::default(),
             });
+            app.state::<App>().find_language(new_here);
             let ms = started.elapsed().as_millis();
             if in_background {
                 log!("starts in the background after {ms} ms");
@@ -149,6 +189,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::about,
+            commands::set_language,
             commands::status,
             commands::events,
             commands::timeline,

@@ -1,6 +1,7 @@
 //! Finds the devices between the PC and the internet, and guesses what each one is.
 
 use crate::model::{Role, Target};
+use crate::text;
 use crate::window::Shows;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
@@ -74,7 +75,7 @@ pub fn approach(echo: Ping, server: Ipv4Addr, known: &[Ipv4Addr]) -> Option<(Tar
     let game = |address, via_ttl| Target {
         id: 0,
         role: Role::Game,
-        name: default_name(Role::Game).to_owned(),
+        name: text::role(Role::Game).to_owned(),
         address,
         via_ttl,
         answers_ping: true,
@@ -179,7 +180,7 @@ pub fn target(hop: &Hop, role: Role) -> Option<Target> {
     Some(Target {
         id: 0,
         role,
-        name: default_name(role).to_owned(),
+        name: text::role(role).to_owned(),
         address: hop.address?,
         // It showed itself on the way, so it can still be measured from there.
         via_ttl: (!hop.answers_ping && hop.rtt_us.is_some()).then_some(hop.ttl),
@@ -192,7 +193,7 @@ pub fn router_only(gateway: Option<Ipv4Addr>) -> Vec<Target> {
     let router = gateway.map(|address| Target {
         id: 0,
         role: Role::Router,
-        name: default_name(Role::Router).to_owned(),
+        name: text::role(Role::Router).to_owned(),
         address,
         via_ttl: None,
         answers_ping: true,
@@ -209,17 +210,6 @@ pub fn comparison_servers() -> [Target; 2] {
         via_ttl: None,
         answers_ping: true,
     })
-}
-
-pub fn default_name(role: Role) -> &'static str {
-    match role {
-        Role::Router => "الراوتر",
-        Role::Middle => "الراوتر الوسيط",
-        Role::Provider => "MikroTik",
-        Role::Internet => "الإنترنت",
-        Role::Game => "سيرفر اللعبة",
-        Role::Dns => "DNS",
-    }
 }
 
 #[cfg(test)]

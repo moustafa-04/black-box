@@ -4,7 +4,7 @@
 use crate::diagnosis::FaultKind;
 use crate::engine::{FindingView, Snapshot, State};
 use crate::model::Role;
-use crate::text_ar::{self, Tone};
+use crate::text::{self, Tone};
 use serde::Serialize;
 
 /// How long it says that a moment was noted.
@@ -48,7 +48,7 @@ impl Watcher {
 }
 
 fn judge(snapshot: &Snapshot) -> Glance {
-    let tone = text_ar::headline(snapshot).tone;
+    let tone = text::headline(snapshot).tone;
     let now = calm(snapshot, tone);
     let about = |place: String, damage: Option<String>| Glance {
         place: Some(place),
@@ -57,7 +57,7 @@ fn judge(snapshot: &Snapshot) -> Glance {
     };
     let felt = snapshot.moment.as_ref().map(|m| (m, snapshot.at - m.at));
     if let Some((_, 0..NOTED_MS)) = felt {
-        return about(text_ar::NOTED.to_owned(), None);
+        return about(text::noted().to_owned(), None);
     }
     match (snapshot.state, &snapshot.finding) {
         (State::Problem | State::Uncertain | State::Settling, Some(finding)) => {
@@ -69,29 +69,29 @@ fn judge(snapshot: &Snapshot) -> Glance {
             }
         }
         (State::Disconnected, _) => about(
-            text_ar::THIS_PC.to_owned(),
-            Some(text_ar::unlinked(snapshot.link.state).to_owned()),
+            text::this_pc().to_owned(),
+            Some(text::unlinked(snapshot.link.state).to_owned()),
         ),
         (State::Healthy, _) => match (felt, &snapshot.strained) {
             (Some((moment, 0..EXPLAINED_MS)), _) => match &moment.verdict {
-                Some(verdict) => about(text_ar::suspect(verdict), None),
-                None => about(text_ar::NOTED.to_owned(), None),
+                Some(verdict) => about(text::suspect(verdict), None),
+                None => about(text::noted().to_owned(), None),
             },
             (_, Some(load)) => Glance {
                 tone: Tone::Doubt,
-                ..about(text_ar::THIS_PC.to_owned(), Some(text_ar::strain(load)))
+                ..about(text::this_pc().to_owned(), Some(text::strain(load)))
             },
             _ => now,
         },
-        (State::PingBlocked, _) => about(text_ar::BLOCKED.to_owned(), None),
-        (state, _) => about(text_ar::unjudged(state).to_owned(), None),
+        (State::PingBlocked, _) => about(text::blocked().to_owned(), None),
+        (state, _) => about(text::unjudged(state).to_owned(), None),
     }
 }
 
 fn calm(snapshot: &Snapshot, tone: Tone) -> Glance {
     Glance {
         tone,
-        ping: ping(snapshot).map(|us| text_ar::reply_time(us).amount),
+        ping: ping(snapshot).map(|us| text::reply_time(us).amount),
         place: None,
         damage: None,
     }
@@ -114,18 +114,18 @@ fn is_dead(snapshot: &Snapshot, finding: &FindingView) -> bool {
 
 fn trouble(snapshot: &Snapshot, finding: &FindingView) -> (String, Option<String>) {
     let certain = snapshot.state != State::Uncertain;
-    let place = match (text_ar::known_place(finding), &finding.segments[..]) {
-        (Some(place), _) if certain => text_ar::word(place).to_owned(),
-        (_, [place]) => text_ar::perhaps(*place),
-        _ => text_ar::UNCLEAR.to_owned(),
+    let place = match (text::known_place(finding), &finding.segments[..]) {
+        (Some(place), _) if certain => text::word(place).to_owned(),
+        (_, [place]) => text::perhaps(*place),
+        _ => text::unclear().to_owned(),
     };
     if snapshot.state == State::Settling {
-        return (place, Some(text_ar::JUST_OVER.to_owned()));
+        return (place, Some(text::just_over().to_owned()));
     }
     if let Some(usage) = finding.own_traffic().filter(|_| certain) {
-        return (text_ar::own_use(usage), usage.program.clone());
+        return (text::begin(&text::own_use(usage)), usage.program.clone());
     }
-    (place, text_ar::extent_in_short(finding, snapshot.at))
+    (place, text::extent_in_short(finding, snapshot.at))
 }
 
 #[cfg(test)]
@@ -211,7 +211,7 @@ mod tests {
             assert!(text(&glance).1.contains("مقطوع منذ"), "{glance:?}");
         }
         let glance = Play::new().during(Fault::Delay(Segment::Game, 90.0), 20.0);
-        assert_eq!(text(&glance).0, "السيرفر");
+        assert_eq!(text(&glance).0, "الخادم");
         let added = text(&glance).1.trim_start_matches("\u{2066}+");
         assert!(
             added.starts_with('9') && added.ends_with(" ms\u{2069}"),
@@ -231,7 +231,7 @@ mod tests {
         play.after(60.0);
         let glance = play.during(Fault::ServerStalls(2_000, 500), 20.0);
         assert_eq!(glance.tone, Tone::Bad);
-        assert_eq!(text(&glance), ("السيرفر", "توقف \u{2066}528 ms\u{2069}"));
+        assert_eq!(text(&glance), ("الخادم", "توقف \u{2066}528 ms\u{2069}"));
         assert!(glance.ping.is_some());
     }
 
@@ -336,7 +336,7 @@ mod tests {
             ..Load::default()
         });
         let glance = play.during(Fault::Delay(Segment::RouterProvider, 120.0), 15.0);
-        assert_eq!(text(&glance), ("تحميل على جهازك", "steam.exe"));
+        assert_eq!(text(&glance), ("تنزيل على جهازك", "steam.exe"));
     }
 
     #[test]

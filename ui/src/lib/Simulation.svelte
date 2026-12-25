@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './language';
   import { api, type About, type Status } from './api';
 
   interface Props {
@@ -20,8 +21,13 @@
 
 <section aria-labelledby="simulation" bind:offsetHeight={height}>
   <div class="top">
-    <h2 id="simulation">محاكاة</h2>
-    <p>ما تراه الآن وهمي. القياس الحقيقي مستمر ويُسجَّل وحده.</p>
+    <h2 id="simulation">{t('محاكاة', 'Simulation')}</h2>
+    <p>
+      {t(
+        'ما تراه الآن وهمي. القياس الحقيقي مستمر ويُسجَّل وحده.',
+        'This is all pretended. The real measuring goes on by itself.',
+      )}
+    </p>
     <label class="switch">
       <input
         type="checkbox"
@@ -29,10 +35,10 @@
         checked={simulation.tour}
         onchange={(e) => api.setTour(e.currentTarget.checked).then(onchange)}
       />
-      تنقّل تلقائي
+      {t('تنقّل تلقائي', 'Go through all')}
     </label>
     <button type="button" class="end" onclick={() => api.endSimulation().then(onchange)}>
-      إنهاء المحاكاة
+      {t('إنهاء المحاكاة', 'End the simulation')}
     </button>
   </div>
   <div class="scenarios">
@@ -46,7 +52,10 @@
       </button>
     {/each}
   </div>
-  <p><b>في الشبكة الوهمية الآن:</b> {simulation.pretends}</p>
+  <p>
+    <b>{t('في الشبكة الوهمية الآن:', 'In the pretended network now:')}</b>
+    {simulation.pretends}
+  </p>
 </section>
 
 <style>

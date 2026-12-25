@@ -6,7 +6,7 @@ use blackbox_core::look::look;
 use blackbox_core::sim::targets;
 use blackbox_core::store::{Store, DAY_MS};
 use blackbox_core::timeline::{self, Absence, Lane};
-use blackbox_core::{review, text_ar};
+use blackbox_core::{review, text};
 
 const NOW: i64 = 1_800_000_000_000;
 
@@ -56,11 +56,11 @@ fn the_details_of_every_event_are_about_that_event() {
     for lag in reviews.iter().flat_map(|review| &review.lags) {
         let look = look(&store, lag.at, NOW).unwrap();
         match lag.felt {
-            true => assert!(look.title.starts_with("لحظة لاق"), "{}", look.title),
+            true => assert!(look.title.starts_with("لحظة تأخّر"), "{}", look.title),
             false => assert_eq!(look.title, lag.text),
         }
     }
-    let events = text_ar::events(&store, 200).unwrap();
+    let events = text::events(&store, 200).unwrap();
     assert!(events.len() > 20, "{}", events.len());
     for event in events {
         let look = look(&store, event.start, NOW).unwrap();
@@ -73,7 +73,7 @@ fn each_match_says_something_else() {
     let reviews = review::reviews(&pretended(true), NOW, 20).unwrap();
     let said: Vec<&str> = reviews.iter().map(|r| r.conclusion.as_str()).collect();
     assert_eq!(said.len(), 3, "{said:?}");
-    assert!(said[0].starts_with("5 لحظات لاق، 4 منها بين"));
-    assert_eq!(said[1], "3 لحظات لاق، كلها من سيرفر اللعبة أو طريقه");
-    assert_eq!(said[2], "لا لحظات لاق");
+    assert!(said[0].starts_with("5 لحظات تأخّر، 4 منها بين"));
+    assert_eq!(said[1], "3 لحظات تأخّر، كلها من خادم اللعبة أو طريقه");
+    assert_eq!(said[2], "لا لحظات تأخّر");
 }

@@ -8,7 +8,7 @@ use blackbox_core::runner::Status;
 use blackbox_core::sim::targets;
 use blackbox_core::simulation::{Scenario, Simulation};
 use blackbox_core::store::Store;
-use blackbox_core::text_ar;
+use blackbox_core::text;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn route_with_names() -> Vec<Target> {
@@ -84,18 +84,18 @@ fn a_fault_shows_up_under_the_real_names_and_goes_away() {
     wait_for(
         &simulation,
         10,
-        says("النت مقطوع، والمشكلة من الكبل أو الراوتر الوسيط"),
+        says("الإنترنت مقطوع، والمشكلة من الكبل أو الراوتر الوسيط"),
     );
     simulation.play(Scenario::Unplugged);
     wait_for(&simulation, 6, says("جهازك غير متصل بالشبكة"));
     simulation.play(Scenario::Fine);
-    wait_for(&simulation, 5, says("عاد النت للتو"));
+    wait_for(&simulation, 5, says("عاد الإنترنت للتو"));
     wait_for(&simulation, 14, says("ممتاز"));
 
     // The recorded events of the simulation are its own and can be looked at.
     let events = simulation
         .monitor()
-        .query(|store| text_ar::events(store, 10).unwrap())
+        .query(|store| text::events(store, 10).unwrap())
         .unwrap();
     assert!(!events.is_empty());
 }
@@ -150,7 +150,7 @@ fn a_failing_name_service_is_not_waited_for() {
     let simulation = start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::NamesFail);
-    let wanted = "المواقع لا تفتح، والمشكلة من الـDNS";
+    let wanted = "المواقع لا تُفتح، والمشكلة من الـDNS";
     wait_for(&simulation, 12, says(wanted));
     simulation.play(Scenario::Fine);
     wait_for(&simulation, 5, says("ممتاز"));
