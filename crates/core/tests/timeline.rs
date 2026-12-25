@@ -651,7 +651,14 @@ fn a_look_speaks_about_the_same_server_as_the_line() {
     let said = |at: i64| {
         let said = home.look(at);
         assert_eq!(said.title, text_ar::WAS_FINE, "{said:#?}");
-        said.details[0].clone()
+        // The table below it has the same number.
+        let outside = said.devices.iter().filter(|d| d.role == Role::Internet);
+        let nearest = outside.filter_map(|d| d.median_ms).fold(1e3, f64::min);
+        let sentence = said.details[0].clone();
+        assert!(nearest < 6.0, "{nearest}");
+        let ping = format!("{} ms", format!("{nearest:.1}").trim_end_matches(".0"));
+        assert!(sentence.contains(&ping), "{ping} in {sentence}");
+        sentence
     };
     let calm = said(at);
     assert!(calm.contains("لم تضع أي حزمة"), "{calm}");
@@ -660,7 +667,4 @@ fn a_look_speaks_about_the_same_server_as_the_line() {
     assert!(one.contains("Cloudflare"), "{one}");
     let many = said(alone);
     assert!(many.contains("وحده، فالسبب عنده لا في خطك"), "{many}");
-    for sentence in [calm, one, many] {
-        assert!(sentence.contains("5 ms"), "{sentence}");
-    }
 }

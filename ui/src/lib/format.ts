@@ -76,8 +76,9 @@ export function day(ts: number, now = Date.now(), briefly = false): string {
 /** Milliseconds with one decimal, or a dash. */
 export const ms = (us: number | null | undefined) => (us == null ? '–' : (us / 1000).toFixed(1));
 
-/** Whole milliseconds inside an Arabic sentence, kept together from left to right. */
-export const inline = (ms: number) => `\u2066${Math.round(ms)} ms\u2069`;
+/** Milliseconds inside an Arabic sentence, kept together from left to right. */
+export const inline = (ms: number) =>
+  `\u2066${ms < 10 ? ms.toFixed(1).replace(/\.0$/, '') : Math.round(ms)} ms\u2069`;
 
 /** Kilobits as megabits. */
 export const mbps = (kbps: number) => (kbps / 1000).toFixed(1);

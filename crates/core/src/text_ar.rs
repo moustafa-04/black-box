@@ -403,8 +403,9 @@ fn percent(value: f64) -> String {
     isolate(&format!("{}%", amount(value)))
 }
 
+/// Short times have a decimal, as they do on the path.
 fn ms(value: f64) -> String {
-    isolate(&format!("{} ms", value.round()))
+    isolate(&format!("{} ms", amount(value).trim_end_matches(".0")))
 }
 
 fn note<'a>(
@@ -1282,6 +1283,17 @@ mod tests {
         world.net.faults.extend(faults);
         world.run(seconds);
         headline(&world.engine.snapshot())
+    }
+
+    #[test]
+    fn short_times_are_told_like_on_the_path() {
+        let said = |value| ms(value).replace(['\u{2066}', '\u{2069}'], "");
+        assert_eq!(said(0.0), "0 ms");
+        assert_eq!(said(4.62), "4.6 ms");
+        assert_eq!(said(5.0), "5 ms");
+        assert_eq!(said(9.97), "10 ms");
+        assert_eq!(said(41.4), "41 ms");
+        assert_eq!(said(100.0), "100 ms");
     }
 
     #[test]

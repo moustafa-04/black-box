@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { api, type Look as About, type Timeline } from './api';
   import Chart from './Chart.svelte';
-  import { day, hour } from './format';
+  import { day, hour, inline } from './format';
   import Look from './Look.svelte';
   import { bringUp, reveal, type Element } from './scroll';
   import { View, type Range } from './view.svelte';
@@ -174,7 +174,7 @@
       ضغطت <bdi>{flagKey}</bdi>
     </span>
     {#if usual !== null}
-      <span><i class="usual"></i>البنق المعتاد <bdi dir="ltr">{Math.round(usual)} ms</bdi></span>
+      <span><i class="usual"></i>البنق المعتاد {inline(usual)}</span>
     {/if}
     <span class="how">انقر أي لحظة لتفاصيلها، واسحب للتنقل.</span>
   </p>

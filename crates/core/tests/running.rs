@@ -55,7 +55,14 @@ fn a_first_run_finds_the_route_and_a_second_one_remembers_it() {
     let (monitor, network) = start(&folder);
     monitor.set_mode(Mode::Match);
 
-    let status = wait_for(&monitor, 15, |s| s.snapshot.state == State::Healthy);
+    // It measures from the start, whether the route is known already or not.
+    let known = |s: &Status| {
+        let mut stations = s.snapshot.stations.iter();
+        stations.any(|s| s.target.role == Role::Provider)
+    };
+    let status = wait_for(&monitor, 15, |s| {
+        s.snapshot.state == State::Healthy && known(s)
+    });
     assert_eq!(status.headline.title, "ممتاز");
     assert!(!status.route_confirmed);
     assert_eq!(status.storage_error, None);
