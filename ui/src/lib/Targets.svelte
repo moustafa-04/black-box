@@ -69,7 +69,7 @@
             <tr>
               <th scope="row">
                 <span class="who">
-                  <bdi class="name">{s.stand_in ? 'أقرب جهاز لسيرفر اللعبة' : s.name}</bdi>
+                  <bdi class="name">{s.stand_in ? 'قرب السيرفر' : s.name}</bdi>
                   <bdi class="address">{s.address}</bdi>
                 </span>
               </th>
@@ -103,10 +103,10 @@
         <table class="more">
           <thead>
             <tr>
-              <th scope="col">حزم اللعبة</th>
+              <th scope="col">حزم اللعبة في الثانية</th>
               <th scope="col">السيرفر</th>
-              <th scope="col" class="n">تصلك في الثانية</th>
-              <th scope="col" class="n">ترسلها في الثانية</th>
+              <th scope="col" class="n">تصلك</th>
+              <th scope="col" class="n">ترسلها</th>
               <th scope="col" class="n">أطول توقف</th>
             </tr>
           </thead>
@@ -139,8 +139,10 @@
               <th scope="row"><span class="name">استهلاكه الآن</span></th>
               <td>
                 {#if status.load.heaviest}
-                  <bdi>{status.load.heaviest.program}</bdi>
-                  {#if !status.load.exact}<small>تقدير</small>{/if}
+                  <span class="who">
+                    <bdi class="program">{status.load.heaviest.program}</bdi>
+                    {#if !status.load.exact}<small>تقدير</small>{/if}
+                  </span>
                 {:else}
                   <span class="quiet">لا استهلاك يُذكر</span>
                 {/if}
@@ -219,14 +221,22 @@
     font-weight: 400;
   }
   .who {
-    display: inline-flex;
+    display: flex;
     align-items: baseline;
     gap: 0.6rem;
   }
   .name {
     font-weight: 600;
   }
-  .address {
+  /* These can be of any length, and must not run into the next column. */
+  .who .name,
+  .program {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .address,
+  small {
+    flex: none;
     color: var(--muted);
     font-size: 0.8125rem;
   }
@@ -240,11 +250,13 @@
   }
   .more {
     margin-block-start: 1rem;
-  }
-  .more small {
-    margin-inline-start: 0.35rem;
-    color: var(--muted);
-    font-size: 0.8125rem;
+
+    & thead th:first-child {
+      width: 24%;
+    }
+    & thead th:nth-child(2) {
+      width: 37%;
+    }
   }
   .lossy {
     color: var(--bad);
