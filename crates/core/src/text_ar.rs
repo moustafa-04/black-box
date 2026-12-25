@@ -533,7 +533,8 @@ fn amount(value: f64) -> String {
     if value < 9.95 {
         format!("{value:.1}")
     } else {
-        format!("{value:.0}")
+        // On its own, `format!` would make 40 of 40.5, and the page makes it 41.
+        value.round().to_string()
     }
 }
 
@@ -1292,7 +1293,7 @@ mod tests {
         assert_eq!(said(4.62), "4.6 ms");
         assert_eq!(said(5.0), "5 ms");
         assert_eq!(said(9.97), "10 ms");
-        assert_eq!(said(41.4), "41 ms");
+        assert_eq!(said(40.5), "41 ms");
         assert_eq!(said(100.0), "100 ms");
     }
 

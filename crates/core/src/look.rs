@@ -17,6 +17,8 @@ use std::collections::HashMap;
 const MINUTE_MS: i64 = 60_000;
 /// Fewer lost packets than this are nothing that a healthy line does not know.
 const FEW: u32 = 3;
+/// Every device is asked more often than this.
+const NEAR_MS: i64 = 5_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Look {
@@ -82,7 +84,7 @@ struct Said {
 pub fn look(store: &Store, at: i64, now: i64) -> Result<Look> {
     let at = at.min(now);
     let (from, to) = (at - AROUND_MS, at + AROUND_MS);
-    let devices = devices(store, from, to)?;
+    let devices = devices(store, at)?;
     let loads = store.loads(from, to)?;
     let moment = store.moments_between(at, at + 1)?.pop();
     let faults = store.incidents_between(from, to)?;
@@ -94,7 +96,7 @@ pub fn look(store: &Store, at: i64, now: i64) -> Result<Look> {
     };
     // Whoever looks at a fault wants to go on to another one.
     let own = fault.filter(|_| moment.is_none()).map(|f| f.focus());
-    let (previous, next) = store.neighbours(own.unwrap_or(at), Incident::FITS_MS)?;
+    let (previous, next) = store.neighbours(at, own, Incident::FITS_MS)?;
     let waits = store.traffic(from, to)?.into_iter().map(|second| Wait {
         at: second.at,
         ms: second.receive_gap_ms,
@@ -125,7 +127,8 @@ fn most_telling(faults: &[Incident], at: i64) -> Option<&Incident> {
     let length = |i: &Incident| i.end.map_or(i64::MAX, |end| end - i.start);
     let only_names = |i: &Incident| i.kind == FaultKind::Dns;
     let there = faults.iter().filter(|i| covers(i, at));
-    there.min_by_key(|i| (only_names(i), length(i)))
+    // Whoever asks for exactly this place comes from its entry in the list.
+    there.min_by_key(|i| (i.focus() != at, only_names(i), length(i)))
 }
 
 fn covers(fault: &Incident, at: i64) -> bool {
@@ -178,6 +181,9 @@ fn at_rest(store: &Store, at: i64, devices: &[Device], faults: &[Incident]) -> R
         details: vec![text_ar::NOT_COUNTED.to_owned()],
         period,
     };
+    if store.first_seen()?.is_none_or(|first| at < first) {
+        return Ok(absent(text_ar::NOT_YET, Tone::Waiting, None));
+    }
     // It begins with the last thing that was measured before it.
     if let Some(gap) = store.gaps_between(at, at + 1)?.pop() {
         let period = Period {
@@ -186,9 +192,6 @@ fn at_rest(store: &Store, at: i64, devices: &[Device], faults: &[Incident]) -> R
         };
         let title = text_ar::gap(gap.reason);
         return Ok(absent(title, Tone::Waiting, Some(period)));
-    }
-    if store.first_seen()?.is_none_or(|first| at < first) {
-        return Ok(absent(text_ar::NOT_YET, Tone::Waiting, None));
     }
     // What was lost in a fault nearby has nothing to do with this moment.
     let apart = |p: &&Ping| !faults.iter().any(|f| covers(f, p.at));
@@ -238,8 +241,15 @@ fn at_rest(store: &Store, at: i64, devices: &[Device], faults: &[Incident]) -> R
 
 // ---- in numbers -------------------------------------------------------------------------------
 
-fn devices(store: &Store, from: i64, to: i64) -> Result<Vec<Device>> {
-    let samples = store.samples(from, to)?;
+fn devices(store: &Store, at: i64) -> Result<Vec<Device>> {
+    let (from, to) = (at - AROUND_MS, at + AROUND_MS);
+    let mut samples = store.samples(from, to)?;
+    // Of older times, only what surrounds a felt moment is still there. The end of that tells
+    // nothing about the time after it.
+    let near = |s: &Sample| (s.ts - at).abs() <= NEAR_MS;
+    if from < store.raw_since()? && !samples.iter().any(near) {
+        samples.clear();
+    }
     let day = store.minutes(from - DAY_MS, to + MINUTE_MS)?;
     let targets = store.known_targets()?;
     let mut usual: HashMap<TargetId, Vec<u32>> = HashMap::new();
@@ -255,7 +265,7 @@ fn devices(store: &Store, from: i64, to: i64) -> Result<Vec<Device>> {
     let outside = outside.filter_map(|t| usual.get(&t.id).copied());
     let margin = baseline::late_margin_us(outside);
 
-    let minute = (from + to) / 2 / MINUTE_MS;
+    let minute = at.div_euclid(MINUTE_MS);
     let mut devices = Vec::new();
     for target in &targets {
         let own: Vec<&Sample> = samples.iter().filter(|s| s.target == target.id).collect();

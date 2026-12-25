@@ -151,12 +151,15 @@ pub fn read(store: &Store, from: i64, to: i64, wanted: i64, now: i64) -> Result<
     let games = store.games_between(from, to)?.into_iter().map(period);
     let matches = store.matches_between(from, to)?;
     let matches = matches.into_iter().map(|m| period((m.start, Some(m.end))));
+    // It does not come and go while somebody moves through the last days.
+    let names_failed =
+        store.names_failed(now - 7 * DAY_MS)? || faults.iter().any(|f| f.kind == FaultKind::Dns);
     Ok(Timeline {
         from,
         to,
         step_ms: step,
         usual_ms: usual.values().min().copied().map(to_ms),
-        rows: rows(middle, store.names_failed(now - 7 * DAY_MS)?),
+        rows: rows(middle, names_failed),
         // Two steps are about as many points on the screen.
         spans: spans(&faults, middle, 2 * step),
         flags: store
@@ -557,20 +560,24 @@ fn voids(
     };
     let begun = store.first_seen()?.unwrap_or(i64::MAX);
     add((i64::MIN, begun), Absence::Before, text_ar::NOT_YET);
-    for gap in store.gaps_between(time.0, time.1)? {
+    let gaps = store.gaps_between(time.0, time.1)?;
+    let gaps: Vec<_> = gaps.into_iter().filter(|gap| gap.end > begun).collect();
+    for gap in &gaps {
         let text = text_ar::gap(gap.reason);
-        add((gap.start, gap.end), Absence::Off, text);
+        add((gap.start.max(begun), gap.end), Absence::Off, text);
     }
 
     // What was lost during a fault was lost for a reason.
     let faults = faults.iter().filter(|f| f.kind != FaultKind::Dns);
     let faults = faults.map(|f| (f.start, f.end.unwrap_or(i64::MAX)));
-    let faults: Vec<(i64, i64)> = faults.collect();
+    let gaps = gaps.iter().map(|gap| (gap.start, gap.end));
+    let known = faults.chain(gaps).chain([(i64::MIN, begun)]);
+    let known: Vec<(i64, i64)> = known.collect();
     let is_silent = |p: &Point| p.lost == p.sent;
     let alike = points.chunk_by(|a, b| is_silent(a) == is_silent(b));
     for silent in alike.filter(|points| is_silent(&points[0])) {
         let rest = runs(silent, step);
-        let rest = rest.into_iter().flat_map(|run| without(run, &faults));
+        let rest = rest.into_iter().flat_map(|run| without(run, &known));
         for rest in rest.filter(|(start, end)| end - start >= BLOCKED_MS) {
             add(rest, Absence::Blocked, text_ar::BLOCKED_THEN);
         }

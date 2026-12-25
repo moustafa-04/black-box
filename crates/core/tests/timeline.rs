@@ -1,8 +1,11 @@
 //! "A zoomable 24-hour timeline. Clicking any moment shows its details."
 
 use blackbox_core::diagnosis::{Level, Segment};
+use blackbox_core::engine::{Effect, Record};
+use blackbox_core::incident::{Change, Incident};
 use blackbox_core::look::{look, Look};
 use blackbox_core::model::{GapReason, Role, Target};
+use blackbox_core::moment::Moment;
 use blackbox_core::pc::{Load, Share};
 use blackbox_core::schedule::Mode;
 use blackbox_core::sim::{targets, Fault, World, GAME, SERVER_A, SERVER_B};
@@ -299,7 +302,10 @@ fn minutes_tell_the_same_as_the_pings_they_were_made_of() {
 #[test]
 fn after_a_week_only_the_minutes_are_left() {
     let mut home = usual();
-    home.world.run(1_200.0);
+    home.world.run(150.0);
+    let felt = home.now();
+    home.world.mark();
+    home.world.run(1_050.0);
     home.save();
     let later = home.begun + 5 * MINUTE + KEEP_RAW_MS;
     home.store.flush(later).unwrap();
@@ -312,13 +318,17 @@ fn after_a_week_only_the_minutes_are_left() {
     assert_eq!(rest.step_ms, SECOND);
     assert!(rest.points.len() > 890, "{}", rest.points.len());
 
-    let look = look(&home.store, home.begun + MINUTE, later).unwrap();
-    assert_eq!(look.title, text_ar::WAS_FINE);
-    assert_eq!(look.devices.len(), 5);
-    assert!(look
-        .devices
-        .iter()
-        .all(|d| d.pings.is_empty() && d.sent == 60));
+    // Every ping around a felt moment stays. A little later, the minute tells more than their end.
+    let look = |at| look(&home.store, at, later).unwrap();
+    assert!(look(felt).devices.iter().all(|d| d.pings.len() > 55));
+    for at in [home.begun + MINUTE, felt + 40 * SECOND] {
+        let look = look(at);
+        assert_eq!(look.title, text_ar::WAS_FINE);
+        assert_eq!(look.devices.len(), 5);
+        for device in look.devices {
+            assert!(device.pings.is_empty() && device.sent == 60, "{device:?}");
+        }
+    }
 }
 
 #[test]
@@ -436,6 +446,21 @@ fn names_have_a_row_only_after_they_failed() {
     assert_eq!(lanes(&shown), [[Lane::Dns]]);
     // Pings went on, so nothing was blocked.
     assert!(shown.voids.is_empty());
+
+    // When all has been well for a week, the row is only there for those who go back.
+    let end = home.now();
+    let row_at = |now: i64| {
+        let shown = timeline::read(
+            &home.store,
+            now - 10 * MINUTE,
+            now,
+            SECOND,
+            end + 8 * DAY_MS,
+        );
+        shown.unwrap().rows.iter().any(|row| row.lane == Lane::Dns)
+    };
+    assert!(row_at(end));
+    assert!(!row_at(end + 8 * DAY_MS));
 }
 
 fn play(home: &mut Home) {
@@ -588,6 +613,51 @@ fn a_look_can_go_from_one_trouble_to_the_next() {
     assert_eq!(in_the_middle.next, None);
     assert_eq!(in_the_middle.previous, Some(at));
     assert!(near(home.look(at).next, long));
+}
+
+#[test]
+fn the_way_from_one_trouble_to_the_next_ends_and_leaves_none_out() {
+    let mut home = usual();
+    home.world.run(120.0);
+    home.world.run_with(Fault::Cut(Segment::Provider), 60.0);
+    home.world.run(120.0);
+    home.save();
+    let example = home.store.incidents(1).unwrap().pop().unwrap();
+    // One begins where another one ends, one lies within another, and somebody pressed the key.
+    let faults = [(300, 400), (400, 410), (410, 500), (600, 900), (700, 704)];
+    for (key, (start, end)) in (100..).zip(faults) {
+        let fault = Incident {
+            key,
+            start: home.begun + start * SECOND,
+            end: Some(home.begun + end * SECOND),
+            ..example.clone()
+        };
+        let record = Record::Incident(Change::Write(fault));
+        home.store.apply(Effect::Store(record));
+    }
+    let felt = Moment {
+        at: home.begun + 800 * SECOND,
+        verdict: None,
+    };
+    let record = Record::Moment(Box::new(felt));
+    home.store.apply(Effect::Store(record));
+    home.store.flush(home.now()).unwrap();
+
+    let now = home.begun + 1_000 * SECOND;
+    let look = |at| look(&home.store, at, now).unwrap();
+    let first = example.start;
+    let places = [300, 405, 410, 600, 702, 800].map(|s| home.begun + s * SECOND);
+    let forwards = std::iter::successors(look(home.begun).next, |at| look(*at).next);
+    let mut forwards: Vec<i64> = forwards.take(20).collect();
+    assert_eq!(forwards, [&[first], &places[..]].concat());
+    // Each of them is shown when it has its turn, and not another one that lasted as long.
+    let periods = places.map(|at| look(at).period.unwrap().start - home.begun);
+    assert_eq!(periods, [300, 400, 410, 600, 700, 600].map(|s| s * SECOND));
+
+    let backwards = std::iter::successors(look(now).previous, |at| look(*at).previous);
+    let backwards: Vec<i64> = backwards.take(20).collect();
+    forwards.reverse();
+    assert_eq!(backwards, forwards);
 }
 
 #[test]

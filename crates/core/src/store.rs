@@ -675,19 +675,25 @@ impl Store {
         self.incidents_where(which, [from, to])
     }
 
-    /// The latest fault or felt moment before `at`, and the first one after it. A fault that is not
-    /// longer than `fits` is where its middle is, and a longer one where it begins.
-    pub fn neighbours(&self, at: i64, fits: i64) -> Result<(Option<i64>, Option<i64>)> {
+    /// The latest fault or felt moment before `at`, and the first one after it, apart from the one
+    /// at `own`. A fault that is not longer than `fits` is where its middle is, and a longer one
+    /// where it begins.
+    pub fn neighbours(
+        &self,
+        at: i64,
+        own: Option<i64>,
+        fits: i64,
+    ) -> Result<(Option<i64>, Option<i64>)> {
         let find = |which: &str, side: &str| {
             let sql = format!(
                 "SELECT {which}(place) FROM (
                      SELECT at AS place FROM moments
                      UNION ALL
                      SELECT iif(end - start <= ?2, (start + end) / 2, start) FROM incidents
-                 ) WHERE place {side} ?1"
+                 ) WHERE place {side} ?1 AND place IS NOT ?3"
             );
             let mut statement = self.conn.prepare_cached(&sql)?;
-            statement.query_row([at, fits], |r| r.get(0))
+            statement.query_row(params![at, fits, own], |r| r.get(0))
         };
         Ok((find("max", "<")?, find("min", ">")?))
     }

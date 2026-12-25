@@ -713,7 +713,7 @@ fn the_nearest_trouble_is_found_on_both_sides() {
     write(&mut store, incident(3, T0 + 20 * MINUTE, None));
     mark(&mut store, moment(T0 + 10 * MINUTE, None));
     store.flush(T0 + 30 * MINUTE).unwrap();
-    let near = |at| store.neighbours(at, fits).unwrap();
+    let near = |at| store.neighbours(at, None, fits).unwrap();
     let (short, long) = (T0 + 5_000, T0 + MINUTE);
     let (felt, running) = (T0 + 10 * MINUTE, T0 + 20 * MINUTE);
     assert_eq!(near(T0 - 1), (None, Some(short)));
@@ -721,6 +721,11 @@ fn the_nearest_trouble_is_found_on_both_sides() {
     assert_eq!(near(T0 + 3 * MINUTE), (Some(long), Some(felt)));
     assert_eq!(near(felt), (Some(long), Some(running)));
     assert_eq!(near(T0 + 25 * MINUTE), (Some(running), None));
+    // Whoever is in the middle of one looks for another.
+    let others = store.neighbours(T0 + 3 * MINUTE, Some(long), fits);
+    assert_eq!(others.unwrap(), (Some(short), Some(felt)));
+    let others = store.neighbours(T0 + 1_000, Some(short), fits);
+    assert_eq!(others.unwrap(), (None, Some(long)));
     // Those are the places that the incidents themselves name.
     let places: Vec<i64> = store
         .incidents(9)
