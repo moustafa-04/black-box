@@ -4,7 +4,9 @@ use crate::diagnosis::{FaultKind, Hint, Level, Note, Segment};
 use crate::engine::{FindingView, Snapshot, State};
 use crate::incident::Incident;
 use crate::model::{GapReason, LinkState, Role, TargetId};
+use crate::moment::{Cause, Explanation, Facts, Moment};
 use crate::path;
+use crate::pc::{Load, Part, Usage};
 use crate::simulation::Scenario;
 use crate::store::{self, Store};
 use serde::Serialize;
@@ -205,8 +207,52 @@ fn explain(finding: &FindingView) -> Vec<String> {
         }
         _ => None,
     };
-    details.extend(hint.map(str::to_owned));
+    let congested = finding.hint == Some(Hint::Congestion);
+    match finding.usage.as_ref().filter(|_| congested) {
+        Some(usage) => details.extend(own_traffic(usage)),
+        None => details.extend(hint.map(str::to_owned)),
+    }
     details
+}
+
+/// What this PC has to do with a line that is slow now.
+fn own_traffic(usage: &Usage) -> [String; 2] {
+    match usage.part {
+        Part::Cause => [format!("بدأ هذا مع {}.", flow(usage)), OTHERS.to_owned()],
+        Part::None => [
+            "جهازك لا يكاد يستخدم النت الآن، فقد يكون السبب جهازًا آخر في البيت.".to_owned(),
+            OTHERS.to_owned(),
+        ],
+        Part::Unclear => [
+            format!("يوجد الآن {}، لكن لا يظهر إن كان هو السبب.", flow(usage)),
+            OTHERS.to_owned(),
+        ],
+    }
+}
+
+const OTHERS: &str = "استهلاك الأجهزة الأخرى لا يظهر هنا.";
+
+/// How this PC uses the line, and with which program.
+fn flow(usage: &Usage) -> String {
+    let (what, kbps) = direction(usage.down_kbps, usage.up_kbps);
+    let program = match (&usage.program, usage.exact) {
+        (Some(name), true) => format!(" من {}", isolate(name)),
+        (Some(name), false) => format!("، غالبًا من {}", isolate(name)),
+        (None, _) => String::new(),
+    };
+    format!("{what} على جهازك بنحو {}{program}", rate(kbps))
+}
+
+fn direction(down_kbps: f64, up_kbps: f64) -> (&'static str, f64) {
+    if down_kbps >= up_kbps {
+        ("تحميل", down_kbps)
+    } else {
+        ("رفع", up_kbps)
+    }
+}
+
+fn rate(kbps: f64) -> String {
+    isolate(&format!("{} Mbps", amount(kbps / 1000.0)))
 }
 
 fn doubt(finding: &FindingView) -> Vec<String> {
@@ -448,6 +494,14 @@ pub fn pretends(scenario: Scenario) -> String {
 
 /// One line for the list of events.
 pub fn incident(incident: &Incident) -> String {
+    let own = incident.usage.as_ref().filter(|u| u.part == Part::Cause);
+    match own {
+        Some(usage) => format!("{}، أثناء {}", fault(incident), flow(usage)),
+        None => fault(incident),
+    }
+}
+
+fn fault(incident: &Incident) -> String {
     let what = match incident.kind {
         FaultKind::Outage => "انقطاع".to_owned(),
         FaultKind::Loss => format!("فقد حزم بنحو {}", percent(incident.loss_pct)),
@@ -474,35 +528,140 @@ pub fn gap(reason: GapReason) -> &'static str {
     }
 }
 
-/// One line in the list of events: an incident, or a period without data.
+// ---- moments of lag ---------------------------------------------------------------------------
+
+/// The most likely reason for a moment at which the user felt lag, in one line.
+pub fn moment(moment: &Moment) -> String {
+    let Some(verdict) = &moment.verdict else {
+        return "لحظة لاق، ولم تُحلَّل بعد".to_owned();
+    };
+    match &verdict.cause {
+        Cause::Line { segments, .. } => match (&segments[..], verdict.level) {
+            ([place], Level::Medium | Level::High) => {
+                format!("لحظة لاق، والمشكلة {}", blame(*place))
+            }
+            (all, _) => format!("لحظة لاق، والسبب غير مؤكد. الأقرب {}", places(all)),
+        },
+        Cause::OwnTraffic => {
+            let usage = verdict.facts.usage.as_ref();
+            let (what, _) =
+                usage.map_or(("تحميل", 0.0), |u| direction(u.down_kbps, u.up_kbps));
+            format!("لحظة لاق، والأرجح أنها من {what} على جهازك")
+        }
+        Cause::Pc => "لحظة لاق، والأرجح أن السبب جهازك نفسه".to_owned(),
+        Cause::Nothing => "لحظة لاق، والقياسات كانت سليمة".to_owned(),
+        Cause::Unknown => "لحظة لاق بلا قياسات كافية".to_owned(),
+    }
+}
+
+/// What was measured around that moment, a sentence for each fact worth knowing.
+pub fn facts(verdict: &Explanation) -> Vec<String> {
+    let facts = &verdict.facts;
+    let mut lines: Vec<String> = [pings(facts), reply_times(facts)]
+        .into_iter()
+        .flatten()
+        .collect();
+    if let Some(usage) = facts.usage.as_ref().filter(|u| u.part != Part::None) {
+        lines.push(format!("كان هناك {}.", flow(usage)));
+    }
+    lines.extend(facts.load.as_ref().and_then(processors));
+    if verdict.cause == Cause::Nothing {
+        lines.push("قد يكون السبب من سيرفر اللعبة أو من اللعبة نفسها. والانقطاع الأقصر من ربع ثانية قد يقع بين بنقين فلا يظهر.".to_owned());
+    }
+    lines
+}
+
+fn pings(facts: &Facts) -> Option<String> {
+    let (sent, lost) = (facts.sent, facts.lost);
+    match (lost, facts.lost_in_row) {
+        _ if sent == 0 => None,
+        (0, _) => Some("لم يضع أي بنق.".to_owned()),
+        (1, _) => Some("ضاع بنق واحد فقط.".to_owned()),
+        (_, 0 | 1) => Some(format!("ضاع {lost} من {sent} بنقًا، متفرقة.")),
+        (_, row) if row == lost => Some(format!("ضاع {lost} من {sent} بنقًا، متتالية.")),
+        (_, row) => Some(format!(
+            "ضاع {lost} من {sent} بنقًا، وأطول انقطاع {row} متتالية."
+        )),
+    }
+}
+
+fn reply_times(facts: &Facts) -> Option<String> {
+    let (usual, worst) = (facts.usual_ms?, facts.worst_ms?);
+    Some(match worst - usual {
+        ..20.0 => format!("بقي البنق قريبًا من المعتاد، {}.", ms(usual)),
+        _ => format!("وصل البنق إلى {}، والمعتاد {}.", ms(worst), ms(usual)),
+    })
+}
+
+fn processors(load: &Load) -> Option<String> {
+    let culprit = load.culprit().map_or(String::new(), |name| {
+        format!("، وأكثر ما يشغله غير اللعبة {}", isolate(name))
+    });
+    if load.late_ms >= 150 {
+        let stood = ms(f64::from(load.late_ms));
+        return Some(format!("تجمّد الجهاز نفسه نحو {stood}{culprit}."));
+    }
+    let busy = percent(load.cpu_pct.round());
+    (load.cpu_pct >= 90.0).then(|| format!("كان المعالج مشغولًا بنسبة {busy}{culprit}."))
+}
+
+// ---- the list of events -----------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    Fault,
+    /// The user felt lag.
+    Lag,
+    /// A period without data.
+    Gap,
+}
+
+/// One line in the list of events.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EventRow {
+    pub kind: EventKind,
     pub start: i64,
+    /// The same as the start for a moment, and nothing for what still goes on.
     pub end: Option<i64>,
     pub text: String,
-    /// `None` for a period without data.
+    pub details: Vec<String>,
+    /// How sure the text is, where that is a question.
     pub level: Option<Level>,
 }
 
 /// The latest events, newest first.
 pub fn events(store: &Store, limit: u32) -> store::Result<Vec<EventRow>> {
-    let incidents = store.incidents(limit)?;
-    let gaps = store.gaps(limit)?;
-    let mut rows: Vec<EventRow> = incidents
-        .iter()
-        .map(|i| EventRow {
-            start: i.start,
-            end: i.end,
-            text: incident(i),
-            level: Some(i.level),
-        })
-        .chain(gaps.iter().map(|g| EventRow {
-            start: g.start,
-            end: Some(g.end),
-            text: gap(g.reason).to_owned(),
-            level: None,
-        }))
-        .collect();
+    let faults = store.incidents(limit)?.into_iter().map(|i| EventRow {
+        kind: EventKind::Fault,
+        start: i.start,
+        end: i.end,
+        text: incident(&i),
+        details: Vec::new(),
+        level: Some(i.level),
+    });
+    let gaps = store.gaps(limit)?.into_iter().map(|g| EventRow {
+        kind: EventKind::Gap,
+        start: g.start,
+        end: Some(g.end),
+        text: gap(g.reason).to_owned(),
+        details: Vec::new(),
+        level: None,
+    });
+    let moments = store.moments(limit)?.into_iter().map(|m| {
+        let verdict = m.verdict.as_ref();
+        EventRow {
+            kind: EventKind::Lag,
+            start: m.at,
+            end: Some(m.at),
+            text: moment(&m),
+            details: verdict.map(facts).unwrap_or_default(),
+            level: verdict
+                .filter(|v| !matches!(v.cause, Cause::Nothing | Cause::Unknown))
+                .map(|v| v.level),
+        }
+    });
+    let mut rows: Vec<EventRow> = faults.chain(gaps).chain(moments).collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.start));
     rows.truncate(limit as usize);
     Ok(rows)
@@ -659,6 +818,107 @@ mod tests {
         let said = headline(&world.engine.snapshot());
         assert_eq!(said.title, "النت مقطوع، والمكان غير مؤكد");
         assert!(said.details[1].contains("من الكبل أو الراوتر الوسيط، أو من المزوّد"));
+    }
+
+    fn usage(part: Part, exact: bool) -> Usage {
+        Usage {
+            down_kbps: 42_300.0,
+            up_kbps: 800.0,
+            program: Some("steam.exe".to_owned()),
+            exact,
+            part,
+        }
+    }
+
+    #[test]
+    fn a_slow_line_is_put_down_to_this_pc_only_with_reason() {
+        let mut world = World::new(7, targets(false, true));
+        world.load = Some(Load {
+            down_kbps: 200.0,
+            ..Load::default()
+        });
+        world.run(120.0);
+        world.net.faults = vec![Fault::Delay(Segment::RouterProvider, 90.0)];
+        world.run(20.0);
+        let said = headline(&world.engine.snapshot());
+        assert!(said.details[1].contains("جهازًا آخر"), "{said:#?}");
+        assert_eq!(said.details[2], OTHERS);
+
+        let mut finding = world.engine.snapshot().finding.unwrap();
+        finding.usage = Some(usage(Part::Cause, false));
+        let said = explain(&finding);
+        assert_eq!(
+            said[1],
+            format!(
+                "بدأ هذا مع تحميل على جهازك بنحو {}، غالبًا من {}.",
+                isolate("42 Mbps"),
+                isolate("steam.exe")
+            )
+        );
+        assert_eq!(said[2], OTHERS);
+        finding.usage = Some(usage(Part::Cause, true));
+        assert!(!explain(&finding)[1].contains("غالبًا"));
+    }
+
+    #[test]
+    fn an_incident_tells_that_it_was_homemade() {
+        let mut world = World::new(7, targets(false, true));
+        world.load = Some(Load::default());
+        world.run(120.0);
+        world.load = Some(Load {
+            up_kbps: 9_000.0,
+            ..Load::default()
+        });
+        world.run_with(Fault::Delay(Segment::RouterProvider, 90.0), 30.0);
+        world.load = Some(Load::default());
+        world.run(30.0);
+        let incidents: Vec<_> = world.incidents.values().map(incident).collect();
+        assert_eq!(incidents.len(), 1, "{incidents:#?}");
+        assert!(
+            incidents[0].contains("من الكبل أو الراوتر الوسيط، أثناء رفع على جهازك"),
+            "{incidents:#?}"
+        );
+    }
+
+    #[test]
+    fn a_moment_of_lag_gets_one_reason_and_its_facts() {
+        let mut world = World::new(7, targets(false, true));
+        world.net.stray_loss = 0.0;
+        world
+            .engine
+            .set_mode(world.now, crate::schedule::Mode::Match);
+        let tell = |world: &mut World| {
+            let at = world.now.wall;
+            world.mark();
+            world.run(40.0);
+            let said = world.moments[&at].clone();
+            (moment(&said), facts(said.verdict.as_ref().unwrap()))
+        };
+        world.run(120.0);
+        let (said, why) = tell(&mut world);
+        assert_eq!(said, "لحظة لاق، والقياسات كانت سليمة");
+        assert_eq!(why[0], "لم يضع أي بنق.");
+        assert!(why[1].starts_with("بقي البنق قريبًا"), "{why:#?}");
+        assert!(why[2].contains("ربع ثانية"), "{why:#?}");
+
+        world.run_with(Fault::Cut(Segment::Provider), 1.8);
+        let (said, why) = tell(&mut world);
+        assert_eq!(said, "لحظة لاق، والمشكلة من المزوّد");
+        assert!(why[0].contains("متتالية"), "{why:#?}");
+
+        world.run_with(Fault::Delay(Segment::Game, 160.0), 5.0);
+        let (said, why) = tell(&mut world);
+        assert_eq!(said, "لحظة لاق، والمشكلة من سيرفر اللعبة أو طريقه");
+        assert!(why[1].starts_with("وصل البنق إلى"), "{why:#?}");
+
+        world.load = Some(Load {
+            cpu_pct: 99.0,
+            ..Load::default()
+        });
+        world.run(20.0);
+        let (said, why) = tell(&mut world);
+        assert_eq!(said, "لحظة لاق، والأرجح أن السبب جهازك نفسه");
+        assert!(why.last().unwrap().contains("المعالج مشغولًا"), "{why:#?}");
     }
 
     #[test]

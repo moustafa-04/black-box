@@ -5,7 +5,7 @@ use blackbox_core::engine::State;
 use blackbox_core::model::{GapReason, Role};
 use blackbox_core::runner::{Monitor, Status, Storage};
 use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{Fault, Pretend, PROVIDER, ROUTER};
+use blackbox_core::sim::{Activity, Fault, Pretend, PROVIDER, ROUTER};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -98,4 +98,61 @@ fn a_first_run_finds_the_route_and_a_second_one_remembers_it() {
     assert_eq!(gaps.len(), 1, "{gaps:?}");
     assert_eq!(gaps[0].reason, GapReason::AppClosed);
     assert!(samples > 20);
+}
+
+#[test]
+fn match_mode_comes_and_goes_with_the_game() {
+    let folder = Folder::new("game");
+    let (monitor, pc) = start(&folder);
+    let mode = |wanted: Mode| wait_for(&monitor, 10, |s| s.snapshot.mode == wanted);
+    assert_eq!(mode(Mode::Normal).game, None);
+    // By hand it can be had without the game.
+    monitor.set_mode(Mode::Match);
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert_eq!(mode(Mode::Match).game, None);
+    monitor.set_mode(Mode::Normal);
+    mode(Mode::Normal);
+
+    pc.set_activity(Activity::PLAYING);
+    assert!(mode(Mode::Match).game.is_some());
+    // Whoever switches it off means it, until the game is started again.
+    monitor.set_mode(Mode::Normal);
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert!(mode(Mode::Normal).game.is_some());
+    pc.set_activity(Activity::IDLE);
+    wait_for(&monitor, 10, |s| s.game.is_none());
+    pc.set_activity(Activity::PLAYING);
+    mode(Mode::Match);
+    pc.set_activity(Activity::IDLE);
+    assert_eq!(mode(Mode::Normal).game, None);
+
+    let games = monitor.query(|store| store.games(10).unwrap()).unwrap();
+    assert_eq!(games.len(), 2, "{games:?}");
+    assert!(games.iter().all(|(_, end)| end.is_some()));
+}
+
+#[test]
+fn a_download_shows_up_with_its_program() {
+    let folder = Folder::new("download");
+    let (monitor, pc) = start(&folder);
+    pc.set_activity(Activity {
+        down_kbps: 52_000.0,
+        loads: "steam.exe",
+        ..Activity::IDLE
+    });
+    let status = wait_for(&monitor, 10, |s| {
+        let load = s.snapshot.load.as_ref();
+        load.is_some_and(|l| l.down_kbps > 50_000.0)
+    });
+    let load = status.snapshot.load.unwrap();
+    assert_eq!(load.heaviest.unwrap().program, "steam.exe");
+    monitor.mark();
+    let status = wait_for(&monitor, 10, |s| {
+        let moment = s.snapshot.moment.as_ref();
+        moment.is_some_and(|m| m.verdict.is_some())
+    });
+    let moments = monitor.query(|store| store.moments(10).unwrap()).unwrap();
+    assert_eq!(moments, [status.snapshot.moment.unwrap()]);
+    let loads = monitor.query(|store| store.loads(0, i64::MAX).unwrap());
+    assert!(!loads.unwrap().is_empty());
 }

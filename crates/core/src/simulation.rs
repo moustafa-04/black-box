@@ -6,8 +6,7 @@
 use crate::diagnosis::Segment;
 use crate::model::{Role, Target};
 use crate::runner::{Events, Monitor, Storage};
-use crate::schedule::Mode;
-use crate::sim::{targets, usual_us, Fault, Pretend};
+use crate::sim::{targets, usual_us, Activity, Fault, Pretend};
 use crate::text_ar;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -211,6 +210,8 @@ impl Stage {
         let mut parts = None;
         let monitor = Monitor::start(Storage::Memory(known.collect()), |events| {
             let network = Pretend::new(u64::from(std::process::id()), events.clone());
+            // Which also means four times as many pings, so that every fault shows up in seconds.
+            network.set_activity(Activity::PLAYING);
             match setup {
                 Setup::Usual => {}
                 Setup::SilentProvider => network
@@ -224,8 +225,6 @@ impl Stage {
             network
         });
         let (network, events) = parts.expect("the monitor asks for its platform at once");
-        // Four times as many pings, so that every fault shows up within seconds.
-        monitor.set_mode(Mode::Match);
         Stage {
             monitor: Arc::new(monitor),
             network,
@@ -314,6 +313,7 @@ fn pretend_route(names: &[Target], silent_provider: bool) -> Vec<Target> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule::Mode;
     use crate::sim::World;
     use crate::text_ar::headline;
 

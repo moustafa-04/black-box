@@ -19,20 +19,38 @@ use serde::{Deserialize, Serialize};
 fn background(kind: Kind) -> f64 {
     match kind {
         Kind::Loss => 0.005,
-        Kind::Late => 0.03,
+        Kind::Late | Kind::Trouble => 0.03,
         Kind::LargeLoss => 0.01,
     }
 }
 
 /// How often a device neglects pings, or ignores them, while forwarding traffic normally.
 const LAZY_DEVICE: f64 = 0.02;
-/// Prior odds of a fault at any one place, against a healthy line.
-const PRIOR_FAULT: f64 = 0.01;
-/// The same for unusual mixes, such as one public server and the game but not the other server.
-const PRIOR_PARTIAL: f64 = 0.003;
 
-/// Fewer bad packets than this never lead to a conclusion, whatever the odds say.
-const MIN_BAD: usize = 3;
+/// How much it takes to believe in a fault.
+#[derive(Debug, Clone, Copy)]
+struct Rules {
+    /// Prior odds of a fault at any one place, against a healthy line.
+    fault: f64,
+    /// The same for unusual mixes, such as one public server and the game but not the other server.
+    partial: f64,
+    /// Fewer bad packets than this never lead to a conclusion, whatever the odds say.
+    min_bad: usize,
+}
+
+/// Nobody asked. The line is judged every second, and most of the time it is fine.
+const WATCHING: Rules = Rules {
+    fault: 0.01,
+    partial: 0.003,
+    min_bad: 3,
+};
+/// The user has just felt that something is wrong, and is right about as often as not.
+const ASKED: Rules = Rules {
+    fault: 0.2,
+    partial: 0.06,
+    min_bad: 2,
+};
+
 /// Packets lost closer together than this count as one event.
 const SAME_INSTANT_MS: i64 = 100;
 
@@ -125,6 +143,7 @@ pub enum Note {
     TooFewToJudge { lost: u32 },
 }
 
+#[derive(Debug)]
 pub struct Station<'a> {
     pub id: TargetId,
     pub role: Role,
@@ -190,7 +209,7 @@ struct Posterior {
     evidence: f64,
 }
 
-fn explain(chain: &[Counts], leaves: &[Counts], background: f64) -> Posterior {
+fn explain(chain: &[Counts], leaves: &[Counts], background: f64, rules: Rules) -> Posterior {
     let rare = |c: &Counts| ln_rare(c.bad, c.total, background);
     let unknown = |c: &Counts| ln_unknown(c.bad, c.total);
 
@@ -232,7 +251,7 @@ fn explain(chain: &[Counts], leaves: &[Counts], background: f64) -> Posterior {
     };
 
     let links: Vec<f64> = (0..=chain.len())
-        .map(|i| PRIOR_FAULT.ln() + device_fine[..i].iter().sum::<f64>() + hit(&chain[i..], leaves))
+        .map(|i| rules.fault.ln() + device_fine[..i].iter().sum::<f64>() + hit(&chain[i..], leaves))
         .collect();
 
     let devices = device_fine.iter().sum::<f64>();
@@ -254,9 +273,9 @@ fn explain(chain: &[Counts], leaves: &[Counts], background: f64) -> Posterior {
             }
         }
         let prior = if mask.count_ones() == 1 {
-            PRIOR_FAULT
+            rules.fault
         } else {
-            PRIOR_PARTIAL
+            rules.partial
         };
         partial.push((mask, prior.ln() + ln + unknown(&pool)));
     }
@@ -432,9 +451,28 @@ struct Search<'a> {
     chain_roles: Vec<Role>,
     leaf_roles: Vec<Role>,
     horizon: i64,
+    rules: Rules,
 }
 
-impl Search<'_> {
+impl<'a> Search<'a> {
+    /// `None` when there is nothing to compare with.
+    fn new(stations: &'a [Station<'a>], horizon: i64, rules: Rules) -> Option<Self> {
+        let mut chain: Vec<&Station> = stations.iter().filter(|s| s.role.is_chain()).collect();
+        chain.sort_by_key(|s| s.role);
+        let leaves: Vec<&Station> = stations
+            .iter()
+            .filter(|s| matches!(s.role, Role::Internet | Role::Game))
+            .collect();
+        (!leaves.is_empty()).then(|| Search {
+            chain_roles: chain.iter().map(|s| s.role).collect(),
+            leaf_roles: leaves.iter().map(|s| s.role).collect(),
+            chain,
+            leaves,
+            horizon,
+            rules,
+        })
+    }
+
     fn counts(&self, stations: &[&Station], kind: Kind, from: i64, to: i64) -> Vec<Counts> {
         stations
             .iter()
@@ -451,6 +489,7 @@ impl Search<'_> {
             &self.counts(&self.chain, kind, from, to),
             &self.counts(&self.leaves, kind, from, to),
             background(kind),
+            self.rules,
         )
     }
 
@@ -561,7 +600,7 @@ impl Search<'_> {
             .chain(&leaves)
             .map(|t| t[t.len() - 1].bad)
             .sum();
-        if (bad as usize) < MIN_BAD {
+        if (bad as usize) < self.rules.min_bad {
             return None;
         }
         let (mut from, posterior) = (0..starts.len())
@@ -569,7 +608,8 @@ impl Search<'_> {
                 let pick = |t: &[[Counts; WINDOWS_MS.len()]]| -> Vec<Counts> {
                     t.iter().map(|t| t[w]).collect()
                 };
-                let posterior = explain(&pick(&chain), &pick(&leaves), background(kind));
+                let posterior =
+                    explain(&pick(&chain), &pick(&leaves), background(kind), self.rules);
                 (starts[w], posterior)
             })
             .max_by(|a, b| a.1.evidence.total_cmp(&b.1.evidence))?;
@@ -609,7 +649,7 @@ impl Search<'_> {
                 previous = *at;
             }
         }
-        if events < MIN_BAD {
+        if events < self.rules.min_bad {
             return None;
         }
 
@@ -624,14 +664,14 @@ impl Search<'_> {
 
         let fault = match kind {
             Kind::Loss => FaultKind::Loss,
-            Kind::Late => FaultKind::Delay,
+            Kind::Late | Kind::Trouble => FaultKind::Delay,
             Kind::LargeLoss => FaultKind::LargeLoss,
         };
         let level = if place.segments.len() > 1 {
             Level::Low
         } else if place.p_here >= HIGH && events >= 5 {
             Level::High
-        } else if place.p_here >= MEDIUM {
+        } else if place.p_here >= MEDIUM && bad.len() >= 3 {
             Level::Medium
         } else {
             Level::Low
@@ -686,6 +726,98 @@ impl Search<'_> {
                 (start, self.explain(kind, start, last))
             })
             .max_by(|a, b| a.1.evidence.total_cmp(&b.1.evidence))
+    }
+
+    /// The spell after `from` that is most likely what was felt at `felt`.
+    fn spell(&self, kind: Kind, from: i64, felt: i64) -> Option<Finding> {
+        let stations = || self.chain.iter().chain(&self.leaves).filter(|s| !s.silent);
+        let mut starts: Vec<i64> = stations()
+            .flat_map(|s| s.window.between(from, self.horizon))
+            .filter(|e| kind.is_bad(e) == Some(true))
+            .map(|e| e.at)
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let period = (self.horizon - from).max(1) as f64;
+        let mut best: Option<(f64, i64, i64, Posterior)> = None;
+        for start in starts {
+            let distant = match start - felt {
+                late if late > 1_000 => TOO_LATE,
+                early if early < -REACTION_MS => LONG_AGO,
+                _ => 0.0,
+            };
+            for length in SPELLS_MS {
+                let end = (start + length).min(self.horizon);
+                let posterior = self.explain(kind, start - 1, end);
+                // The worst one of many always looks bad, even where all is well.
+                let picked = (period / length as f64).max(1.0) * SPELLS_MS.len() as f64;
+                let evidence = posterior.evidence - picked.ln() - distant;
+                if best.as_ref().is_none_or(|b| evidence > b.0) {
+                    best = Some((evidence, start, end, posterior));
+                }
+            }
+        }
+        let (evidence, start, end, posterior) = best?;
+        let mut place = locate(&posterior, &self.chain_roles, &self.leaf_roles);
+        let own = 1.0 / (1.0 + (-posterior.evidence).exp());
+        let share = 1.0 / (1.0 + (-evidence).exp()) / own.max(f64::MIN_POSITIVE);
+        place.p_fault = (place.p_fault * share).min(1.0);
+        place.p_here = (place.p_here * share).min(1.0);
+        if place.p_fault < MAYBE_FAULT {
+            return None;
+        }
+
+        let affected = self.affected(&place);
+        let count = |kind| {
+            let counts = affected
+                .iter()
+                .map(|s| s.window.counts(kind, start - 1, end));
+            counts.fold((0, 0), |sum, c| (sum.0 + c.bad, sum.1 + c.total))
+        };
+        let (bad, total) = count(kind);
+        let last_bad = affected
+            .iter()
+            .flat_map(|s| s.window.between(start - 1, end))
+            .filter(|e| kind.is_bad(e) == Some(true))
+            .map(|e| e.at)
+            .max()?;
+        if (bad as usize) < self.rules.min_bad {
+            return None;
+        }
+        let dead = self.silence(start - 1, OUTAGE_MS);
+        let fault = match kind {
+            _ if kind != Kind::LargeLoss && dead.is_some() => FaultKind::Outage,
+            Kind::LargeLoss => FaultKind::LargeLoss,
+            _ if count(Kind::Loss).0 * 2 >= bad => FaultKind::Loss,
+            _ => FaultKind::Delay,
+        };
+        let level = if place.segments.len() > 1 {
+            Level::Low
+        } else if place.p_here >= HIGH && bad >= 5 {
+            Level::High
+        } else if place.p_here >= MEDIUM && bad >= 3 {
+            Level::Medium
+        } else {
+            Level::Low
+        };
+        let timed = match fault {
+            FaultKind::Delay => Kind::Late,
+            _ => Kind::Loss,
+        };
+        Some(Finding {
+            kind: fault,
+            segments: place.segments,
+            p_fault: place.p_fault,
+            confidence: place.p_here,
+            level,
+            evidence,
+            rate: f64::from(bad) / f64::from(total.max(1)),
+            added_us: self.added_latency(timed, &affected, start - 1, last_bad),
+            hint: None,
+            first_bad: start,
+            last_bad,
+            moved: false,
+        })
     }
 
     fn affected(&self, place: &Place) -> Vec<&Station<'_>> {
@@ -793,13 +925,13 @@ impl Search<'_> {
         if active.is_none() {
             let chain = self.counts(&self.chain, Kind::Loss, from, self.horizon);
             let leaves = self.counts(&self.leaves, Kind::Loss, from, self.horizon);
-            let posterior = explain(&chain, &leaves, background(Kind::Loss));
+            let posterior = explain(&chain, &leaves, background(Kind::Loss), self.rules);
             let alone = posterior.partial.iter().find(|(mask, p)| {
                 let i = mask.trailing_zeros() as usize;
                 mask.count_ones() == 1
                     && *p >= MAYBE_FAULT
                     && self.leaf_roles[i] != Role::Game
-                    && leaves[i].bad as usize >= MIN_BAD
+                    && leaves[i].bad as usize >= self.rules.min_bad
             });
             let lost: u32 = leaves.iter().map(|c| c.bad).sum();
             match alone {
@@ -814,6 +946,25 @@ impl Search<'_> {
     }
 }
 
+/// How long the trouble may have lasted that somebody has just felt.
+const SPELLS_MS: [i64; 6] = [400, 1_000, 2_500, 6_000, 15_000, 60_000];
+/// Whoever feels something says so within this time.
+const REACTION_MS: i64 = 10_000;
+/// How much less likely, as a logarithm, trouble is meant that is further back than that, or that
+/// only began afterwards.
+const LONG_AGO: f64 = 1.5;
+const TOO_LATE: f64 = 2.5;
+
+/// Explains what was felt at `felt`, from what was sent after `from` and up to `to`. It takes less
+/// than `judge` to be convinced, because there was a reason to ask.
+pub fn look_back(stations: &[Station], from: i64, felt: i64, to: i64) -> Option<Finding> {
+    let search = Search::new(stations, to, ASKED)?;
+    [Kind::Loss, Kind::Late, Kind::Trouble, Kind::LargeLoss]
+        .into_iter()
+        .filter_map(|kind| search.spell(kind, from, felt))
+        .max_by(|a, b| a.evidence.total_cmp(&b.evidence))
+}
+
 /// Judges everything sent after `floor` and up to `horizon`. Later packets may still be on their
 /// way, and counting only the replies that are already back would make a bad line look good.
 pub fn judge(stations: &[Station], horizon: i64, floor: i64) -> Verdict {
@@ -821,21 +972,8 @@ pub fn judge(stations: &[Station], horizon: i64, floor: i64) -> Verdict {
         floor,
         ..Verdict::default()
     };
-    let mut chain: Vec<&Station> = stations.iter().filter(|s| s.role.is_chain()).collect();
-    chain.sort_by_key(|s| s.role);
-    let leaves: Vec<&Station> = stations
-        .iter()
-        .filter(|s| matches!(s.role, Role::Internet | Role::Game))
-        .collect();
-    if leaves.is_empty() {
+    let Some(search) = Search::new(stations, horizon, WATCHING) else {
         return verdict;
-    }
-    let search = Search {
-        chain_roles: chain.iter().map(|s| s.role).collect(),
-        leaf_roles: leaves.iter().map(|s| s.role).collect(),
-        chain,
-        leaves,
-        horizon,
     };
 
     let mut over = Vec::new();
@@ -909,7 +1047,7 @@ mod tests {
     fn place(chain: &[Counts], leaves: &[Counts]) -> Place {
         let roles = [Role::Router, Role::Provider];
         let far = [Role::Internet, Role::Internet, Role::Game];
-        let posterior = explain(chain, leaves, 0.005);
+        let posterior = explain(chain, leaves, 0.005, WATCHING);
         locate(&posterior, &roles[..chain.len()], &far[..leaves.len()])
     }
 
@@ -947,7 +1085,7 @@ mod tests {
 
     #[test]
     fn an_unknown_provider_device_is_admitted() {
-        let posterior = explain(&[c(0, 30)], &[c(30, 30), c(30, 30)], 0.005);
+        let posterior = explain(&[c(0, 30)], &[c(30, 30), c(30, 30)], 0.005, WATCHING);
         let p = locate(
             &posterior,
             &[Role::Router],

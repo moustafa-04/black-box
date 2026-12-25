@@ -2,6 +2,7 @@
 
 use crate::diagnosis::{FaultKind, Finding, Hint, Level, Segment, DEAD_MS};
 use crate::model::Now;
+use crate::pc::Usage;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -37,6 +38,8 @@ pub struct Incident {
     pub loss_pct: f64,
     pub added_ms: f64,
     pub hint: Option<Hint>,
+    /// What this PC had to do with it, if it was congestion.
+    pub usage: Option<Usage>,
 }
 
 impl Incident {
@@ -366,6 +369,17 @@ impl Tracker {
         }))
     }
 
+    /// Adds what this PC has to do with the running incident. Whatever speaks most against it stays:
+    /// a download that is over may well be the reason why the line recovers.
+    pub fn note_usage(&mut self, usage: Usage) {
+        if let Some(open) = &mut self.open {
+            let known = open.incident.usage.as_ref();
+            if open.quiet_since.is_none() && known.is_none_or(|k| usage.part >= k.part) {
+                open.incident.usage = Some(usage);
+            }
+        }
+    }
+
     /// Whether the running incident is a fault for certain, wherever it may be.
     pub fn is_certain(&self) -> bool {
         self.open.as_ref().is_some_and(|o| o.certain)
@@ -590,6 +604,7 @@ impl Tracker {
                 loss_pct: 0.0,
                 added_ms: 0.0,
                 hint: finding.hint,
+                usage: None,
             },
             course: Course::default(),
             evidence: finding.evidence,

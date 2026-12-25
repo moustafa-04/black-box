@@ -16,6 +16,8 @@ pub struct Entry {
     /// Clearly slower than this target usually is.
     pub late: bool,
     pub large: bool,
+    /// It says whether something came, but not how long that took.
+    pub untimed: bool,
 }
 
 /// The kinds of trouble that are located separately.
@@ -24,6 +26,8 @@ pub enum Kind {
     Loss,
     Late,
     LargeLoss,
+    /// Lost or late. A short interruption does both to the packets that it meets.
+    Trouble,
 }
 
 impl Kind {
@@ -31,8 +35,12 @@ impl Kind {
     pub fn is_bad(self, entry: &Entry) -> Option<bool> {
         match self {
             Kind::Loss => (!entry.large).then_some(entry.rtt_us.is_none()),
-            Kind::Late => (!entry.large && entry.rtt_us.is_some()).then_some(entry.late),
+            Kind::Late => {
+                let timed = !entry.large && !entry.untimed && entry.rtt_us.is_some();
+                timed.then_some(entry.late)
+            }
             Kind::LargeLoss => entry.large.then_some(entry.rtt_us.is_none()),
+            Kind::Trouble => (!entry.large).then_some(entry.rtt_us.is_none() || entry.late),
         }
     }
 }
@@ -117,7 +125,7 @@ impl Window {
     pub fn figures(&self, from: i64, to: i64) -> Figures {
         let mut figures = Figures::default();
         let mut rtts = Vec::new();
-        for entry in self.between(from, to) {
+        for entry in self.between(from, to).filter(|e| !e.untimed) {
             figures.sent += 1;
             match entry.rtt_us {
                 None => figures.lost += 1,
@@ -143,6 +151,7 @@ mod tests {
             rtt_us: Some(rtt_us),
             late: false,
             large: false,
+            untimed: false,
         }
     }
 

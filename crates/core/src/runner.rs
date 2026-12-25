@@ -3,6 +3,7 @@
 use crate::engine::{Effect, Engine, Snapshot};
 use crate::model::*;
 use crate::path::{self, Leg};
+use crate::pc::{Counters, Load, Meter};
 use crate::route::{self, Echo, Route};
 use crate::schedule::Mode;
 use crate::store::{Store, DAY_MS, DNS_TARGET};
@@ -19,6 +20,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FLUSH_EVERY_MS: i64 = 10_000;
 const LINK_EVERY_MS: i64 = 1_000;
+/// How often to look at what else runs on this PC. During a match every second counts.
+const LOOK_EVERY_MS: i64 = 2_000;
+const LOOK_OFTEN_MS: i64 = 1_000;
 const TRACE_AGAIN_MS: i64 = 30_000;
 const ROUTE_CONFIRMED: &str = "route_confirmed";
 
@@ -32,6 +36,8 @@ pub trait Platform: Send + Sync + 'static {
     fn link(&self) -> LinkInfo;
     /// One ping that waits for its answer. Used to explore the route.
     fn echo(&self, address: Ipv4Addr, ttl: Option<u8>, timeout_ms: u32) -> Echo;
+    /// What the programs on this PC have used so far. Also shows whether the game runs.
+    fn counters(&self) -> Option<Counters>;
     fn web_works(&self) -> bool {
         crate::web::works()
     }
@@ -84,6 +90,7 @@ enum Event {
     Trace,
     CheckNames,
     StartOver,
+    Mark,
     Status(SyncSender<Status>),
     Query(Query),
     Quit,
@@ -106,6 +113,8 @@ pub struct Status {
     pub route: Option<Route>,
     pub tracing: bool,
     pub route_confirmed: bool,
+    /// Since when the game runs, in wall-clock milliseconds.
+    pub game: Option<i64>,
     pub storage_error: Option<String>,
 }
 
@@ -160,6 +169,11 @@ impl Monitor {
     /// Forgets what has been wrong until now, so that what follows is judged on its own.
     pub fn start_over(&self) {
         let _ = self.events.send(Event::StartOver);
+    }
+
+    /// The user feels lag right now.
+    pub fn mark(&self) {
+        let _ = self.events.send(Event::Mark);
     }
 
     /// Runs a question against the storage, with everything measured so far included.
@@ -248,7 +262,13 @@ struct Runner<P> {
     /// When to look for the route by itself, until the user has confirmed it.
     next_trace: Option<i64>,
     next_link: i64,
+    next_look: i64,
     next_flush: i64,
+    meter: Meter,
+    /// The longest that this thread was kept waiting for a processor since the last look.
+    late_ms: i64,
+    /// Since when the game runs.
+    game: Option<i64>,
 }
 
 impl<P: Platform> Runner<P> {
@@ -283,7 +303,11 @@ impl<P: Platform> Runner<P> {
             tracing: false,
             next_trace: confirmed.is_none().then_some(now.mono),
             next_link: now.mono + LINK_EVERY_MS,
+            next_look: now.mono,
             next_flush: now.mono + FLUSH_EVERY_MS,
+            meter: Meter::default(),
+            late_ms: 0,
+            game: None,
         };
         runner.engine.on_link(now, link);
         if known.is_empty() {
@@ -299,12 +323,14 @@ impl<P: Platform> Runner<P> {
         loop {
             let now = self.clock.now();
             let due = self.engine.next_wakeup().min(self.next_link);
-            let wait = Duration::from_millis((due - now.mono).max(0) as u64);
+            let due = due.min(self.next_look).max(now.mono);
+            let wait = Duration::from_millis((due - now.mono) as u64);
             let mut event = match inbox.recv_timeout(wait) {
                 Ok(event) => Some(event),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => Some(Event::Quit),
             };
+            self.late_ms = self.late_ms.max(self.clock.now().mono - due);
             while let Some(e) = event {
                 if matches!(e, Event::Quit) {
                     self.quit();
@@ -318,6 +344,14 @@ impl<P: Platform> Runner<P> {
             if now.mono >= self.next_link {
                 self.next_link = now.mono + LINK_EVERY_MS;
                 self.check_link(now);
+            }
+            if now.mono >= self.next_look {
+                self.next_look = now.mono
+                    + match self.engine.mode() {
+                        Mode::Normal => LOOK_EVERY_MS,
+                        Mode::Match => LOOK_OFTEN_MS,
+                    };
+                self.look_at_pc(now);
             }
             let effects = self.engine.poll(now);
             self.carry_out(effects);
@@ -379,6 +413,7 @@ impl<P: Platform> Runner<P> {
                 self.engine.on_link(now, self.platform.link());
                 self.engine.start_over(now)
             }
+            Event::Mark => self.engine.mark(now),
             Event::Status(answer) => {
                 let _ = answer.send(self.status());
                 Vec::new()
@@ -404,6 +439,7 @@ impl<P: Platform> Runner<P> {
             route: self.route.clone(),
             tracing: self.tracing,
             route_confirmed: self.route_confirmed,
+            game: self.game,
             storage_error: self.memory_only.clone().or(self.write_error.clone()),
         }
     }
@@ -433,6 +469,33 @@ impl<P: Platform> Runner<P> {
         if let Err(error) = thread {
             log!("could not start a thread for {name}: {error}");
         }
+    }
+
+    // ---- this PC --------------------------------------------------------------------------
+
+    fn look_at_pc(&mut self, now: Now) {
+        let late_ms = std::mem::take(&mut self.late_ms) as u32;
+        let Some(counters) = self.platform.counters() else {
+            return;
+        };
+        let runs = counters.game().is_some();
+        if runs != self.game.is_some() {
+            self.game_changed(now, runs);
+        }
+        if let Some(load) = self.meter.read(now.mono, counters) {
+            let effects = self.engine.on_load(now, Load { late_ms, ..load });
+            self.carry_out(effects);
+        }
+    }
+
+    /// Match mode comes and goes with the game. In between, the user can change it.
+    fn game_changed(&mut self, now: Now, runs: bool) {
+        log!("the game {}", if runs { "has started" } else { "is over" });
+        self.game = runs.then_some(now.wall);
+        let mode = if runs { Mode::Match } else { Mode::Normal };
+        self.engine.set_mode(now, mode);
+        let noted = self.store.note_game(runs, now.wall);
+        self.note_storage(noted);
     }
 
     // ---- the route ------------------------------------------------------------------------
@@ -516,6 +579,9 @@ impl<P: Platform> Runner<P> {
         let effects = self.engine.on_suspend(now);
         self.carry_out(effects);
         self.flush(now);
+        if self.game.is_some() {
+            readable(self.store.note_game(false, now.wall));
+        }
         log!("monitoring stopped");
     }
 }

@@ -5,6 +5,8 @@
 use crate::engine::{Effect, Record};
 use crate::incident::{Change, Incident};
 use crate::model::*;
+use crate::moment::{self, Explanation, Moment};
+use crate::pc::{Load, Share};
 use crate::stats;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::Serialize;
@@ -23,15 +25,18 @@ const PRETEND_MINUTES: i64 = 10;
 
 /// Results of a minute can still arrive, or be taken back, for this long after its end.
 const SETTLE_MS: i64 = 10_000;
-/// Old raw samples go in slices, so that no single write takes long.
+/// Old raw data goes in slices, so that no single write takes long.
 const PRUNE_SLICE_MS: i64 = 60 * MINUTE_MS;
+/// Setting that tells how far that has got. What is older was kept on purpose.
+const PRUNED_TO: &str = "raw_pruned_to";
 /// If the disk refuses writes, keep about an hour in memory and drop the oldest after that.
 const MAX_PENDING: usize = 50_000;
 
 /// Name resolution is stored like a target, under this id.
 pub const DNS_TARGET: TargetId = 1;
 
-const SCHEMA: [&str; 1] = ["
+const SCHEMA: [&str; 2] = [
+    "
     CREATE TABLE targets (
         id           INTEGER PRIMARY KEY,
         role         TEXT NOT NULL,
@@ -97,7 +102,43 @@ const SCHEMA: [&str; 1] = ["
         key   TEXT PRIMARY KEY,
         value TEXT NOT NULL
     ) WITHOUT ROWID;
-"];
+",
+    "
+    -- What this PC had to do with it, as JSON.
+    ALTER TABLE incidents ADD COLUMN usage TEXT;
+
+    -- What this PC did in the second or two before ts. Programs are named where they matter.
+    CREATE TABLE loads (
+        ts            INTEGER PRIMARY KEY,
+        cpu_pct       INTEGER NOT NULL,
+        busiest       TEXT,
+        busiest_pct   INTEGER,
+        down_kbps     INTEGER NOT NULL,
+        up_kbps       INTEGER NOT NULL,
+        heaviest      TEXT,
+        heaviest_kbps INTEGER,
+        exact         INTEGER NOT NULL,
+        late_ms       INTEGER NOT NULL
+    );
+
+    -- When the user felt lag. The verdict is JSON, or NULL if there was no time for one. The raw
+    -- data around a moment stays as long as the moment itself.
+    CREATE TABLE moments (
+        at      INTEGER PRIMARY KEY,
+        verdict TEXT
+    );
+
+    -- When the game ran.
+    CREATE TABLE games (
+        id    INTEGER PRIMARY KEY,
+        start INTEGER NOT NULL,
+        end   INTEGER
+    );
+",
+];
+
+/// The tables with raw data, which all have a time in ts.
+const RAW: [&str; 2] = ["samples", "loads"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MinuteSummary {
@@ -193,7 +234,15 @@ impl Store {
                 "UPDATE incidents SET end = max(start, ?1) WHERE end IS NULL",
                 [last],
             )?;
+            self.conn.execute(
+                "UPDATE games SET end = max(start, ?1) WHERE end IS NULL",
+                [last],
+            )?;
         }
+        self.conn.execute(
+            "UPDATE moments SET verdict = ?1 WHERE verdict IS NULL",
+            [to_json(&Explanation::NONE)],
+        )?;
         let rolled: Option<i64> =
             self.conn
                 .query_row("SELECT max(minute) FROM minutes", [], |r| r.get(0))?;
@@ -254,6 +303,11 @@ impl Store {
                         tx.execute("DELETE FROM incidents WHERE id = ?1", [row])?;
                     }
                 }
+                Write::Record(Record::Load(ts, load)) => insert_load(&tx, *ts, load)?,
+                Write::Record(Record::Moment(moment)) => {
+                    tx.prepare_cached("INSERT OR REPLACE INTO moments VALUES (?1, ?2)")?
+                        .execute(params![moment.at, moment.verdict.as_ref().map(to_json)])?;
+                }
                 Write::Retract { since } => {
                     tx.execute(
                         "DELETE FROM samples WHERE ts >= ?1 AND rtt_us IS NULL",
@@ -286,6 +340,12 @@ impl Store {
             )?;
             tx.execute("DELETE FROM gaps WHERE end < ?1", [cutoff])?;
             tx.execute("DELETE FROM incidents WHERE start < ?1", [cutoff])?;
+            tx.execute("DELETE FROM games WHERE start < ?1", [cutoff])?;
+            tx.execute("DELETE FROM moments WHERE at < ?1", [cutoff])?;
+            for table in RAW {
+                let kept = cutoff - moment::AROUND_MS;
+                tx.execute(&format!("DELETE FROM {table} WHERE ts < ?1"), [kept])?;
+            }
         }
         tx.commit()?;
 
@@ -341,6 +401,17 @@ impl Store {
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
             [key, value],
         )?;
+        Ok(())
+    }
+
+    /// The game has been started or closed.
+    pub fn note_game(&mut self, runs: bool, now: i64) -> Result<()> {
+        self.conn
+            .execute("UPDATE games SET end = ?1 WHERE end IS NULL", [now])?;
+        if runs {
+            self.conn
+                .execute("INSERT INTO games (start) VALUES (?1)", [now])?;
+        }
         Ok(())
     }
 
@@ -458,7 +529,8 @@ impl Store {
     pub fn incidents(&self, limit: u32) -> Result<Vec<Incident>> {
         self.conn
             .prepare(
-                "SELECT id, start, end, kind, segments, level, confidence, loss_pct, added_ms, hint
+                "SELECT id, start, end, kind, segments, level, confidence, loss_pct, added_ms,
+                        hint, usage
                  FROM incidents ORDER BY start DESC LIMIT ?1",
             )?
             .query_map([limit], |r| {
@@ -472,12 +544,57 @@ impl Store {
                     confidence: r.get(6)?,
                     loss_pct: r.get(7)?,
                     added_ms: r.get(8)?,
-                    hint: match r.get::<_, Option<String>>(9)? {
-                        Some(_) => Some(parsed(r, 9, from_json)?),
-                        None => None,
-                    },
+                    hint: parsed_if_any(r, 9)?,
+                    usage: parsed_if_any(r, 10)?,
                 })
             })?
+            .collect()
+    }
+
+    /// The newest moments at which the user felt lag, latest first.
+    pub fn moments(&self, limit: u32) -> Result<Vec<Moment>> {
+        self.conn
+            .prepare("SELECT at, verdict FROM moments ORDER BY at DESC LIMIT ?1")?
+            .query_map([limit], |r| {
+                Ok(Moment {
+                    at: r.get(0)?,
+                    verdict: parsed_if_any(r, 1)?,
+                })
+            })?
+            .collect()
+    }
+
+    /// What this PC did, with the time of each look.
+    pub fn loads(&self, from: i64, to: i64) -> Result<Vec<(i64, Load)>> {
+        self.conn
+            .prepare("SELECT * FROM loads WHERE ts >= ?1 AND ts < ?2 ORDER BY ts")?
+            .query_map([from, to], |r| {
+                let share = |name, amount| -> Result<Option<Share>> {
+                    let program: Option<String> = r.get(name)?;
+                    let amount: Option<f64> = r.get(amount)?;
+                    Ok(program
+                        .zip(amount)
+                        .map(|(program, amount)| Share { program, amount }))
+                };
+                let load = Load {
+                    cpu_pct: r.get("cpu_pct")?,
+                    busiest: share("busiest", "busiest_pct")?,
+                    down_kbps: r.get("down_kbps")?,
+                    up_kbps: r.get("up_kbps")?,
+                    heaviest: share("heaviest", "heaviest_kbps")?,
+                    exact: r.get("exact")?,
+                    late_ms: r.get("late_ms")?,
+                };
+                Ok((r.get("ts")?, load))
+            })?
+            .collect()
+    }
+
+    /// The newest times when the game ran, latest first. The last one may still go on.
+    pub fn games(&self, limit: u32) -> Result<Vec<(i64, Option<i64>)>> {
+        self.conn
+            .prepare("SELECT start, end FROM games ORDER BY start DESC LIMIT ?1")?
+            .query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
     }
 
@@ -523,6 +640,30 @@ fn insert_sample(tx: &Transaction, sample: &Sample) -> Result<()> {
     Ok(())
 }
 
+fn insert_load(tx: &Transaction, ts: i64, load: &Load) -> Result<()> {
+    /// Programs that use less of the processors are not worth their names.
+    const NOTABLE_PCT: f64 = 5.0;
+    let busiest = load.busiest.as_ref().filter(|s| s.amount >= NOTABLE_PCT);
+    let heaviest = load.heaviest.as_ref();
+    let whole = |value: f64| value.round() as i64;
+    tx.prepare_cached(
+        "INSERT OR REPLACE INTO loads VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )?
+    .execute(params![
+        ts,
+        whole(load.cpu_pct),
+        busiest.map(|s| &s.program),
+        busiest.map(|s| whole(s.amount)),
+        whole(load.down_kbps),
+        whole(load.up_kbps),
+        heaviest.map(|s| &s.program),
+        heaviest.map(|s| whole(s.amount)),
+        load.exact,
+        load.late_ms,
+    ])?;
+    Ok(())
+}
+
 fn cause_from(code: Option<i64>) -> LossCause {
     match code {
         Some(1) => LossCause::Unreachable,
@@ -534,8 +675,8 @@ fn cause_from(code: Option<i64>) -> LossCause {
 fn write_incident(tx: &Transaction, row: Option<i64>, incident: &Incident) -> Result<i64> {
     tx.prepare_cached(
         "INSERT OR REPLACE INTO incidents
-         (id, start, end, kind, segments, level, confidence, loss_pct, added_ms, hint)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         (id, start, end, kind, segments, level, confidence, loss_pct, added_ms, hint, usage)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?
     .execute(params![
         row,
@@ -548,6 +689,7 @@ fn write_incident(tx: &Transaction, row: Option<i64>, incident: &Incident) -> Re
         incident.loss_pct,
         incident.added_ms,
         incident.hint.as_ref().map(to_json),
+        incident.usage.as_ref().map(to_json),
     ])?;
     Ok(row.unwrap_or_else(|| tx.last_insert_rowid()))
 }
@@ -592,14 +734,35 @@ fn summarize(tx: &Transaction, minute: i64) -> Result<()> {
     Ok(())
 }
 
+/// Removes the next slice of raw data from before `cutoff`, apart from what surrounds a moment.
 fn prune_raw(tx: &Transaction, cutoff: i64) -> Result<()> {
-    let first: Option<i64> = tx.query_row("SELECT min(ts) FROM samples", [], |r| r.get(0))?;
-    if let Some(first) = first.filter(|f| *f < cutoff) {
-        tx.execute(
-            "DELETE FROM samples WHERE ts < ?1",
-            [cutoff.min(first + PRUNE_SLICE_MS)],
-        )?;
+    let pruned: Option<i64> = tx
+        .prepare_cached("SELECT value FROM settings WHERE key = ?1")?
+        .query_row([PRUNED_TO], |r| r.get::<_, String>(0))
+        .optional()?
+        .and_then(|text| text.parse().ok());
+    // If the clock was once far ahead, that is no reason to stop here until then.
+    let from = pruned.filter(|to| *to <= cutoff).unwrap_or(i64::MIN);
+    let mut first: Option<i64> = None;
+    for table in RAW {
+        let oldest: Option<i64> = tx
+            .prepare_cached(&format!("SELECT min(ts) FROM {table} WHERE ts >= ?1"))?
+            .query_row([from], |r| r.get(0))?;
+        first = first.into_iter().chain(oldest).min();
     }
+    let Some(first) = first.filter(|f| *f < cutoff) else {
+        return Ok(());
+    };
+    let to = cutoff.min(first + PRUNE_SLICE_MS);
+    for table in RAW {
+        tx.prepare_cached(&format!(
+            "DELETE FROM {table} WHERE ts >= ?1 AND ts < ?2 AND NOT EXISTS
+             (SELECT 1 FROM moments WHERE at BETWEEN {table}.ts - ?3 AND {table}.ts + ?3)"
+        ))?
+        .execute([first, to, moment::AROUND_MS])?;
+    }
+    tx.prepare_cached("INSERT OR REPLACE INTO settings VALUES (?1, ?2)")?
+        .execute([PRUNED_TO, &to.to_string()])?;
     Ok(())
 }
 
@@ -609,6 +772,13 @@ fn to_json<T: Serialize>(value: &T) -> String {
 
 fn from_json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
     serde_json::from_str(text).ok()
+}
+
+/// The same for a column that can be empty. What another version of the app has written there and
+/// this one cannot read counts as empty, because it is only an addition.
+fn parsed_if_any<T: serde::de::DeserializeOwned>(row: &Row, column: usize) -> Result<Option<T>> {
+    let text: Option<String> = row.get(column)?;
+    Ok(text.as_deref().and_then(from_json))
 }
 
 /// Reads a text column and reports a readable error when it holds something unknown.

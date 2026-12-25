@@ -7,6 +7,8 @@ use crate::diagnosis::Segment;
 use crate::engine::{Effect, Engine, Record};
 use crate::incident::{Change, Incident};
 use crate::model::*;
+use crate::moment::Moment;
+use crate::pc::{Counters, Load, Program, GAME as GAME_PROGRAM};
 use crate::route::Echo;
 use crate::runner::{Events, Platform};
 use crate::schedule::LARGE_PAYLOAD;
@@ -273,6 +275,10 @@ pub struct World {
     pub samples: Vec<Sample>,
     pub gaps: Vec<Gap>,
     pub incidents: BTreeMap<u64, Incident>,
+    pub moments: BTreeMap<i64, Moment>,
+    /// What the PC does all the time. The engine hears of it once a second.
+    pub load: Option<Load>,
+    next_load: i64,
 }
 
 impl World {
@@ -293,6 +299,9 @@ impl World {
             samples: Vec::new(),
             gaps: Vec::new(),
             incidents: BTreeMap::new(),
+            moments: BTreeMap::new(),
+            load: None,
+            next_load: now.mono,
         }
     }
 
@@ -300,8 +309,15 @@ impl World {
         let end = self.now.mono + (seconds * 1000.0) as i64;
         while self.now.mono < end {
             let arrival = self.arrivals.peek().map_or(i64::MAX, |a| a.0 .0);
-            let next = arrival.min(self.engine.next_wakeup()).min(end);
-            self.advance((next - self.now.mono).max(0));
+            let next = arrival.min(self.engine.next_wakeup()).min(self.next_load);
+            self.advance((next.min(end) - self.now.mono).max(0));
+            if self.now.mono >= self.next_load {
+                self.next_load = self.now.mono + 1_000;
+                if let Some(load) = self.load.clone() {
+                    let effects = self.engine.on_load(self.now, load);
+                    self.apply(effects);
+                }
+            }
             while let Some(Reverse((at, arrival))) = self.arrivals.peek().copied() {
                 if at > self.now.mono {
                     break;
@@ -325,6 +341,12 @@ impl World {
             let effects = self.engine.poll(self.now);
             self.apply(effects);
         }
+    }
+
+    /// The user feels lag.
+    pub fn mark(&mut self) {
+        let effects = self.engine.mark(self.now);
+        self.apply(effects);
     }
 
     /// Runs with a fault, then takes it away again.
@@ -393,6 +415,10 @@ impl World {
                 Effect::Store(Record::Incident(Change::Discard(key))) => {
                     self.incidents.remove(&key);
                 }
+                Effect::Store(Record::Moment(moment)) => {
+                    self.moments.insert(moment.at, *moment);
+                }
+                Effect::Store(Record::Load(..)) => {}
                 Effect::Retract { since } => self
                     .samples
                     .retain(|s| s.ts < since || matches!(s.outcome, Outcome::Reply { .. })),
@@ -401,10 +427,110 @@ impl World {
     }
 }
 
+/// What the pretend PC does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Activity {
+    pub cpu_pct: f64,
+    /// The program that is behind most of it.
+    pub busy: &'static str,
+    pub down_kbps: f64,
+    pub up_kbps: f64,
+    /// The program that is behind that.
+    pub loads: &'static str,
+    pub game: bool,
+}
+
+impl Activity {
+    pub const IDLE: Activity = Activity {
+        cpu_pct: 4.0,
+        busy: "explorer.exe",
+        down_kbps: 20.0,
+        up_kbps: 8.0,
+        loads: "OneDrive.exe",
+        game: false,
+    };
+    /// The game and little else.
+    pub const PLAYING: Activity = Activity {
+        cpu_pct: 41.0,
+        busy: "Discord.exe",
+        down_kbps: 310.0,
+        up_kbps: 95.0,
+        loads: GAME_PROGRAM,
+        game: true,
+    };
+}
+
+/// Counts what the pretend PC has done, as Windows does.
+#[derive(Debug, Clone)]
+struct Desk {
+    activity: Activity,
+    since: Instant,
+    counted: Counters,
+}
+
+impl Desk {
+    /// The unit that Windows counts processor time in is 100 nanoseconds.
+    const PROCESSORS: f64 = 8.0;
+
+    fn new() -> Desk {
+        let program = |id, name: &str| Program {
+            id,
+            name: name.to_owned(),
+            ..Program::default()
+        };
+        Desk {
+            activity: Activity::IDLE,
+            since: Instant::now(),
+            counted: Counters {
+                programs: vec![program(4, "System"), program(1_000, "explorer.exe")],
+                ..Counters::default()
+            },
+        }
+    }
+
+    fn count(&mut self) -> Counters {
+        let now = Instant::now();
+        let passed = now.duration_since(self.since).as_secs_f64();
+        self.since = now;
+        let did = self.activity.clone();
+        let time = passed * 1e7 * Self::PROCESSORS;
+        let busy = time * did.cpu_pct / 100.0;
+        let bytes = |kbps: f64| (kbps * 1000.0 / 8.0 * passed) as u64;
+        let counted = &mut self.counted;
+        counted.time += time as u64;
+        counted.idle += (time - busy) as u64;
+        counted.received += bytes(did.down_kbps);
+        counted.sent += bytes(did.up_kbps);
+        counted
+            .programs
+            .retain(|p| did.game || p.name != GAME_PROGRAM);
+        for name in [did.busy, did.loads, GAME_PROGRAM] {
+            let known = counted.programs.iter().any(|p| p.name == name);
+            if !known && (did.game || name != GAME_PROGRAM) {
+                counted.programs.push(Program {
+                    id: 2_000 + counted.programs.len() as u32,
+                    name: name.to_owned(),
+                    ..Program::default()
+                });
+            }
+        }
+        for program in &mut counted.programs {
+            if program.name == did.busy {
+                program.time += (busy * 0.6) as u64;
+            }
+            if program.name == did.loads {
+                program.moved += bytes(did.down_kbps + did.up_kbps);
+            }
+        }
+        counted.clone()
+    }
+}
+
 /// The pretend network in real time, in the place of Windows.
 #[derive(Debug, Clone)]
 pub struct Pretend {
     net: Arc<Mutex<Network>>,
+    desk: Arc<Mutex<Desk>>,
     replies: Sender<(Instant, u64, u32)>,
 }
 
@@ -430,8 +556,15 @@ impl Pretend {
         });
         Pretend {
             net: Arc::new(Mutex::new(Network::new(seed))),
+            desk: Arc::new(Mutex::new(Desk::new())),
             replies,
         }
+    }
+
+    pub fn set_activity(&self, activity: Activity) {
+        let mut desk = self.desk.lock().unwrap_or_else(|e| e.into_inner());
+        desk.count();
+        desk.activity = activity;
     }
 
     /// For switching faults on and off while it runs.
@@ -482,6 +615,11 @@ impl Platform for Pretend {
             (Some(rtt_us), None) => Echo::Reply { rtt_us },
             (None, _) => Echo::Nothing,
         }
+    }
+
+    fn counters(&self) -> Option<Counters> {
+        let mut desk = self.desk.lock().unwrap_or_else(|e| e.into_inner());
+        Some(desk.count())
     }
 
     fn web_works(&self) -> bool {

@@ -1,0 +1,440 @@
+//! What this PC itself is doing: how busy its processors are, how much it sends and receives, and
+//! which programs are behind that. A busy PC feels like a bad line, and a download makes a good
+//! line slow.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+
+/// The program that match mode is for.
+pub const GAME: &str = "Overwatch.exe";
+
+/// As long as the longest diagnosis window.
+const KEEP_MS: i64 = 905_000;
+/// Two looks further apart than this say nothing about now.
+const STALE_MS: i64 = 10_000;
+
+/// Less traffic than this is not worth naming a program for.
+const NOTABLE_KBPS: f64 = 500.0;
+/// What a program moves is only taken for network traffic if it comes close to what went through
+/// the network, as a share of that. A local proxy moves everything twice.
+const PLAUSIBLE: std::ops::RangeInclusive<f64> = 0.4..=2.5;
+
+/// This much more traffic than before can fill a home line.
+const HEAVY_DOWN_KBPS: f64 = 1_500.0;
+const HEAVY_UP_KBPS: f64 = 500.0;
+/// A game and a voice chat need less than this.
+const LIGHT_DOWN_KBPS: f64 = 700.0;
+const LIGHT_UP_KBPS: f64 = 350.0;
+/// The time before a fault that it is compared with, without the seconds right before it.
+const BEFORE_MS: i64 = 60_000;
+const EDGE_MS: i64 = 3_000;
+const LATELY_MS: i64 = 30_000;
+
+/// The processors have nothing left to give.
+const BUSY_PCT: f64 = 95.0;
+
+/// What Windows has counted since the PC or a program started.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Counters {
+    /// The time of all processors together, and how much of it they had nothing to do.
+    pub time: u64,
+    pub idle: u64,
+    /// Tells the network adapters apart, because each one counts for itself.
+    pub adapter: u64,
+    pub received: u64,
+    pub sent: u64,
+    pub programs: Vec<Program>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Program {
+    pub id: u32,
+    pub name: String,
+    /// Processor time, in the same unit as that of the PC.
+    pub time: u64,
+    /// Bytes that went neither to a file nor came from one. Most of them are network traffic.
+    pub moved: u64,
+}
+
+impl Counters {
+    /// The process id of the game, if it runs.
+    pub fn game(&self) -> Option<u32> {
+        let is_game = |p: &&Program| p.name.eq_ignore_ascii_case(GAME);
+        self.programs.iter().find(is_game).map(|p| p.id)
+    }
+}
+
+/// A program and how much of something it uses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Share {
+    pub program: String,
+    pub amount: f64,
+}
+
+/// What the PC did between two looks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Load {
+    /// Of all processors together.
+    pub cpu_pct: f64,
+    /// The program that uses most of it, apart from the game.
+    pub busiest: Option<Share>,
+    pub down_kbps: f64,
+    pub up_kbps: f64,
+    /// The program that uses most of the network.
+    pub heaviest: Option<Share>,
+    /// Whether that was measured and not guessed.
+    pub exact: bool,
+    /// The longest time that this app had to wait for a processor.
+    pub late_ms: u32,
+}
+
+impl Load {
+    /// The program that keeps the processors busy, unless it is the game itself.
+    pub fn culprit(&self) -> Option<&str> {
+        let share = self.busiest.as_ref()?;
+        (share.amount >= 10.0).then_some(share.program.as_str())
+    }
+}
+
+/// Turns what Windows counts into what happens right now.
+#[derive(Debug, Default)]
+pub struct Meter {
+    last: Option<(i64, Counters)>,
+}
+
+impl Meter {
+    /// `None` until there is something to compare with.
+    pub fn read(&mut self, at: i64, now: Counters) -> Option<Load> {
+        let (then, before) = self.last.replace((at, now))?;
+        let now = &self.last.as_ref()?.1;
+        let passed = at - then;
+        let time = now.time.checked_sub(before.time).filter(|t| *t > 0)?;
+        if !(1..=STALE_MS).contains(&passed) || now.adapter != before.adapter {
+            return None;
+        }
+        // Bytes per millisecond, in bits, are kilobits per second.
+        let kbps = |bytes: u64| bytes as f64 * 8.0 / passed as f64;
+        let (down_kbps, up_kbps) = (
+            kbps(now.received.saturating_sub(before.received)),
+            kbps(now.sent.saturating_sub(before.sent)),
+        );
+
+        let known: HashMap<(u32, &str), &Program> = before
+            .programs
+            .iter()
+            .map(|p| ((p.id, p.name.as_str()), p))
+            .collect();
+        // Browsers and others consist of many processes with one name.
+        let mut spent: HashMap<&str, (u64, u64)> = HashMap::new();
+        for program in &now.programs {
+            let earlier = known.get(&(program.id, program.name.as_str()));
+            let grown = |now: u64, of: fn(&Program) -> u64| {
+                // One that is new has done all of it since then.
+                now.saturating_sub(earlier.map_or(0, |p| of(p)))
+            };
+            let sum = spent.entry(&program.name).or_default();
+            sum.0 += grown(program.time, |p| p.time);
+            sum.1 += grown(program.moved, |p| p.moved);
+        }
+        let most = |shares: &mut dyn Iterator<Item = Share>| {
+            shares.max_by(|a, b| a.amount.total_cmp(&b.amount))
+        };
+        let share = |program: &str, amount| Share {
+            program: program.to_owned(),
+            amount,
+        };
+        let others = spent
+            .iter()
+            .filter(|(name, _)| !name.eq_ignore_ascii_case(GAME));
+        let busiest = most(
+            &mut others.map(|(name, (busy, _))| share(name, 100.0 * *busy as f64 / time as f64)),
+        );
+        let traffic = down_kbps + up_kbps;
+        let heaviest = most(
+            &mut spent
+                .iter()
+                .map(|(name, (_, moved))| share(name, kbps(*moved)))
+                .filter(|s| PLAUSIBLE.contains(&(s.amount / traffic))),
+        );
+        Some(Load {
+            cpu_pct: 100.0 - 100.0 * now.idle.saturating_sub(before.idle) as f64 / time as f64,
+            busiest: busiest.filter(|s| s.amount >= 1.0),
+            down_kbps,
+            up_kbps,
+            heaviest: heaviest.filter(|_| traffic >= NOTABLE_KBPS),
+            exact: false,
+            late_ms: 0,
+        })
+    }
+}
+
+/// What this PC sends and receives while the line is slow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub down_kbps: f64,
+    pub up_kbps: f64,
+    pub program: Option<String>,
+    /// Whether the program was measured and not guessed.
+    pub exact: bool,
+    pub part: Part,
+}
+
+/// What this PC has to do with a slow line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    /// This PC hardly uses it.
+    None,
+    Unclear,
+    /// It got slow when this PC began to use it a lot.
+    Cause,
+}
+
+/// The loads of the last minutes, oldest first, by monotonic time.
+#[derive(Debug, Default)]
+pub struct History(VecDeque<(i64, Load)>);
+
+impl History {
+    pub fn push(&mut self, at: i64, load: Load) {
+        self.0.push_back((at, load));
+        while self.0.front().is_some_and(|(t, _)| *t < at - KEEP_MS) {
+            self.0.pop_front();
+        }
+    }
+
+    /// The looks after `from` and up to `to`.
+    pub fn between(&self, from: i64, to: i64) -> impl Iterator<Item = &Load> + Clone {
+        self.0
+            .iter()
+            .filter(move |(at, _)| *at > from && *at <= to)
+            .map(|(_, load)| load)
+    }
+
+    pub fn latest(&self) -> Option<&Load> {
+        self.0.back().map(|(_, load)| load)
+    }
+
+    /// How this PC used the network between `since`, when the line got slow, and `until`, compared
+    /// with before.
+    pub fn usage(&self, since: i64, until: i64) -> Option<Usage> {
+        let during = self.between(since.max(until - LATELY_MS), until);
+        let before = self.between(since - BEFORE_MS, since - EDGE_MS);
+        if during.clone().count() < 2 {
+            return None;
+        }
+        let (down_kbps, up_kbps) = (
+            average(during.clone(), |l| l.down_kbps)?,
+            average(during.clone(), |l| l.up_kbps)?,
+        );
+        let rose = |during: f64, before: Option<f64>, heavy: f64| match before {
+            Some(before) => during >= heavy && during >= 2.0 * before,
+            None => during >= 3.0 * heavy,
+        };
+        let part = if rose(
+            down_kbps,
+            average(before.clone(), |l| l.down_kbps),
+            HEAVY_DOWN_KBPS,
+        ) || rose(up_kbps, average(before, |l| l.up_kbps), HEAVY_UP_KBPS)
+        {
+            Part::Cause
+        } else if down_kbps < LIGHT_DOWN_KBPS && up_kbps < LIGHT_UP_KBPS {
+            Part::None
+        } else {
+            Part::Unclear
+        };
+        let heaviest = heaviest(during);
+        Some(Usage {
+            down_kbps,
+            up_kbps,
+            exact: heaviest.is_some_and(|l| l.exact),
+            program: heaviest.and_then(|l| l.heaviest.as_ref().map(|s| s.program.clone())),
+            part,
+        })
+    }
+
+    /// How busy the processors were, and the program behind it, if there was no time left for
+    /// anything else.
+    pub fn busy(&self, from: i64, to: i64) -> Option<Load> {
+        let looks = self.between(from, to);
+        let average = average(looks.clone(), |l| l.cpu_pct)?;
+        let worst = looks.max_by(|a, b| a.cpu_pct.total_cmp(&b.cpu_pct))?;
+        (average >= BUSY_PCT).then(|| Load {
+            cpu_pct: average,
+            ..worst.clone()
+        })
+    }
+}
+
+pub fn average<'a>(
+    loads: impl Iterator<Item = &'a Load> + Clone,
+    of: impl Fn(&Load) -> f64,
+) -> Option<f64> {
+    let count = loads.clone().count();
+    (count > 0).then(|| loads.map(of).sum::<f64>() / count as f64)
+}
+
+/// The look at which one program used the network the most.
+pub fn heaviest<'a>(loads: impl Iterator<Item = &'a Load>) -> Option<&'a Load> {
+    let amount = |l: &Load| l.heaviest.as_ref().map_or(0.0, |s| s.amount);
+    loads
+        .filter(|l| l.heaviest.is_some())
+        .max_by(|a, b| amount(a).total_cmp(&amount(b)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn program(id: u32, name: &str, time: u64, moved: u64) -> Program {
+        Program {
+            id,
+            name: name.to_owned(),
+            time,
+            moved,
+        }
+    }
+
+    /// Eight processors that count in units of 100 ns, as on Windows.
+    fn look(second: u64, busy: f64, received: u64, programs: Vec<Program>) -> (i64, Counters) {
+        let time = second * 80_000_000;
+        let counters = Counters {
+            time,
+            idle: (time as f64 * (1.0 - busy)) as u64,
+            adapter: 1,
+            received,
+            sent: 0,
+            programs,
+        };
+        (second as i64 * 1_000, counters)
+    }
+
+    fn between(a: (i64, Counters), b: (i64, Counters)) -> Option<Load> {
+        let mut meter = Meter::default();
+        assert_eq!(meter.read(a.0, a.1), None);
+        meter.read(b.0, b.1)
+    }
+
+    #[test]
+    fn a_download_is_put_down_to_its_program() {
+        let load = between(
+            look(
+                10,
+                0.25,
+                0,
+                vec![
+                    program(4, "steam.exe", 0, 1_000),
+                    program(5, "disk.exe", 0, 0),
+                ],
+            ),
+            look(
+                12,
+                0.25,
+                12_500_000,
+                vec![
+                    program(4, "steam.exe", 16_000_000, 12_101_000),
+                    // Far more than went through the network, so it must be something else.
+                    program(5, "disk.exe", 0, 90_000_000),
+                ],
+            ),
+        )
+        .unwrap();
+        assert!((load.cpu_pct - 25.0).abs() < 0.1, "{load:?}");
+        assert!((load.down_kbps - 50_000.0).abs() < 1.0);
+        assert_eq!(load.heaviest.unwrap().program, "steam.exe");
+        let busiest = load.busiest.unwrap();
+        assert_eq!(busiest.program, "steam.exe");
+        assert!((busiest.amount - 10.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_processes_of_a_browser_count_together() {
+        let load = between(
+            look(
+                1,
+                1.0,
+                0,
+                vec![program(1, "chrome.exe", 0, 0), program(2, "tool.exe", 0, 0)],
+            ),
+            look(
+                2,
+                1.0,
+                1_000_000,
+                vec![
+                    program(1, "chrome.exe", 20_000_000, 300_000),
+                    // One that has just been opened.
+                    program(9, "chrome.exe", 20_000_000, 600_000),
+                    program(2, "tool.exe", 30_000_000, 0),
+                    program(3, "overwatch.exe", 90_000_000, 0),
+                ],
+            ),
+        )
+        .unwrap();
+        assert_eq!(load.culprit(), Some("chrome.exe"));
+        assert_eq!(load.heaviest.unwrap().program, "chrome.exe");
+    }
+
+    #[test]
+    fn little_traffic_has_no_culprit() {
+        let a = look(1, 0.1, 0, vec![program(1, "chat.exe", 0, 0)]);
+        let b = look(2, 0.1, 20_000, vec![program(1, "chat.exe", 0, 20_000)]);
+        assert_eq!(between(a, b).unwrap().heaviest, None);
+    }
+
+    #[test]
+    fn numbers_that_do_not_belong_together_are_not_compared() {
+        let mut other = look(2, 0.1, 5, vec![]);
+        other.1.adapter = 7;
+        assert_eq!(between(look(1, 0.1, 9_000_000, vec![]), other), None);
+        // The PC slept in between.
+        assert_eq!(
+            between(look(1, 0.1, 0, vec![]), look(60, 0.1, 0, vec![])),
+            None
+        );
+    }
+
+    #[test]
+    fn the_game_is_known_by_its_name() {
+        let running = |name| look(1, 0.1, 0, vec![program(77, name, 0, 0)]).1.game();
+        assert_eq!(running("Overwatch.exe"), Some(77));
+        assert_eq!(running("overwatch.EXE"), Some(77));
+        assert_eq!(running("Overwatch Launcher.exe"), None);
+    }
+
+    fn history(before: (f64, f64), during: (f64, f64)) -> History {
+        let mut history = History::default();
+        for second in 0..80 {
+            let (down_kbps, up_kbps) = if second < 60 { before } else { during };
+            let load = Load {
+                down_kbps,
+                up_kbps,
+                ..Load::default()
+            };
+            history.push(second * 1_000, load);
+        }
+        history
+    }
+
+    #[test]
+    fn a_line_that_slows_down_with_this_pc_is_slowed_down_by_it() {
+        let part = |before, during| history(before, during).usage(60_000, 79_000).unwrap().part;
+        assert_eq!(part((300.0, 100.0), (40_000.0, 900.0)), Part::Cause);
+        assert_eq!(part((300.0, 100.0), (300.0, 2_000.0)), Part::Cause);
+        assert_eq!(part((300.0, 100.0), (320.0, 90.0)), Part::None);
+        // It was the same before, when the line was still fast.
+        assert_eq!(part((9_000.0, 100.0), (9_500.0, 100.0)), Part::Unclear);
+    }
+
+    #[test]
+    fn a_processor_is_busy_when_nothing_is_left() {
+        let mut history = History::default();
+        for (at, cpu_pct) in [(1, 60.0), (2, 99.0), (3, 97.0)] {
+            let load = Load {
+                cpu_pct,
+                ..Load::default()
+            };
+            history.push(at * 1_000, load);
+        }
+        assert!(history.busy(0, 3_000).is_none());
+        assert!((history.busy(1_000, 3_000).unwrap().cpu_pct - 98.0).abs() < 0.01);
+    }
+}

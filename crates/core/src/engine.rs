@@ -8,6 +8,8 @@ use crate::baseline::Baseline;
 use crate::diagnosis::{self, FaultKind, Finding, Hint, Level, Note, Segment};
 use crate::incident::{Change, Incident, Tracker};
 use crate::model::*;
+use crate::moment::{self, Moment};
+use crate::pc::{History, Load, Usage};
 use crate::schedule::{self, Mode};
 use crate::window::{Entry, Figures, Window};
 use serde::Serialize;
@@ -38,6 +40,15 @@ const HICCUP_MS: i64 = 4_000;
 const LARGE_TRIES: u8 = 5;
 const LARGE_RETEST_MS: i64 = 3_600_000;
 
+/// By then the packets around a moment have arrived or are lost, which is enough for an opinion.
+const FIRST_LOOK_MS: i64 = 4_000;
+/// Whoever presses the key twice means the same moment.
+const SAME_MOMENT_MS: i64 = 3_000;
+/// How long the window goes on talking about the latest moment.
+const REMEMBER_MOMENT_MS: i64 = 120_000;
+/// Faults that ended this long ago can still explain a moment.
+const REMEMBER_FAULT_MS: i64 = 120_000;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Send(ProbeRequest),
@@ -58,6 +69,10 @@ pub enum Record {
     Sample(Sample),
     Gap(Gap),
     Incident(Change),
+    /// What this PC did in the time before this.
+    Load(i64, Load),
+    /// Replaces what was stored about the same moment.
+    Moment(Box<Moment>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -88,6 +103,8 @@ pub struct FindingView {
     pub share_pct: f64,
     pub added_ms: Option<f64>,
     pub hint: Option<Hint>,
+    /// What this PC has to do with it, if the line is slow.
+    pub usage: Option<Usage>,
     /// Wall-clock milliseconds.
     pub since: i64,
     /// When it stopped, if it did.
@@ -131,6 +148,10 @@ pub struct Snapshot {
     pub link: LinkInfo,
     /// The PC now uses a different router than the one that was set up.
     pub gateway_changed: bool,
+    /// What this PC is doing.
+    pub load: Option<Load>,
+    /// The latest moment at which the user felt lag, unless that is long ago.
+    pub moment: Option<Moment>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -197,6 +218,13 @@ struct Dns {
     excused_until: i64,
 }
 
+/// A moment that is not explained for good yet.
+#[derive(Debug, Clone, Copy)]
+struct Felt {
+    at: Now,
+    looked: bool,
+}
+
 /// The second opinion on the outage that is going on.
 #[derive(Debug, Default)]
 struct Web {
@@ -226,9 +254,15 @@ pub struct Engine {
     link_down_since: Option<i64>,
     path_faults: Tracker,
     dns_faults: Tracker,
+    /// Faults of the line that are over.
+    past_faults: Vec<Incident>,
     state: State,
     finding: Option<FindingView>,
     notes: Vec<Note>,
+    loads: History,
+    felt: Vec<Felt>,
+    /// The latest one.
+    moment: Option<Moment>,
 }
 
 impl Engine {
@@ -260,9 +294,13 @@ impl Engine {
             link_down_since: None,
             path_faults: Tracker::new(0),
             dns_faults: Tracker::new(1 << 32),
+            past_faults: Vec::new(),
             state: State::Waking,
             finding: None,
             notes: Vec::new(),
+            loads: History::default(),
+            felt: Vec::new(),
+            moment: None,
         };
         engine.set_targets(now, targets);
         engine
@@ -351,6 +389,7 @@ impl Engine {
         if now.mono >= self.next_eval {
             self.next_eval = now.mono + self.mode.evaluate_every_ms();
             self.evaluate(now, &mut out);
+            self.explain_moments(now, false, &mut out);
         }
         out
     }
@@ -409,6 +448,30 @@ impl Engine {
         self.link = link;
     }
 
+    /// What this PC did since the last time.
+    pub fn on_load(&mut self, now: Now, load: Load) -> Vec<Effect> {
+        self.loads.push(now.mono, load.clone());
+        vec![Effect::Store(Record::Load(now.wall, load))]
+    }
+
+    /// The user feels lag right now. It is written down at once and explained a little later.
+    pub fn mark(&mut self, now: Now) -> Vec<Effect> {
+        let latest = self.felt.last().map(|f| f.at.mono);
+        if latest.is_some_and(|at| now.mono - at < SAME_MOMENT_MS) {
+            return Vec::new();
+        }
+        self.felt.push(Felt {
+            at: now,
+            looked: false,
+        });
+        let moment = Moment {
+            at: now.wall,
+            verdict: None,
+        };
+        self.moment = Some(moment.clone());
+        vec![Effect::Store(Record::Moment(Box::new(moment)))]
+    }
+
     /// The next name lookup is due now.
     pub fn check_names(&mut self, now: Now) {
         self.dns.next_due = now.mono;
@@ -426,6 +489,7 @@ impl Engine {
             _ => (now.wall, GapReason::Sleep),
         };
         effects.extend(self.close_incidents(now));
+        self.explain_moments(now, true, &mut effects);
         self.inflight.clear();
         self.dns.asked = None;
         self.phase = Phase::Asleep {
@@ -493,6 +557,11 @@ impl Engine {
                 (router, self.link.gateway),
                 (Some(a), Some(b)) if a != b
             ),
+            load: self.loads.latest().cloned(),
+            moment: self
+                .moment
+                .clone()
+                .filter(|m| now.wall - m.at < REMEMBER_MOMENT_MS),
         }
     }
 
@@ -536,6 +605,7 @@ impl Engine {
             out.extend(self.path_faults.discard().map(incident));
         }
         out.extend(self.close_incidents(self.last));
+        self.explain_moments(self.last, true, out);
         self.wake(now, gap);
     }
 
@@ -741,6 +811,7 @@ impl Engine {
             rtt_us,
             late,
             large: probe.large,
+            untimed: false,
         });
         out.push(Effect::Store(Record::Sample(Sample {
             ts: probe.sent.wall,
@@ -806,30 +877,8 @@ impl Engine {
         }
         self.notice_silent();
 
-        let waiting = |p: &&InFlight| {
-            self.stations
-                .iter()
-                .any(|s| s.target.id == p.target && !s.silent)
-        };
-        let horizon = self
-            .inflight
-            .iter()
-            .filter(waiting)
-            .map(|p| p.sent.mono - 1)
-            .min()
-            .unwrap_or(now.mono);
-        let views: Vec<diagnosis::Station> = self
-            .stations
-            .iter()
-            .map(|s| diagnosis::Station {
-                id: s.target.id,
-                role: s.target.role,
-                window: &s.window,
-                baseline_us: s.baseline.value(),
-                silent: s.silent,
-            })
-            .collect();
-        let mut verdict = diagnosis::judge(&views, horizon, self.floor);
+        let horizon = self.horizon(now);
+        let mut verdict = diagnosis::judge(&self.witnesses(), horizon, self.floor);
         self.floor = verdict.floor;
         self.notes = std::mem::take(&mut verdict.notes);
 
@@ -893,7 +942,9 @@ impl Engine {
             out.extend(self.path_faults.discard().map(incident));
         } else {
             let changes = self.path_faults.update(now, active.as_ref(), &verdict.over);
+            self.remember(now, &changes);
             out.extend(changes.into_iter().map(incident));
+            self.look_for_own_traffic(now);
         }
 
         // Without a working line, failed lookups are only a symptom.
@@ -957,6 +1008,96 @@ impl Engine {
         };
     }
 
+    /// Everything sent up to then has been answered or given up.
+    fn horizon(&self, now: Now) -> i64 {
+        let waiting = |p: &&InFlight| {
+            self.stations
+                .iter()
+                .any(|s| s.target.id == p.target && !s.silent)
+        };
+        let sent = self.inflight.iter().filter(waiting).map(|p| p.sent.mono);
+        sent.min().map_or(now.mono, |first| first - 1)
+    }
+
+    fn witnesses(&self) -> Vec<diagnosis::Station<'_>> {
+        self.stations
+            .iter()
+            .map(|s| diagnosis::Station {
+                id: s.target.id,
+                role: s.target.role,
+                window: &s.window,
+                baseline_us: s.baseline.value(),
+                silent: s.silent,
+            })
+            .collect()
+    }
+
+    /// Keeps the faults that are over for a while, because they may explain a moment.
+    fn remember(&mut self, now: Now, changes: &[Change]) {
+        for change in changes {
+            let key = match change {
+                Change::Write(incident) => incident.key,
+                Change::Discard(key) => *key,
+            };
+            self.past_faults.retain(|i| i.key != key);
+            if let Change::Write(incident) = change {
+                self.past_faults.push(incident.clone());
+            }
+        }
+        let recent = now.wall - REMEMBER_FAULT_MS;
+        self.past_faults
+            .retain(|i| i.end.is_none_or(|end| end >= recent));
+    }
+
+    /// Finds out whether this PC itself is what makes the line slow.
+    fn look_for_own_traffic(&mut self, now: Now) {
+        let slow = self.path_faults.current();
+        let since = slow
+            .filter(|i| i.hint == Some(Hint::Congestion))
+            .map(|i| now.mono - (now.wall - i.start));
+        if let Some(usage) = since.and_then(|since| self.loads.usage(since, now.mono)) {
+            self.path_faults.note_usage(usage);
+        }
+    }
+
+    /// Looks at the moments that the user marked, first after a few seconds, and for good when what
+    /// followed is known too, or when there is nothing more to come.
+    fn explain_moments(&mut self, now: Now, last_chance: bool, out: &mut Vec<Effect>) {
+        let horizon = self.horizon(now);
+        let mut waiting = std::mem::take(&mut self.felt);
+        waiting.retain_mut(|felt| {
+            let passed = now.mono - felt.at.mono;
+            let done = last_chance || horizon >= felt.at.mono + moment::AROUND_MS;
+            if done || (!felt.looked && passed >= FIRST_LOOK_MS) {
+                felt.looked = true;
+                let moment = Moment {
+                    at: felt.at.wall,
+                    verdict: Some(self.explain(felt.at, horizon)),
+                };
+                if self.moment.as_ref().is_some_and(|m| m.at == moment.at) {
+                    self.moment = Some(moment.clone());
+                }
+                out.push(Effect::Store(Record::Moment(Box::new(moment))));
+            }
+            !done
+        });
+        self.felt = waiting;
+    }
+
+    fn explain(&self, at: Now, horizon: i64) -> moment::Explanation {
+        // Lost pings mean nothing where pings are blocked.
+        let stations = match self.state {
+            State::PingBlocked => Vec::new(),
+            _ => self.witnesses(),
+        };
+        let evidence = moment::Evidence {
+            stations: &stations,
+            loads: &self.loads,
+            incidents: &self.past_faults,
+        };
+        moment::explain(&evidence, at, horizon)
+    }
+
     /// The fault as the user is told about it. Judging anew every second keeps changing its mind
     /// about a weak fault. The running incident goes by the verdict that rests on the most data,
     /// so the place comes from there, and the window agrees with the log.
@@ -975,6 +1116,7 @@ impl Engine {
             settled.segments.clone_from(&incident.segments);
             settled.level = incident.level;
             settled.confidence = incident.confidence;
+            settled.usage.clone_from(&incident.usage);
         }
         settled
     }
@@ -1015,6 +1157,7 @@ fn view(now: Now, f: &Finding) -> FindingView {
         share_pct: f.rate * 100.0,
         added_ms: f.added_us.map(|us| f64::from(us) / 1000.0),
         hint: f.hint,
+        usage: None,
         since: now.wall_at(f.first_bad),
         until: None,
         restless: false,
@@ -1031,6 +1174,7 @@ fn looking_back(incident: Incident, restless: bool) -> FindingView {
         share_pct: incident.loss_pct,
         added_ms: (incident.added_ms > 0.0).then_some(incident.added_ms),
         hint: incident.hint,
+        usage: incident.usage,
         since: incident.start,
         until: incident.end,
         restless,

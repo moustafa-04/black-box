@@ -4,6 +4,8 @@ use blackbox_core::diagnosis::{FaultKind, Hint, Level, Segment};
 use blackbox_core::engine::{Effect, Record};
 use blackbox_core::incident::{Change, Incident};
 use blackbox_core::model::*;
+use blackbox_core::moment::{Cause, Explanation, Facts, Moment};
+use blackbox_core::pc::{Load, Part, Share, Usage};
 use blackbox_core::sim;
 use blackbox_core::store::{Store, DAY_MS, KEEP_RAW_MS, KEEP_SUMMARY_MS};
 use std::path::PathBuf;
@@ -61,6 +63,7 @@ fn incident(key: u64, start: i64, end: Option<i64>) -> Incident {
         loss_pct: 100.0,
         added_ms: 0.0,
         hint: Some(Hint::Cut),
+        usage: None,
     }
 }
 
@@ -302,6 +305,198 @@ fn a_second_reader_sees_what_the_writer_flushed() {
     put(&mut writer, sample(T0, 5, Some(1)));
     writer.flush(T0).unwrap();
     assert_eq!(reader.last_seen().unwrap(), Some(T0));
+}
+
+fn load(cpu_pct: f64) -> Load {
+    let share = |program: &str, amount| {
+        Some(Share {
+            program: program.to_owned(),
+            amount,
+        })
+    };
+    Load {
+        cpu_pct,
+        busiest: share("chrome.exe", 30.0),
+        down_kbps: 42_000.0,
+        up_kbps: 800.0,
+        heaviest: share("steam.exe", 41_000.0),
+        exact: true,
+        late_ms: 12,
+    }
+}
+
+#[test]
+fn what_the_pc_did_comes_back_as_it_was_stored() {
+    let mut store = Store::in_memory().unwrap();
+    let mut idle = load(3.0);
+    idle.busiest = None;
+    idle.heaviest = None;
+    for (at, load) in [(T0, load(97.0)), (T0 + 1_000, idle.clone())] {
+        store.apply(Effect::Store(Record::Load(at, load)));
+    }
+    store.flush(T0 + 2_000).unwrap();
+    let stored = store.loads(0, i64::MAX).unwrap();
+    assert_eq!(stored, [(T0, load(97.0)), (T0 + 1_000, idle)]);
+}
+
+fn moment(at: i64, cause: Option<Cause>) -> Moment {
+    Moment {
+        at,
+        verdict: cause.map(|cause| Explanation {
+            cause,
+            level: Level::Medium,
+            facts: Facts {
+                lost: 3,
+                load: Some(load(50.0)),
+                ..Facts::default()
+            },
+        }),
+    }
+}
+
+fn mark(store: &mut Store, moment: Moment) {
+    store.apply(Effect::Store(Record::Moment(Box::new(moment))));
+}
+
+#[test]
+fn a_moment_is_stored_at_once_and_explained_later() {
+    let mut store = Store::in_memory().unwrap();
+    mark(&mut store, moment(T0, None));
+    store.flush(T0 + 1).unwrap();
+    assert_eq!(store.moments(10).unwrap(), [moment(T0, None)]);
+
+    mark(&mut store, moment(T0 + 60_000, None));
+    mark(&mut store, moment(T0, Some(Cause::Pc)));
+    store.flush(T0 + 60_001).unwrap();
+    let stored = store.moments(10).unwrap();
+    assert_eq!(
+        stored,
+        [moment(T0 + 60_000, None), moment(T0, Some(Cause::Pc))]
+    );
+}
+
+#[test]
+fn what_was_measured_around_a_moment_is_kept_with_it() {
+    let mut store = Store::in_memory().unwrap();
+    let times = |store: &Store| -> Vec<i64> {
+        let samples = store.samples(0, i64::MAX).unwrap();
+        samples.iter().map(|s| s.ts - T0).collect()
+    };
+    // A sample every ten seconds for three hours, with a moment in the second one.
+    let step = 10_000;
+    let felt = 90 * MINUTE + 5_000;
+    for at in (0..180 * MINUTE).step_by(step) {
+        put(&mut store, sample(T0 + at, 5, Some(40_000)));
+        store.apply(Effect::Store(Record::Load(T0 + at, load(10.0))));
+    }
+    mark(&mut store, moment(T0 + felt, None));
+    store.flush(T0 + 180 * MINUTE).unwrap();
+    // The app may be closed for long, and deletes no more than an hour at a time.
+    for i in 0..6 {
+        store.flush(T0 + 30 * DAY_MS + i * 10_000).unwrap();
+    }
+    let kept: Vec<i64> = (0..180 * MINUTE)
+        .step_by(step)
+        .filter(|at| (at - felt).abs() <= 30_000)
+        .collect();
+    assert_eq!(kept.len(), 6);
+    assert_eq!(times(&store), kept);
+    assert_eq!(store.loads(0, i64::MAX).unwrap().len(), 6);
+
+    // New data goes on coming and going.
+    let later = 40 * DAY_MS;
+    put(&mut store, sample(T0 + later, 5, Some(40_000)));
+    store.flush(T0 + later).unwrap();
+    assert_eq!(times(&store).len(), 7);
+    store.flush(T0 + later + 8 * DAY_MS).unwrap();
+    assert_eq!(times(&store), kept);
+
+    // After a year the moment goes, and everything with it.
+    store.flush(T0 + 366 * DAY_MS).unwrap();
+    assert!(store.moments(10).unwrap().is_empty());
+    assert!(times(&store).is_empty());
+}
+
+#[test]
+fn a_clock_that_was_once_far_ahead_does_not_stop_the_clearing_up() {
+    let mut store = Store::in_memory().unwrap();
+    put(&mut store, sample(T0 + 900 * DAY_MS, 5, Some(1)));
+    store.flush(T0 + 1_000 * DAY_MS).unwrap();
+    assert!(store.samples(0, i64::MAX).unwrap().is_empty());
+    // The clock is right again.
+    put(&mut store, sample(T0, 5, Some(1)));
+    store.flush(T0).unwrap();
+    store.flush(T0 + 8 * DAY_MS).unwrap();
+    assert!(store.samples(0, i64::MAX).unwrap().is_empty());
+}
+
+#[test]
+fn the_times_of_the_game_are_kept() {
+    let folder = Folder::new("games");
+    {
+        let mut store = Store::open(&folder.database()).unwrap();
+        store.note_game(true, T0).unwrap();
+        store.note_game(false, T0 + MINUTE).unwrap();
+        store.note_game(true, T0 + 2 * MINUTE).unwrap();
+        put(&mut store, sample(T0 + 3 * MINUTE, 5, Some(1)));
+        store.flush(T0 + 3 * MINUTE).unwrap();
+        assert_eq!(store.games(1).unwrap(), [(T0 + 2 * MINUTE, None)]);
+        // The power goes out in the middle of a match.
+    }
+    let store = Store::open(&folder.database()).unwrap();
+    assert_eq!(
+        store.games(10).unwrap(),
+        [
+            (T0 + 2 * MINUTE, Some(T0 + 3 * MINUTE)),
+            (T0, Some(T0 + MINUTE))
+        ]
+    );
+}
+
+#[test]
+fn an_incident_remembers_what_this_pc_had_to_do_with_it() {
+    let mut store = Store::in_memory().unwrap();
+    let slow = Incident {
+        kind: FaultKind::Delay,
+        hint: Some(Hint::Congestion),
+        usage: Some(Usage {
+            down_kbps: 40_000.0,
+            up_kbps: 900.0,
+            program: Some("steam.exe".to_owned()),
+            exact: false,
+            part: Part::Cause,
+        }),
+        ..incident(1, T0, None)
+    };
+    write(&mut store, slow.clone());
+    store.flush(T0).unwrap();
+    assert_eq!(store.incidents(1).unwrap(), [slow]);
+}
+
+#[test]
+fn the_database_of_an_older_version_goes_on_being_used() {
+    let folder = Folder::new("older");
+    let old = rusqlite::Connection::open(folder.database()).unwrap();
+    old.execute_batch(include_str!("version_0_2_0.sql"))
+        .unwrap();
+    old.execute_batch(&format!(
+        "INSERT INTO samples VALUES ({T0}, 5, 40000, NULL, 0);
+         INSERT INTO incidents VALUES
+             (1, {T0}, {T0}, '\"loss\"', '[\"provider\"]', '\"high\"', 0.99, 12.0, 0.0, NULL);"
+    ))
+    .unwrap();
+    drop(old);
+
+    let mut store = Store::open(&folder.database()).unwrap();
+    assert_eq!(store.last_seen().unwrap(), Some(T0));
+    let [incident] = &store.incidents(10).unwrap()[..] else {
+        panic!("the old incident is gone");
+    };
+    assert_eq!(incident.segments, [Segment::Provider]);
+    assert_eq!(incident.usage, None);
+    mark(&mut store, moment(T0 + 5, Some(Cause::Nothing)));
+    store.flush(T0 + 10).unwrap();
+    assert_eq!(store.moments(10).unwrap().len(), 1);
 }
 
 /// Two simulated hours, stored as the real app would, and compared with what was sent.
