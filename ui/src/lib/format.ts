@@ -66,5 +66,8 @@ export function day(ts: number, now = Date.now()): string {
 /** Milliseconds with one decimal, or a dash. */
 export const ms = (us: number | null | undefined) => (us == null ? '–' : (us / 1000).toFixed(1));
 
+/** Kilobits as megabits. */
+export const mbps = (kbps: number) => (kbps / 1000).toFixed(1);
+
 export const percent = (part: number, whole: number) =>
   whole === 0 ? '–' : `${((100 * part) / whole).toFixed(1)}%`;

@@ -29,11 +29,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
     GetWindowRect, GetWindowThreadProcessId, LoadCursorW, MsgWaitForMultipleObjectsEx,
     PeekMessageW, RegisterClassW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    UpdateLayeredWindow, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, IDC_SIZEALL, MSG,
-    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_EXITSIZEMOVE, WM_HOTKEY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_SETCURSOR, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    UpdateLayeredWindow, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, IDC_SIZEALL, MA_NOACTIVATE, MSG,
+    MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_EXITSIZEMOVE, WM_HOTKEY,
+    WM_MOUSEACTIVATE, WM_MOVING, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_SETCURSOR, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 /// How often it looks which window is in front.
@@ -470,7 +470,15 @@ unsafe extern "system" fn answer(
 ) -> LRESULT {
     match message {
         WM_NCHITTEST => return HTCAPTION as LRESULT,
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_NCLBUTTONDBLCLK => return 0,
+        // A window that is never active would only jump to its new place at the end.
+        WM_MOVING => {
+            let to = &*(lparam as *const RECT);
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(window, null_mut(), to.left, to.top, 0, 0, flags);
+            return 1;
+        }
         WM_SETCURSOR => {
             SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
             return 1;

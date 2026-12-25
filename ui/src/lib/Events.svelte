@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
+  import { slide } from 'svelte/transition';
+  import { prefersReducedMotion } from 'svelte/motion';
   import Mark from './Mark.svelte';
   import type { EventRow } from './api';
   import { clock, day, duration } from './format';
@@ -9,6 +12,12 @@
   const levels = { low: 'غير مؤكد', medium: 'ثقة متوسطة', high: 'ثقة عالية' };
 
   let all = $state(false);
+  /** The moments whose details are shown, by their start. */
+  const open = new SvelteSet<number>();
+
+  function toggle(row: EventRow) {
+    if (!open.delete(row.start)) open.add(row.start);
+  }
 
   const days = $derived.by(() => {
     const groups: { name: string; rows: EventRow[] }[] = [];
@@ -34,20 +43,61 @@
       <ul>
         {#each group.rows as row (row.start + row.text)}
           <li>
-            <Mark
-              tone={row.level === null ? 'waiting' : row.level === 'low' ? 'doubt' : 'bad'}
-              size={18}
-            />
+            {#if row.kind === 'lag'}
+              <svg class="mark" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="M5 21.5v-19M5 4h13.5l-3 4.5 3 4.5H5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            {:else}
+              <Mark
+                tone={row.level === null ? 'waiting' : row.level === 'low' ? 'doubt' : 'bad'}
+                size={18}
+              />
+            {/if}
             <span class="text">
               {row.text}
               {#if row.level && row.level !== 'low'}<small>{levels[row.level]}</small>{/if}
             </span>
             <span class="length">
-              {row.end === null
-                ? `مستمر منذ ${duration(now - row.start, true)}`
-                : duration(row.end - row.start)}
+              {#if row.details.length}
+                <button
+                  type="button"
+                  class="plain"
+                  aria-expanded={open.has(row.start)}
+                  onclick={() => toggle(row)}
+                >
+                  التفاصيل
+                  <svg
+                    class={{ open: open.has(row.start) }}
+                    width="12"
+                    height="12"
+                    viewBox="0 0 12 12"
+                    aria-hidden="true"
+                  >
+                    <path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.75" />
+                  </svg>
+                </button>
+              {:else if row.end === null}
+                مستمر منذ {duration(now - row.start, true)}
+              {:else if row.end > row.start}
+                {duration(row.end - row.start)}
+              {/if}
             </span>
             <span class="time">{clock(row.start)}</span>
+            {#if row.details.length && open.has(row.start)}
+              <div
+                class="details"
+                transition:slide={{ duration: prefersReducedMotion.current ? 0 : 160 }}
+              >
+                {#each row.details as line}<p>{line}</p>{/each}
+              </div>
+            {/if}
           </li>
         {/each}
       </ul>
@@ -84,6 +134,31 @@
     align-self: start;
     margin-block-start: 0.3rem;
   }
+  .details {
+    grid-column: 2 / -1;
+    margin-block-start: -0.35rem;
+    color: var(--muted);
+    font-size: 0.9375rem;
+  }
+  .details p {
+    margin: 0.1rem 0;
+  }
+  li button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    height: 1.6rem;
+    margin: 0;
+    padding-inline: 0.5rem;
+    font-size: 0.8125rem;
+  }
+  li button svg {
+    rotate: 90deg;
+    transition: rotate 160ms ease-out;
+  }
+  li button .open {
+    rotate: 0deg;
+  }
   small {
     margin-inline-start: 0.35rem;
     color: var(--muted);
@@ -102,7 +177,7 @@
     margin: 0.35rem 0 0;
     color: var(--muted);
   }
-  button {
+  section > button {
     margin-block-start: 0.5rem;
     margin-inline-start: -0.9rem;
   }

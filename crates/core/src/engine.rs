@@ -9,7 +9,7 @@ use crate::diagnosis::{self, FaultKind, Finding, Hint, Level, Note, Segment};
 use crate::incident::{Change, Incident, Tracker};
 use crate::model::*;
 use crate::moment::{self, Moment};
-use crate::pc::{History, Load, Usage};
+use crate::pc::{History, Load, Part, Usage};
 use crate::schedule::{self, Mode};
 use crate::window::{Entry, Figures, Window};
 use serde::Serialize;
@@ -112,6 +112,15 @@ pub struct FindingView {
     /// It stops and comes back again and again. Then all of this is about the whole time since it
     /// began, with its pauses.
     pub restless: bool,
+}
+
+impl FindingView {
+    /// What this PC itself sends and receives, if that is why the line is slow.
+    pub fn own_traffic(&self) -> Option<&Usage> {
+        let congested = self.hint == Some(Hint::Congestion);
+        let usage = self.usage.as_ref();
+        usage.filter(|u| congested && u.part == Part::Cause)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

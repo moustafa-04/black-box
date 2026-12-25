@@ -48,6 +48,24 @@ export interface Hop {
   answers_ping: boolean;
 }
 
+export interface Share {
+  program: string;
+  amount: number;
+}
+
+/** What this PC does. */
+export interface Load {
+  cpu_pct: number;
+  /** The program that uses most of the processors, apart from the game. */
+  busiest: Share | null;
+  down_kbps: number;
+  up_kbps: number;
+  /** The program that uses most of the network. */
+  heaviest: Share | null;
+  /** Whether that was measured and not guessed. */
+  exact: boolean;
+}
+
 export interface Status {
   at: number;
   mode: 'normal' | 'match';
@@ -60,7 +78,13 @@ export interface Status {
     | 'problem'
     | 'disconnected'
     | 'ping_blocked';
-  headline: { title: string; details: string[]; tone: Tone };
+  headline: {
+    title: string;
+    details: string[];
+    tone: Tone;
+    /** How sure the title is, where that is a question. */
+    level: Level | null;
+  };
   legs: Leg[];
   finding: {
     kind: 'dns' | 'delay' | 'large_loss' | 'loss' | 'outage';
@@ -83,15 +107,25 @@ export interface Status {
   tracing: boolean;
   route_confirmed: boolean;
   storage_error: string | null;
+  load: Load | null;
+  /** The latest moment at which the user felt lag, unless that is long ago. */
+  moment: { at: number } | null;
+  /** Set while the game runs. */
+  game: { since: number } | null;
+  /** The small window over the game can be dragged to another place. */
+  moving: boolean;
   /** Set while everything above is only pretended. */
   simulation: { scenario: string; pretends: string; tour: boolean } | null;
 }
 
-/** An incident, or a period without data when `level` is null. Times are Unix milliseconds. */
+/** Times are Unix milliseconds. */
 export interface EventRow {
+  /** A fault, a moment at which the user felt lag, or a period without data. */
+  kind: 'fault' | 'lag' | 'gap';
   start: number;
   end: number | null;
   text: string;
+  details: string[];
   level: Level | null;
 }
 
@@ -102,10 +136,16 @@ export interface Choice {
   name: string;
 }
 
+/** When the small window over the game is there. */
+export type Overlay = 'always' | 'trouble' | 'never';
+
 export interface About {
   version: string;
   starts_with_windows: boolean;
   scenarios: { id: string; name: string }[];
+  overlay: Overlay;
+  /** The name of the key that marks a moment of lag. */
+  key: string;
 }
 
 export const api = {
@@ -116,6 +156,11 @@ export const api = {
   trace: () => invoke<void>('trace'),
   answers: (address: string) => invoke<boolean>('answers', { address }),
   setMatchMode: (on: boolean) => invoke<void>('set_match_mode', { on }),
+  mark: () => invoke<void>('mark'),
+  setOverlay: (when: Overlay) => invoke<void>('set_overlay', { when }),
+  moveOverlay: (on: boolean) => invoke<void>('move_overlay', { on }),
+  /** The name of the new key, or null if this one cannot be had. */
+  setKey: (code: string) => invoke<string | null>('set_key', { code }),
   startWithWindows: (on: boolean) => invoke<boolean>('start_with_windows', { on }),
   simulate: (scenario: string) => invoke<void>('simulate', { scenario }),
   setTour: (on: boolean) => invoke<void>('set_tour', { on }),

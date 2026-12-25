@@ -32,6 +32,9 @@ const LATELY_MS: i64 = 30_000;
 
 /// The processors have nothing left to give.
 const BUSY_PCT: f64 = 95.0;
+/// The first and the last look at a stretch are this far apart. A shorter one is over before a
+/// game suffers.
+const STRETCH_MS: std::ops::RangeInclusive<i64> = 3_500..=4_500;
 /// If this app itself had to wait so long for a processor, so had the game.
 const STOOD_STILL_MS: u32 = 150;
 
@@ -261,15 +264,27 @@ impl History {
 
     /// What the PC did, if it stood still or had no time left for anything else.
     pub fn strain(&self, from: i64, to: i64) -> Option<Load> {
-        let looks = self.between(from, to);
-        if let Some(still) = looks.clone().rfind(|l| l.stood_still()) {
+        if let Some(still) = self.between(from, to).rfind(|l| l.stood_still()) {
             return Some(still.clone());
         }
-        let average = average(looks.clone(), |l| l.cpu_pct)?;
-        let worst = looks.max_by(|a, b| a.cpu_pct.total_cmp(&b.cpu_pct))?;
-        (average >= BUSY_PCT).then(|| Load {
-            cpu_pct: average,
-            ..worst.clone()
+        // Idle seconds before and after it do not make up for a stretch with nothing left.
+        let looks: Vec<&(i64, Load)> = self
+            .0
+            .iter()
+            .filter(|(at, _)| *at > from && *at <= to)
+            .collect();
+        let stretches = looks.iter().enumerate().filter_map(|(last, (end, load))| {
+            let first = looks.partition_point(|(at, _)| end - at > *STRETCH_MS.end());
+            if !STRETCH_MS.contains(&(end - looks[first].0)) {
+                return None;
+            }
+            let stretch = looks[first..=last].iter().map(|(_, l)| l);
+            Some((average(stretch, |l| l.cpu_pct)?, load))
+        });
+        let (cpu_pct, load) = stretches.max_by(|a, b| a.0.total_cmp(&b.0))?;
+        (cpu_pct >= BUSY_PCT).then(|| Load {
+            cpu_pct,
+            ..load.clone()
         })
     }
 }
@@ -435,22 +450,42 @@ mod tests {
 
     #[test]
     fn a_processor_is_busy_when_nothing_is_left() {
+        let strain = |every_ms: i64, busy: &[f64]| {
+            let mut history = History::default();
+            for (i, &cpu_pct) in (1..).zip(busy) {
+                let load = Load {
+                    cpu_pct,
+                    ..Load::default()
+                };
+                history.push(i * every_ms, load);
+            }
+            history.strain(0, 60_000).map(|l| l.cpu_pct.round())
+        };
+        let (idle, busy) = (30.0, 98.0);
+        assert_eq!(strain(1_000, &[busy; 5]), Some(98.0));
+        assert_eq!(strain(2_000, &[idle, busy, busy, busy, idle]), Some(98.0));
+        // Too short to matter, even if it comes back.
+        assert_eq!(strain(1_000, &[busy; 4]), None);
+        assert_eq!(
+            strain(1_000, &[busy, busy, busy, idle, busy, busy, busy]),
+            None
+        );
+        // What was before does not make up for it.
+        let mut late = [idle; 20];
+        late[15..].fill(busy);
+        assert_eq!(strain(1_000, &late), Some(98.0));
+    }
+
+    #[test]
+    fn a_pc_that_stood_still_is_noticed_however_idle_it_was() {
         let mut history = History::default();
-        for (at, cpu_pct) in [(1, 60.0), (2, 99.0), (3, 97.0)] {
-            let load = Load {
-                cpu_pct,
-                ..Load::default()
-            };
-            history.push(at * 1_000, load);
-        }
-        assert!(history.strain(0, 3_000).is_none());
-        assert!((history.strain(1_000, 3_000).unwrap().cpu_pct - 98.0).abs() < 0.01);
         let still = Load {
             late_ms: 400,
             ..Load::default()
         };
         history.push(4_000, still.clone());
         history.push(5_000, Load::default());
-        assert_eq!(history.strain(0, 5_000), Some(still), "however idle it was");
+        assert_eq!(history.strain(0, 5_000), Some(still));
+        assert_eq!(history.strain(4_000, 5_000), None, "that was before");
     }
 }

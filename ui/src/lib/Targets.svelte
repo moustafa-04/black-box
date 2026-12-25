@@ -3,7 +3,7 @@
   import { prefersReducedMotion } from 'svelte/motion';
   import Mark from './Mark.svelte';
   import type { Station, Status, Tone } from './api';
-  import { ms, percent } from './format';
+  import { mbps, ms, percent } from './format';
 
   let { status }: { status: Status } = $props();
 
@@ -99,8 +99,41 @@
           </tr>
         </tbody>
       </table>
+      {#if status.load}
+        <table class="pc">
+          <thead>
+            <tr>
+              <th scope="col">جهازك</th>
+              <th scope="col">أكثر برنامج يستخدم النت</th>
+              <th scope="col" class="n">تحميل</th>
+              <th scope="col" class="n">رفع</th>
+              <th scope="col" class="n">المعالج</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><span class="name">استهلاكه الآن</span></th>
+              <td>
+                {#if status.load.heaviest}
+                  <bdi>{status.load.heaviest.program}</bdi>
+                  {#if !status.load.exact}<small>تقدير</small>{/if}
+                {:else}
+                  <span class="quiet">لا استهلاك يُذكر</span>
+                {/if}
+              </td>
+              <td class="n">{mbps(status.load.down_kbps)}</td>
+              <td class="n">{mbps(status.load.up_kbps)}</td>
+              <td class="n">{status.load.cpu_pct.toFixed(0)}%</td>
+            </tr>
+          </tbody>
+        </table>
+      {/if}
       <p class="hint">
         الأزمنة بالملي ثانية (ms)، والفقد خلال آخر دقيقة.
+        {#if status.load}
+          التحميل والرفع بوحدة <bdi>Mbps</bdi>، ولجهازك وحده: استهلاك الأجهزة الأخرى في البيت لا
+          يظهر هنا.
+        {/if}
         {#if status.link.state === 'up'}
           اتصال جهازك: {mediums[status.link.medium]}{#if status.link.speed_mbps}{' '}بسرعة
             <bdi dir="ltr">{status.link.speed_mbps} Mbps</bdi>{/if}.
@@ -180,6 +213,14 @@
   }
   .quiet {
     color: var(--muted);
+  }
+  .pc {
+    margin-block-start: 1rem;
+  }
+  .pc small {
+    margin-inline-start: 0.35rem;
+    color: var(--muted);
+    font-size: 0.8125rem;
   }
   .lossy {
     color: var(--bad);

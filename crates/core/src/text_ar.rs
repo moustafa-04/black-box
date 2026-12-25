@@ -27,6 +27,8 @@ pub struct Headline {
     pub title: String,
     pub details: Vec<String>,
     pub tone: Tone,
+    /// How sure the title is, where that is a question.
+    pub level: Option<Level>,
 }
 
 /// A number with its unit, which the window sets in different sizes.
@@ -118,6 +120,19 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
         title,
         details,
         tone,
+        // Windows itself says when there is no connection.
+        level: fault
+            .filter(|_| snapshot.state != State::Disconnected)
+            .map(sureness),
+    }
+}
+
+/// Where a fault is can be known for sure. That this PC is behind it is only a good guess: the
+/// line got slow when it began to use it.
+fn sureness(finding: &FindingView) -> Level {
+    match finding.own_traffic() {
+        Some(_) => finding.level.min(Level::Medium),
+        None => finding.level,
     }
 }
 
@@ -135,6 +150,9 @@ fn strained(load: &Load) -> String {
 fn problem(finding: &FindingView) -> String {
     if finding.kind == FaultKind::Dns {
         return "المواقع لا تفتح، والمشكلة من الـDNS".to_owned();
+    }
+    if let Some(usage) = finding.own_traffic() {
+        return format!("الخط مزدحم، والسبب {}", own_use(usage));
     }
     let outage = (finding.kind == FaultKind::Outage).then_some(match finding.restless {
         true => "النت يتقطع",
@@ -193,6 +211,10 @@ fn explain(finding: &FindingView) -> Vec<String> {
         ),
         _ => format!("تضيع {} من الحزم.", percent(finding.share_pct)),
     });
+    if let Some(usage) = finding.own_traffic() {
+        details.extend(own_traffic(usage));
+        return details;
+    }
     if known_place(finding).is_none() {
         details.push(format!("الأقرب أنها {}.", places(&finding.segments)));
         return details;
@@ -308,9 +330,10 @@ fn restless(finding: &FindingView) -> String {
 /// What is said right after a fault has stopped.
 fn settling(finding: &FindingView) -> Vec<String> {
     vec![
-        match known_place(finding) {
-            Some(place) => format!("كانت المشكلة {}.", blame(place)),
-            None => format!(
+        match (finding.own_traffic(), known_place(finding)) {
+            (Some(usage), _) => format!("كان الخط مزدحمًا، والسبب {}.", flow(usage)),
+            (None, Some(place)) => format!("كانت المشكلة {}.", blame(place)),
+            (None, None) => format!(
                 "لم يكن مكان المشكلة مؤكدًا. الأقرب أنها كانت {}.",
                 places(&finding.segments)
             ),
@@ -392,6 +415,7 @@ pub fn damage(finding: &FindingView, certain: bool) -> &'static str {
         _ if !certain => "ربما هنا",
         FaultKind::Outage if finding.restless => "يتقطع",
         FaultKind::Outage => "مقطوع",
+        FaultKind::Delay if finding.own_traffic().is_some() => "مزدحم",
         FaultKind::Delay if comes_and_goes(finding) => "بطيء أحيانًا",
         FaultKind::Delay => "بطيء",
         FaultKind::Loss | FaultKind::LargeLoss | FaultKind::Dns => "تضيع حزم",
@@ -597,12 +621,15 @@ pub fn pretends(scenario: Scenario) -> String {
     .to_owned()
 }
 
-/// One line for the list of events.
-pub fn incident(incident: &Incident) -> String {
+/// One line for the list of events, and how sure it is.
+pub fn incident(incident: &Incident) -> (String, Level) {
     let own = incident.usage.as_ref().filter(|u| u.part == Part::Cause);
     match own {
-        Some(usage) => format!("{}، أثناء {}", fault(incident), flow(usage)),
-        None => fault(incident),
+        Some(usage) => (
+            format!("بطء بنحو {}، والسبب {}", ms(incident.added_ms), flow(usage)),
+            incident.level.min(Level::Medium),
+        ),
+        None => (fault(incident), incident.level),
     }
 }
 
@@ -737,13 +764,16 @@ pub struct EventRow {
 
 /// The latest events, newest first.
 pub fn events(store: &Store, limit: u32) -> store::Result<Vec<EventRow>> {
-    let faults = store.incidents(limit)?.into_iter().map(|i| EventRow {
-        kind: EventKind::Fault,
-        start: i.start,
-        end: i.end,
-        text: incident(&i),
-        details: Vec::new(),
-        level: Some(i.level),
+    let faults = store.incidents(limit)?.into_iter().map(|i| {
+        let (text, level) = incident(&i);
+        EventRow {
+            kind: EventKind::Fault,
+            start: i.start,
+            end: i.end,
+            text,
+            details: Vec::new(),
+            level: Some(level),
+        }
     });
     let gaps = store.gaps(limit)?.into_iter().map(|g| EventRow {
         kind: EventKind::Gap,
@@ -949,9 +979,15 @@ mod tests {
         assert!(said.details[1].contains("جهازًا آخر"), "{said:#?}");
         assert_eq!(said.details[2], OTHERS);
 
-        let mut finding = world.engine.snapshot().finding.unwrap();
+        let mut snapshot = world.engine.snapshot();
+        let finding = snapshot.finding.as_mut().unwrap();
+        assert_eq!(finding.level, Level::High);
         finding.usage = Some(usage(Part::Cause, false));
-        let said = explain(&finding);
+        let finding = finding.clone();
+        let said = headline(&snapshot);
+        assert_eq!(said.title, "الخط مزدحم، والسبب تحميل على جهازك");
+        assert_eq!(said.level, Some(Level::Medium), "that is only a good guess");
+        let said = said.details;
         assert_eq!(
             said[1],
             format!(
@@ -961,8 +997,11 @@ mod tests {
             )
         );
         assert_eq!(said[2], OTHERS);
-        finding.usage = Some(usage(Part::Cause, true));
-        assert!(!explain(&finding)[1].contains("غالبًا"));
+        let measured = FindingView {
+            usage: Some(usage(Part::Cause, true)),
+            ..finding
+        };
+        assert!(!explain(&measured)[1].contains("غالبًا"));
     }
 
     #[test]
@@ -979,10 +1018,9 @@ mod tests {
         world.run(30.0);
         let incidents: Vec<_> = world.incidents.values().map(incident).collect();
         assert_eq!(incidents.len(), 1, "{incidents:#?}");
-        assert!(
-            incidents[0].contains("من الكبل أو الراوتر الوسيط، أثناء رفع على جهازك"),
-            "{incidents:#?}"
-        );
+        let (said, level) = &incidents[0];
+        assert!(said.contains("والسبب رفع على جهازك"), "{said}");
+        assert_eq!(*level, Level::Medium);
     }
 
     #[test]

@@ -1,10 +1,9 @@
 //! What the small window during play says. As long as all is well that is the reply time and
 //! nothing else, because nobody reads while playing.
 
-use crate::diagnosis::{FaultKind, Hint};
+use crate::diagnosis::FaultKind;
 use crate::engine::{FindingView, Snapshot, State};
 use crate::model::Role;
-use crate::pc::Part;
 use crate::text_ar::{self, Tone};
 use serde::Serialize;
 
@@ -123,11 +122,7 @@ fn trouble(snapshot: &Snapshot, finding: &FindingView) -> (String, Option<String
     if snapshot.state == State::Settling {
         return (place, Some(text_ar::JUST_OVER.to_owned()));
     }
-    let own = finding.usage.as_ref().filter(|u| {
-        let congested = finding.hint == Some(Hint::Congestion);
-        certain && congested && u.part == Part::Cause
-    });
-    if let Some(usage) = own {
+    if let Some(usage) = finding.own_traffic().filter(|_| certain) {
         return (text_ar::own_use(usage), usage.program.clone());
     }
     (place, text_ar::extent_in_short(finding, snapshot.at))

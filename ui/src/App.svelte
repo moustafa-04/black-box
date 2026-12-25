@@ -4,6 +4,7 @@
   import Closing from './lib/Closing.svelte';
   import Confidence from './lib/Confidence.svelte';
   import Events from './lib/Events.svelte';
+  import Felt from './lib/Felt.svelte';
   import { clock, duration } from './lib/format';
   import Mark from './lib/Mark.svelte';
   import Path from './lib/Path.svelte';
@@ -41,7 +42,8 @@
       const next = await api.status();
       missed = next ? 0 : missed + 1;
       if (!next) return;
-      const changed = next.headline.title !== status?.headline.title;
+      const changed =
+        next.headline.title !== status?.headline.title || next.moment?.at !== status?.moment?.at;
       if (next.simulation?.scenario !== status?.simulation?.scenario) {
         editing = postponed = false;
       }
@@ -99,6 +101,9 @@
   <div class={['stage', { outage: outage && !setup && !lost }]}>
     <header>
       <p class="question">{setup && !lost ? '' : 'كيف النت الآن؟'}</p>
+      {#if status?.mode === 'match' && about && !setup && !lost}
+        <Felt {status} key={about.key} onmark={() => api.mark().then(refresh)} />
+      {/if}
       {#if status && !status.simulation && !setup && !lost}
         <label class="switch">
           <input
@@ -107,11 +112,20 @@
             checked={status.mode === 'match'}
             onchange={(e) => api.setMatchMode(e.currentTarget.checked)}
           />
-          وضع المباراة
+          <span>
+            وضع المباراة
+            {#if status.game}<small>Overwatch تعمل الآن</small>{/if}
+          </span>
         </label>
       {/if}
       {#if about}
-        <Settings bind:about {status} oneditroute={editRoute} onquit={api.quit} />
+        <Settings
+          bind:about
+          {status}
+          oneditroute={editRoute}
+          onquit={api.quit}
+          onchange={refresh}
+        />
       {/if}
     </header>
 
@@ -162,8 +176,7 @@
       <Verdict tone={status.headline.tone} title={status.headline.title}>
         {#if status.finding}
           <p class="meta">
-            <!-- Windows itself says when there is no connection. -->
-            {#if status.state !== 'disconnected'}<Confidence level={status.finding.level} />{/if}
+            {#if status.headline.level}<Confidence level={status.headline.level} />{/if}
             {#if status.state === 'settling' && status.finding.until}
               <span>استمرت {duration(status.finding.until - status.finding.since, true)}</span>
             {:else}
@@ -226,6 +239,12 @@
     align-items: center;
     gap: 1.5rem;
     min-height: 2.5rem;
+  }
+  header small {
+    display: block;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    line-height: 1.2;
   }
   .question {
     margin: 0;
