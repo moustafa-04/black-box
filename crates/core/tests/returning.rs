@@ -1,7 +1,7 @@
 //! A fault that has stopped may be back a moment later. The window must not blink because of that,
 //! and the log has to count the pauses. No time may be told of twice.
 
-use blackbox_core::diagnosis::{FaultKind, Segment};
+use blackbox_core::diagnosis::{FaultKind, Hint, Segment};
 use blackbox_core::engine::State;
 use blackbox_core::incident::Incident;
 use blackbox_core::schedule::Mode;
@@ -178,6 +178,65 @@ fn the_log_counts_the_pauses() {
                 (average - 90.0).abs() < 8.0,
                 "{mode:?} {rhythm:?}: {added:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn the_log_knows_how_much_a_crowded_line_lost() {
+    // The queue is long all the time, and overflows for 20 seconds twice.
+    const LOST: [f64; 5] = [0.0, 0.3, 0.0, 0.3, 0.0];
+    for mode in MODES {
+        let mut off = Vec::new();
+        for seed in 0..8 {
+            let mut world = healthy(seed, mode);
+            let begin = world.now.wall;
+            for lost in LOST {
+                world.net.faults = vec![Fault::Delay(PLACE, 60.0), Fault::Loss(PLACE, lost)];
+                world.run(20.0);
+            }
+            world.net.faults.clear();
+            world.run(40.0);
+            for incident in log(&world) {
+                assert_eq!(incident.hint, Some(Hint::Congestion), "{incident:#?}");
+                let (start, end) = (incident.start, incident.end.unwrap());
+                let overflows = LOST.iter().zip(0..).map(|(lost, n)| {
+                    let from = begin + n * 20_000;
+                    let shared = end.min(from + 20_000) - start.max(from);
+                    lost * shared.max(0) as f64
+                });
+                let share = 100.0 * overflows.sum::<f64>() / (end - start) as f64;
+                if incident.kind == FaultKind::Loss {
+                    off.push(incident.loss_pct - share);
+                }
+            }
+        }
+        let average = off.iter().sum::<f64>() / off.len() as f64;
+        assert!(average.abs() < 4.0, "{mode:?}: {off:.0?}");
+        assert!(off.iter().all(|o| o.abs() < 15.0), "{mode:?}: {off:.0?}");
+    }
+}
+
+#[test]
+fn a_crowded_line_is_not_taken_for_a_weak_cable() {
+    for mode in MODES {
+        for others in [
+            Fault::Loss(Segment::Provider, 0.0),
+            Fault::Loss(Segment::Provider, 0.3),
+        ] {
+            for seed in 0..12 {
+                let mut world = healthy(seed, mode);
+                let slow = Fault::Delay(PLACE, 60.0);
+                for (fault, seconds) in [(others, 24), (Fault::Loss(PLACE, 0.6), 8)].repeat(2) {
+                    world.net.faults = vec![slow, fault];
+                    for _ in 0..seconds {
+                        world.run(1.0);
+                        let details = headline(&world.engine.snapshot()).details;
+                        let cable = details.iter().any(|d| d.contains("دون أن يرتفع البنق"));
+                        assert!(!cable, "{mode:?} {seed}: {details:?}");
+                    }
+                }
+            }
         }
     }
 }

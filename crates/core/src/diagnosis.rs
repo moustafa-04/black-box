@@ -100,6 +100,9 @@ const MEDIUM: f64 = 0.94;
 /// All comparison servers silent for this long is an outage rather than packet loss.
 const OUTAGE_MS: i64 = 2_000;
 const OUTAGE_PACKETS: usize = 3;
+/// When those that get through take this much longer than usual, the others got lost in a queue. A
+/// weak cable loses packets but does not hold up any.
+const QUEUED_US: u32 = 20_000;
 /// A silence this long is a fault of its own, even if the line was weak before and is weak after it.
 pub(crate) const DEAD_MS: i64 = 10_000;
 
@@ -1383,14 +1386,18 @@ pub fn judge(witnesses: &Witnesses, horizon: i64, floor: i64) -> Verdict {
         || over
             .iter()
             .any(|f| f.kind == FaultKind::Delay && f.is_sure());
-    let hint = |kind: FaultKind| match kind {
+    let hint = |finding: &Finding| match finding.kind {
         FaultKind::Stall => None,
-        FaultKind::Loss | FaultKind::LargeLoss if !slowed => Some(Hint::WeakLink),
+        // Where nothing at all came back, nobody knows whether it would have been late.
+        FaultKind::Loss | FaultKind::LargeLoss if !slowed => match finding.added_us? {
+            added if added < QUEUED_US => Some(Hint::WeakLink),
+            _ => Some(Hint::Congestion),
+        },
         _ => Some(Hint::Congestion),
     };
 
     for finding in &mut over {
-        finding.hint = hint(finding.kind);
+        finding.hint = hint(finding);
         verdict.floor = verdict.floor.max(finding.last_bad);
     }
     verdict.over = over;
@@ -1402,11 +1409,11 @@ pub fn judge(witnesses: &Witnesses, horizon: i64, floor: i64) -> Verdict {
         (0..active.len()).max_by(|a, b| active[*a].p_fault.total_cmp(&active[*b].p_fault));
     if let Some(index) = certain.or(doubtful) {
         let mut finding = active.swap_remove(index);
-        finding.hint = hint(finding.kind);
+        finding.hint = hint(&finding);
         // A slow line that goes dead sends no more late replies, but no prompt ones either.
         for mut other in active {
             if finding.is_sure() && other.last_bad < finding.first_bad {
-                other.hint = hint(other.kind);
+                other.hint = hint(&other);
                 other.moved = true;
                 verdict.floor = verdict.floor.max(other.last_bad);
                 verdict.over.push(other);

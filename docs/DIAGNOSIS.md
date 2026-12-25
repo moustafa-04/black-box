@@ -68,6 +68,12 @@ with every pause. That is "النت يتقطع" if nothing got through at times 
 pauses count in the share of lost packets, in the window as in the log, but not in the added
 milliseconds.
 
+A crowded line is slow all the time and loses packets only when its queue overflows. The log then
+gives the share that got lost from the beginning to the end of the trouble, also if the line was only
+slow at last. When the replies that did come took at least 20 ms longer than usual, the lost ones got
+stuck in a queue. Only when they came in time does the window speak of a weak cable, and when none
+came at all, it says neither.
+
 A line that loses one packet in a hundred looks fine for minutes at times. The log must not tell of
 that twice. So a closed incident goes on if what gets lost later only means something together with
 what was lost before, and no incident reaches back into the time of another one. Once a fault has
@@ -175,6 +181,7 @@ The tests run the real engine against a simulated network in virtual time. They 
 | An outage is recorded as long as it was, whatever came before and after it | all of `outages.rs` |
 | The numbers are those of the fault | `a_fault_is_said_to_be_as_large_as_it_is`, `a_long_evening_is_as_bad_as_it_was_on_average` |
 | The window does not blink, and a fault that comes and goes is one incident | all of `returning.rs` |
+| A crowded line is told from a weak cable, and what it loses is counted | `a_crowded_line_is_not_taken_for_a_weak_cable`, `the_log_knows_how_much_a_crowded_line_lost` |
 | No time is told of twice, and what is over does not count for what comes next | `a_weak_line_is_not_told_of_twice`, `what_is_over_does_not_count_for_what_comes_next` |
 | Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
 | Show confidence, and "غير مؤكد" when evidence is weak | `confidence_grows_with_the_evidence`, `weak_evidence_is_called_uncertain` |

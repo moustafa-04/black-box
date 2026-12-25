@@ -123,15 +123,13 @@ impl Spell {
 #[derive(Debug, Clone, Copy)]
 struct Part {
     spell: Spell,
-    /// The percentage of lost packets and the added milliseconds, each times how long it was so.
-    lost: f64,
-    added: f64,
-    /// How long it is known how much was added.
-    timed: f64,
+    /// How bad it was times how long it was so, and how long that is known.
+    sum: f64,
+    known: f64,
 }
 
-/// How bad an incident was from its beginning to its end, put together from the findings, each of
-/// which only knows the last part. What lies between two parts is a pause.
+/// How bad an incident was in one respect from its beginning to its end, put together from the
+/// findings, each of which only knows the last part. What lies between two parts is a pause.
 #[derive(Debug, Clone, Default)]
 struct Course(VecDeque<Part>);
 
@@ -139,7 +137,7 @@ impl Course {
     /// More parts than there can be findings on the same packets. The oldest ones become one.
     const PARTS: usize = 240;
 
-    fn add(&mut self, spell: Spell, lost_pct: f64, added_ms: Option<f64>) {
+    fn add(&mut self, spell: Spell, value: Option<f64>) {
         // The latest finding knows best what happened since it began.
         while self.0.back().is_some_and(|p| p.spell.first >= spell.first) {
             self.0.pop_back();
@@ -148,23 +146,20 @@ impl Course {
             let length = before.spell.length() as f64;
             before.spell.last = spell.first;
             let rest = before.spell.length() as f64 / length;
-            before.lost *= rest;
-            before.added *= rest;
-            before.timed *= rest;
+            before.sum *= rest;
+            before.known *= rest;
         }
         let time = spell.length().max(1) as f64;
         self.0.push_back(Part {
             spell,
-            lost: lost_pct * time,
-            added: added_ms.unwrap_or(0.0) * time,
-            timed: added_ms.map_or(0.0, |_| time),
+            sum: value.unwrap_or(0.0) * time,
+            known: value.map_or(0.0, |_| time),
         });
         if self.0.len() > Self::PARTS {
             if let (Some(first), Some(second)) = (self.0.pop_front(), self.0.front_mut()) {
                 second.spell.first = first.spell.first;
-                second.lost += first.lost;
-                second.added += first.added;
-                second.timed += first.timed;
+                second.sum += first.sum;
+                second.known += first.known;
             }
         }
     }
@@ -178,24 +173,39 @@ impl Course {
         1.0 - bad as f64 / (time.last - from).max(1) as f64
     }
 
-    /// The average percentage of lost packets, and by how much the late replies were late.
-    fn averages(&self) -> (f64, f64) {
-        let sum = |of: fn(&Part) -> f64| self.0.iter().map(of).sum::<f64>();
-        let length = match (self.0.front(), self.0.back()) {
-            (Some(first), Some(last)) => last.spell.last - first.spell.first,
-            _ => 0,
-        };
-        (
-            sum(|p| p.lost) / length.max(1) as f64,
-            sum(|p| p.added) / sum(|p| p.timed).max(1.0),
-        )
+    /// The average over a time of which the rest was fine.
+    fn over(&self, length: i64) -> f64 {
+        self.total(|p| p.sum) / length.max(1) as f64
+    }
+
+    /// The average over the time for which it is known.
+    fn while_known(&self) -> f64 {
+        self.total(|p| p.sum) / self.total(|p| p.known).max(1.0)
+    }
+
+    /// `sum` would call nothing at all "-0".
+    fn total(&self, of: fn(&Part) -> f64) -> f64 {
+        self.0.iter().map(of).fold(0.0, |total, part| total + part)
+    }
+
+    /// How long it is from the first to the last thing that either of the two knows.
+    fn length_with(&self, other: &Course) -> i64 {
+        let both = [self, other];
+        let first = both.iter().filter_map(|c| c.0.front());
+        let last = both.iter().filter_map(|c| c.0.back());
+        let first = first.map(|p| p.spell.first).min();
+        let last = last.map(|p| p.spell.last).max();
+        last.zip(first).map_or(0, |(last, first)| last - first)
     }
 }
 
 #[derive(Debug, Clone)]
 struct Open {
     incident: Incident,
-    course: Course,
+    /// The percentage of lost packets, from the findings that know it.
+    lost: Course,
+    /// By how many milliseconds the replies were late. Every finding has its part here.
+    added: Course,
     /// Strength of the verdict that the place was taken from, and where its data begins.
     evidence: f64,
     judged_from: i64,
@@ -331,7 +341,8 @@ impl Open {
             incident.confidence = finding.confidence;
             incident.level = finding.level.max(known);
         }
-        if finding.kind >= incident.kind {
+        let telling = finding.kind == incident.kind && finding.hint.is_some();
+        if finding.kind > incident.kind || telling {
             incident.hint = finding.hint;
         }
         // Where the direction is not clear any more after more was lost, it is not told either.
@@ -375,13 +386,14 @@ impl Open {
             first,
             last: finding.last_bad.max(first),
         };
-        let lost = match finding.kind {
-            FaultKind::Delay | FaultKind::Dns => 0.0,
-            _ => finding.rate * 100.0,
-        };
+        // How much gets lost in a queue is only known from the losses, however long it is slow.
+        if !matches!(finding.kind, FaultKind::Delay | FaultKind::Dns) {
+            self.lost.add(spell, Some(finding.rate * 100.0));
+        }
         let added = finding.added_us.map(|us| f64::from(us) / 1000.0);
-        self.course.add(spell, lost, added);
-        (self.incident.loss_pct, self.incident.added_ms) = self.course.averages();
+        self.added.add(spell, added);
+        self.incident.loss_pct = self.lost.over(self.lost.length_with(&self.added));
+        self.incident.added_ms = self.added.while_known();
     }
 }
 
@@ -478,7 +490,7 @@ impl Tracker {
             let since = (now.mono - open.lasted.first).max(1) as f64;
             incident.loss_pct *= (open.lasted.length() as f64 / since).min(1.0);
         }
-        let pauses = open.course.pauses(Spell {
+        let pauses = open.added.pauses(Spell {
             first: now.mono - RESTLESS_MS,
             last: now.mono,
         });
@@ -707,7 +719,8 @@ impl Tracker {
                 stall_ms: None,
                 usage: None,
             },
-            course: Course::default(),
+            lost: Course::default(),
+            added: Course::default(),
             evidence: finding.evidence,
             judged_from: finding.first_bad,
             compared: 0,
@@ -834,6 +847,37 @@ mod tests {
         assert_eq!(paused, [t.progress(at(10)).unwrap()]);
         t.update(at(20), None, &[]);
         assert_eq!(t.progress(at(20)), None);
+    }
+
+    #[test]
+    fn how_much_was_lost_stays_known_while_the_line_is_only_slow() {
+        let slow = |from, to| Finding {
+            kind: FaultKind::Delay,
+            rate: 1.0,
+            added_us: Some(60_000),
+            ..finding(from, to, CABLE, 0.99)
+        };
+        let lossy = |from, to| Finding {
+            rate: 0.3,
+            added_us: Some(60_000),
+            ..finding(from, to, CABLE, 0.99)
+        };
+        let mut t = Tracker::default();
+        t.update(at(5), Some(&slow(0, 5)), &[]);
+        t.update(at(20), Some(&lossy(5, 20)), &[]);
+        // It was slow since before that, and nothing gets lost any more.
+        t.update(at(25), Some(&slow(0, 25)), &[]);
+        t.update(at(30), Some(&slow(0, 30)), &[]);
+        let incident = t.current().unwrap();
+        assert_eq!(incident.kind, FaultKind::Loss);
+        assert_eq!(incident.loss_pct.round(), 15.0);
+        assert_eq!(incident.added_ms.round(), 60.0);
+
+        // The last packet that got lost was sent after the last one that was late.
+        let mut t = Tracker::default();
+        t.update(at(30), Some(&lossy(0, 30)), &[]);
+        t.update(at(31), Some(&slow(0, 20)), &[]);
+        assert_eq!(t.current().unwrap().loss_pct.round(), 30.0);
     }
 
     #[test]
