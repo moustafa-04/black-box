@@ -216,7 +216,14 @@ function longestPause(since) {
   const times = stored(`SELECT ts FROM samples WHERE ts >= ${since} AND target IN
     (SELECT id FROM targets WHERE active = 1 AND role = 'router') ORDER BY ts`).map((r) => r.ts);
   assert(times.length > 5, `only ${times.length} measurements`);
-  return Math.max(...times.map((at, i) => at - (times[i - 1] ?? at))) / 1_000;
+  const pauses = times.map((at, i) => at - (times[i - 1] ?? at));
+  const longest = Math.max(...pauses);
+  if (longest > 1_500) {
+    const ended = times[pauses.indexOf(longest)];
+    const [{ late }] = stored(`SELECT max(late_ms) AS late FROM loads WHERE ts >= ${since}`);
+    console.log(`a pause until ${new Date(ended).toISOString()}, ${late} ms without a processor`);
+  }
+  return longest / 1_000;
 }
 
 // ---- the visit ---------------------------------------------------------------------------------

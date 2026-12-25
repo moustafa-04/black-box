@@ -9,6 +9,9 @@ use crate::schedule::Mode;
 use crate::sim::{Fault, Network, World, GAME};
 use crate::stats;
 use crate::store::{Result, Store};
+use std::collections::BTreeMap;
+use std::num::NonZero;
+use std::sync::Mutex;
 use std::thread;
 
 const SECOND_MS: i64 = 1_000;
@@ -148,20 +151,28 @@ fn load(program: &str, cpu_pct: f64, down_kbps: f64) -> Load {
 /// Fills an empty store that knows its targets with everything up to `now`.
 pub fn record(store: &mut Store, now: i64) -> Result<()> {
     let targets = store.targets()?;
-    // One after the other would take too long.
-    let worlds: Vec<Option<World>> = thread::scope(|scope| {
-        let mut acts = Vec::new();
-        for (scene, seed) in SCENES.iter().zip(1..) {
-            let (targets, begin) = (&targets, now - scene.ago * MINUTE_MS);
-            acts.push(scope.spawn(move || scene.perform(seed, targets, begin)));
-        }
-        let ends = acts.into_iter().map(|act| act.join().ok().flatten());
-        ends.collect()
+    // One after the other would take too long, but the real measurements go on meanwhile and must
+    // not wait for a processor.
+    let processors = thread::available_parallelism().map_or(1, NonZero::get);
+    let hands = processors.saturating_sub(1).clamp(1, SCENES.len());
+    let scenes = Mutex::new(SCENES.iter().zip(1..));
+    let worlds = Mutex::new(BTreeMap::new());
+    let work = || loop {
+        let next = scenes.lock().unwrap().next();
+        let Some((scene, seed)) = next else { return };
+        let world = scene.perform(seed, &targets, now - scene.ago * MINUTE_MS);
+        worlds.lock().unwrap().insert(seed, world);
+    };
+    thread::scope(|scope| {
+        let hands: Vec<_> = (0..hands).map(|_| scope.spawn(work)).collect();
+        // What fails is only missing.
+        hands.into_iter().for_each(|hand| drop(hand.join()));
     });
+    let mut worlds = worlds.into_inner().unwrap();
 
     let mut net = Network::new(0);
     let mut until = now - LENGTH_MS;
-    for ((scene, world), nth) in SCENES.iter().zip(worlds).zip(1..) {
+    for (scene, nth) in SCENES.iter().zip(1..) {
         let begin = now - scene.ago * MINUTE_MS;
         calm(store, &mut net, &targets, until, begin);
         until = begin;
@@ -173,7 +184,7 @@ pub fn record(store: &mut Store, now: i64) -> Result<()> {
                 reason,
             })));
         }
-        if let Some(world) = world {
+        if let Some(world) = worlds.remove(&nth).flatten() {
             until = world.now.wall;
             world.save_as(store, nth)?;
             if let What::Match(_) = scene.what {
