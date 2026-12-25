@@ -1,0 +1,58 @@
+# Asks Defender what it thinks of a finished installer. Nobody has signed it, and an unsigned program
+# that also looks suspicious would not even start on most PCs.
+name: Scan the installer
+
+on:
+  workflow_call:
+    inputs:
+      run:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Number of the run that built the installer
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  scan:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: installer
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          # On these machines it is as good as switched off, and excepts every folder.
+          Set-MpPreference -DisableArchiveScanning $false
+          (Get-MpPreference).ExclusionPath | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          & $defender -SignatureUpdate
+          Get-MpComputerStatus |
+            Format-List AMRunningMode, AMEngineVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+
+          function Scan($path) {
+            & $defender -Scan -ScanType 3 -File $path -DisableRemediation | Out-Host
+            $LASTEXITCODE
+          }
+          # Every scanner has to find this harmless text. In one piece it would be found here too.
+          $test = 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-' + 'ANTIVIRUS-TEST-FILE!$H+H*'
+          New-Item -ItemType Directory test | Out-Null
+          [IO.File]::WriteAllText("$PWD\test\test.com", $test)
+          if ((Scan "$PWD\test") -eq 0) { throw 'Defender does not look at all' }
+
+          $installer = (Get-Item installer\*.exe).FullName
+          7z x $installer -ounpacked | Out-Null
+          Get-ChildItem -Recurse -File unpacked | Format-Table Length, Name
+          foreach ($path in $installer, "$PWD\unpacked") {
+            if ((Scan $path) -ne 0) { throw "Defender does not like $path" }
+          }
