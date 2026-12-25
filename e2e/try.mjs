@@ -11,9 +11,11 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { networkInterfaces } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { Worker } from 'node:worker_threads';
 import { chromium } from 'playwright-core';
 import * as windows from './windows.mjs';
 
@@ -66,7 +68,7 @@ const checkIcon = (says, picture, seconds = 15) =>
 setTimeout(() => {
   console.log('This takes far too long.');
   process.exit(1);
-}, 16 * 60_000).unref();
+}, 20 * 60_000).unref();
 
 async function until(what, seconds, isTrue) {
   const end = Date.now() + seconds * 1_000;
@@ -586,14 +588,149 @@ await step('started by Windows while the taskbar is busy, it stays in the backgr
 });
 await checkIcon(`${NAME}: ممتاز`, 'icon-late.png', 40);
 
+// ---- the optional service ----------------------------------------------------------------------
+
+const SERVICE = 'BlackBoxTraffic';
+const serviceFolder = join(process.env.ProgramFiles, 'BlackBox');
+const isInstalled = () =>
+  windows.service(SERVICE) !== '' && existsSync(join(serviceFolder, 'blackbox-traffic.exe'));
+const leftNothing = () => windows.service(SERVICE) === '' && !existsSync(serviceFolder);
+
+// Windows notes these packets like all others, although they never leave this machine.
+const addresses = Object.values(networkInterfaces()).flat();
+const { address } = addresses.find((a) => a.family === 'IPv4' && !a.internal);
+const server = new Worker(new URL('server.mjs', import.meta.url), { workerData: address });
+server.unref();
+const [port] = await once(server, 'message');
+const serverAddress = `${address}:${port}`;
+
+await step('the service is offered during play, and Windows is told no', async () => {
+  windows.start(program, NAME);
+  await connect();
+  windows.startGame(GAME, [`server=${serverAddress}`]);
+  await button('ما هي؟').waitFor({ timeout: 10_000 });
+  await sleep(1_000);
+  await save('service-offered.png');
+  await button('ما هي؟').click();
+  await sleep(400);
+  await save('service-asks.png');
+  await button('تركيب الخدمة').click();
+  await page.getByText('ينتظر ويندوز موافقتك').waitFor({ timeout: 3_000 });
+  windows.refuse();
+  await page.getByText('ينتظر ويندوز موافقتك').waitFor({ state: 'detached', timeout: 20_000 });
+  await save('service-refused.png');
+  console.log(lastInLog('the service was not'));
+  await page.getByText('لم يتغير شيء').waitFor({ timeout: 1_000 });
+  assert(leftNothing());
+});
+
+await step('it is installed from the page, and finds the server of the game', async () => {
+  await kill();
+  console.log(`what the app may do without asking: ${windows.letBecomeAdministrator()}`);
+  await start();
+  await button('ما هي؟').click();
+  await button('تركيب الخدمة').click();
+  const began = Date.now();
+  await page.getByText('لا تحتاج أن تفعل شيئًا آخر').waitFor({ timeout: 40_000 });
+  console.log(`installed after ${Date.now() - began} ms`);
+  assert(isInstalled());
+  await save('service-installed.png');
+  await button(/^إغلاق$/).click();
+  await until('the service is heard', 15, async () => (await status()).listening.state === 'works');
+  await until('the server is known', 20, async () => (await status()).server !== null);
+  console.log(`the server is known after ${Date.now() - began} ms`);
+  await sleep(3_000);
+  const now = await status();
+  console.log(now.server, now.load);
+  assert.equal(now.server.address, serverAddress);
+  assert(now.server.received > 40 && now.server.sent > 40);
+  assert.equal(now.load.exact, true);
+  await waitForHeadline('ممتاز', 10);
+  await page.getByText('الطريق سليم من جهازك إلى سيرفر اللعبة').waitFor({ timeout: 3_000 });
+  await button('القياسات بالأرقام').click();
+  await sleep(400);
+  await page.locator('table').last().scrollIntoViewIfNeeded();
+  await save('service-works.png');
+});
+
+await step('a server that stands still for half a second again and again', async () => {
+  server.postMessage(true);
+  const began = Date.now();
+  await until('the way to the server is blamed', 60, async () => {
+    const { finding } = await status();
+    return finding?.kind === 'stall';
+  });
+  console.log(`"${await headline()}" after ${((Date.now() - began) / 1_000).toFixed(1)} s`);
+  await sleep(10_000);
+  const now = await status();
+  console.log(await headline(), now.finding, now.server);
+  assert.match(await headline(), /سيرفر اللعبة/);
+  assert(Math.abs(now.finding.stall_ms - 500) < 120, `${now.finding.stall_ms} ms`);
+  await save('service-stalls.png');
+  // Only the game is behind it.
+  windows.minimize(NAME);
+  await until('the small window is there', 5, () => windows.overlay());
+  await sleep(1_000);
+  windows.photograph(join(pictures, 'overlay-stalls.png'));
+  windows.restore(NAME);
+  server.postMessage(false);
+  await waitForHeadline('ممتاز', 90);
+  await waitForEvent('سيرفر اللعبة', 5);
+  console.log(await events());
+});
+
+await step('use of the machine with the service', async () => {
+  await browser.close();
+  measure('during play', ['blackbox', 'blackbox-traffic']);
+  await connect();
+});
+
+await step('it goes with the game', async () => {
+  windows.kill('Overwatch');
+  await until('nobody listens', 8, async () => (await status()).listening.state === 'off');
+  assert.equal(windows.service(SERVICE), 'Running', 'it is gone before anybody could play again');
+  await until('it ends by itself', 40, () => windows.service(SERVICE) === 'Stopped');
+  await sleep(10_000);
+  const matches = stored('SELECT * FROM matches ORDER BY start');
+  console.log(matches, stored('SELECT count(*) seconds FROM traffic'));
+  assert.equal(matches.at(-1).server, serverAddress);
+});
+
+await step('it is removed in the settings', async () => {
+  await button('الإعدادات').click();
+  await page.getByText('مركّبة، وتعمل أثناء اللعب فقط').waitFor({ timeout: 3_000 });
+  await button('خدمة توقيت الحزم').click();
+  await button('إزالة الخدمة').click();
+  await page.getByText('أُزيلت الخدمة').waitFor({ timeout: 40_000 });
+  await save('service-removed.png');
+  assert(leftNothing(), 'something was left behind');
+  await button(/^إغلاق$/).click();
+});
+
+// ---- the end -----------------------------------------------------------------------------------
+
 await step('uninstalled while it runs', async () => {
+  await browser.close();
+  windows.powershell(`Start-Process -Wait '${join(home, 'blackbox-traffic.exe')}' install`);
+  assert(isInstalled());
   // The uninstaller moves itself away first, so it returns before it is done.
   windows.run(join(home, 'uninstall.exe'), ['/S']);
   await until('the program is gone', 10, () => !existsSync(program));
   assert(isGone());
-  await sleep(1_000);
+  await until('its folder is gone', 5, () => !existsSync(home));
   assert.equal(windows.startsWithWindows(NAME), '', 'Windows would still try to start it');
   assert(existsSync(join(data, 'blackbox.db')), 'the measurements must survive an uninstall');
+  assert(isInstalled(), 'without a window nobody was asked about the service');
+});
+
+await step('uninstalled by hand, and the service with it', async () => {
+  install(installer);
+  windows.startInBackground(join(home, 'uninstall.exe'), []);
+  console.log(windows.answer('^إزالة$', join(pictures, 'uninstall.png')));
+  console.log(windows.answer('^(Yes|نعم)$', join(pictures, 'uninstall-service.png')));
+  await until('the service is gone', 30, () => windows.service(SERVICE) === '');
+  console.log(windows.answer('^إغلاق$', join(pictures, 'uninstalled.png')));
+  assert(!existsSync(program));
 });
 
 await step('its own log', () => {

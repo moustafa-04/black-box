@@ -163,6 +163,33 @@ const asUser = (program, args, wait) => `
 export const run = (program, args = []) => powershell(asUser(program, args, true));
 
 /**
+ * Makes the ordinary user one who can act as an administrator when Windows asks for that, like most
+ * people on their own PC. On this machine Windows does not wait for an answer then. Only programs
+ * that are started from now on know about it. Returns how much such a program may do without asking.
+ */
+export function letBecomeAdministrator() {
+  const answer = join(process.env.PUBLIC, 'rights.txt');
+  powershell(`Add-LocalGroupMember -SID S-1-5-32-544 -Member ${USER}`);
+  run('cmd.exe', ['/c', `whoami /groups /fo csv > ${answer}`]);
+  return readFileSync(answer, 'utf8').match(/Mandatory Label\\(\w+)/)?.[1];
+}
+
+/** Closes the question of Windows whether a program may act as an administrator, like a no. */
+export const refuse = () =>
+  powershell(`
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not ($question = Get-Process consent -ErrorAction SilentlyContinue)) {
+      if ($clock.Elapsed.TotalSeconds -gt 20) { throw 'Windows asks nothing' }
+      Start-Sleep -Milliseconds 100
+    }
+    Start-Sleep 2
+    $question | Stop-Process -Force`);
+
+/** How the service with this name is doing, or nothing if there is none. */
+export const service = (name) =>
+  powershell(`(Get-Service ${name} -ErrorAction SilentlyContinue).Status`);
+
+/**
  * The desktop of these machines runs as administrator, and Windows lets no ordinary program talk to
  * such a one, not even to show an icon. So the ordinary user gets a desktop too, a new one each time.
  */
@@ -358,6 +385,21 @@ const EYES = `${NATIVE}
   function LeftClick($thing) { Click $thing.Current.BoundingRectangle 2 4 }
   function RightClick($thing) { Click $thing.Current.BoundingRectangle 8 16 }`;
 
+/** Waits for a button in a question or an installer of Windows, and clicks it. */
+export const answer = (button, picture) =>
+  powershell(`${EYES}
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not ($found = Named '#32770' '${button}')) {
+      if ($clock.Elapsed.TotalSeconds -gt 20) {
+        throw "there is no such button among: $((Look '#32770').Current.Name -join '; ')"
+      }
+      Start-Sleep -Milliseconds 300
+    }
+    Start-Sleep -Milliseconds 500
+    (Look '#32770').Current.Name -join '; '
+    ${picture ? PHOTO(picture) : ''}
+    LeftClick $found`);
+
 /** The icon beside the clock, or behind the arrow there, where Windows puts new ones. */
 const SEEK_ICON = `${EYES}
   $places = 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'
@@ -430,7 +472,7 @@ export const usage = (names, seconds) =>
     }
     $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process
     $parts = foreach ($name in $names) {
-      $memory = $all | Where-Object Name -like "$name*" | Measure-Object -Sum WorkingSetPrivate
+      $memory = $all | Where-Object Name -match "^$name(#\\d+)?$" | Measure-Object -Sum WorkingSetPrivate
       $share = $shares | Where-Object Kind -eq $name | Measure-Object -Sum Share
       '{0}: {1:n1} MB, {2:n2}% CPU' -f $name, ($memory.Sum / 1MB), $share.Sum
     }
