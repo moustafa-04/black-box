@@ -178,7 +178,8 @@ fn at_rest(store: &Store, at: i64, devices: &[Device], faults: &[Incident]) -> R
         details: vec![text_ar::NOT_COUNTED.to_owned()],
         period,
     };
-    if let Some(gap) = store.gaps_between(at, at)?.pop() {
+    // It begins with the last thing that was measured before it.
+    if let Some(gap) = store.gaps_between(at, at + 1)?.pop() {
         let period = Period {
             start: gap.start,
             end: Some(gap.end),

@@ -93,6 +93,38 @@ pressed. It takes the first of these that fits:
 | Probably the game server | No ping was lost, but nothing came from the server for 200 ms. "غير مؤكد", because it was only once |
 | Nothing | Everything answered as usual. The app says so instead of guessing |
 
+## What was wrong in a match
+
+`crates/core/src/review.rs` counts the lags of a match and draws one conclusion. Every press of the
+key is a lag, and so is every fault that nobody marked. Failed lookups of names and losses of long
+packets only are left out, because a game needs neither.
+
+One lag alone is often unsure: a cut of a second leaves few pings to go by. But a home line usually
+has one weak spot, so the lags are judged together. The idea that most of them come from one place
+competes with the idea that they come from anywhere, and what a single lag leaves open is decided by
+the others. If more than half of the lags with a visible cause come from one place, the conclusion
+names it, with the same levels of confidence as above. Below "ثقة متوسطة" it only says which one is
+the most likely ("الأقرب"). If no place stands out, the conclusion says so instead of picking one.
+
+With the service, an interruption from 200 ms on is written down even if nobody marked it, as long
+as the pings around it show where it was. If the server alone fell silent for a moment, the page
+mentions how often, but does not count it. Without the service, a short interruption easily falls
+between two pings. In 400 pretend matches in which nobody pressed the key, the number of lags was
+exactly right in 295 with the service and in 101 without it, and mostly too low in the others.
+
+## What the timeline shows
+
+`crates/core/src/timeline.rs` reads any stretch of time in steps that fit the width of the chart.
+The line is the reply time of the public server that is usually the fastest, because that says the
+most about this line. If that one is silent, another one goes on with the line, shifted by the usual
+difference between the two. The line stops only when nothing at all comes back.
+
+A fault stands in the row of its place, or outlined in several rows if the place is unsure. If it was
+caused by a download on this PC, it stands in the row of the PC, because the line itself was fine.
+`crates/core/src/look.rs` collects what is known about a single moment. If everything answered, it
+says that the line was fine, and if a few packets got lost, it says how many and that this is not
+enough to call it a fault.
+
 ## Every rule and its tests
 
 The tests run the real engine against a simulated network in virtual time. They are in
@@ -124,6 +156,10 @@ The tests run the real engine against a simulated network in virtual time. They 
 | A line that slows down with this PC's traffic, and the program behind it | `a_line_that_slows_down_with_this_pc_is_slowed_down_by_it`, `a_download_on_this_pc_is_named` |
 | The PC itself can be the reason | `a_busy_pc_is_named`, `a_pc_that_stood_still_is_not_mistaken_for_a_bad_cable` |
 | A felt moment is kept with 30 seconds before and after it, and explained | `what_was_measured_around_a_moment_is_kept_with_it`, all of `moments.rs` |
+| Every lag of a match with its likely cause, and one clear conclusion | `one_clear_conclusion`, `doubtful_alone_but_clear_together`, `different_places_are_not_forced_into_one`, `a_conclusion_without_a_maybe_is_right`, all of `reviews.rs` |
+| Short interruptions during a match are written down without being asked | all of `waits.rs` |
+| The timeline shows faults at their place, and time without data as such | `a_fault_is_in_the_row_of_its_place_and_the_line_stops`, `an_unclear_place_takes_more_than_one_row`, `sleep_is_a_hole_and_no_outage`, `blocked_pings_are_no_outage_either`, all of `timeline.rs` |
+| Clicking any moment shows its details | `a_look_at_a_fault_shows_where_the_answers_stop`, `a_look_at_a_quiet_moment_says_so`, `a_look_at_nothing_says_why`, `the_details_of_every_event_are_about_that_event` |
 | In parallel | `waiting_for_one_target_does_not_hold_up_the_others` |
 | Raw data for 7 days, minute summaries for a year | `raw_data_lives_seven_days_and_summaries_one_year` |
 
@@ -162,6 +198,13 @@ average and of 10% after 12, in match mode after 3 and 7. A cut takes 3 seconds 
 After a minute in normal mode, 30% loss is shown as 31% on average, give or take 4, and a delay of
 90 ms as 90 ms, give or take 2. A weak trickle looks worse at first, because it is noticed when it
 happens to be at its worst: 5% loss is shown as 9% after 20 seconds and as 6% after two minutes.
+
+In 3,200 pretend matches with one to six troubles of 0.2 to 4 seconds each, 1,433 conclusions had
+high confidence and 522 medium confidence, and all of them named the place where most of the lags
+that they count came from. Of those that only say "الأقرب", 92% did. The number in a conclusion can
+still be off by one: where four of five lags came from one place, 1.1% of the lags counted with high
+and 3.1% of those counted with medium confidence came from elsewhere, and where the places were
+random, 3.8% and 8.8%.
 
 These are results on a simulated network. A real line can behave in ways the simulation does not
 know.

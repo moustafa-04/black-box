@@ -2,10 +2,11 @@
 
 use blackbox_core::day;
 use blackbox_core::diagnosis::Level;
-use blackbox_core::review;
+use blackbox_core::look::look;
 use blackbox_core::sim::targets;
 use blackbox_core::store::{Store, DAY_MS};
 use blackbox_core::timeline::{self, Absence, Lane};
+use blackbox_core::{review, text_ar};
 
 const NOW: i64 = 1_800_000_000_000;
 
@@ -44,6 +45,26 @@ fn there_is_something_of_everything() {
         assert_eq!(day.voids.len(), 2);
         // Without a break up to now.
         assert!(day.points.last().unwrap().at >= NOW - 5 * 60_000);
+    }
+}
+
+/// Whoever clicks an event or a lag wants to read about that one.
+#[test]
+fn the_details_of_every_event_are_about_that_event() {
+    let store = pretended(true);
+    let reviews = review::reviews(&store, NOW, 20).unwrap();
+    for lag in reviews.iter().flat_map(|review| &review.lags) {
+        let look = look(&store, lag.at, NOW).unwrap();
+        match lag.felt {
+            true => assert!(look.title.starts_with("لحظة لاق"), "{}", look.title),
+            false => assert_eq!(look.title, lag.text),
+        }
+    }
+    let events = text_ar::events(&store, 200).unwrap();
+    assert!(events.len() > 20, "{}", events.len());
+    for event in events {
+        let look = look(&store, event.start, NOW).unwrap();
+        assert_eq!((look.title, look.level), (event.text, event.level));
     }
 }
 

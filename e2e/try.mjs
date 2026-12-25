@@ -137,14 +137,24 @@ async function save(name) {
 }
 
 /** What the page itself is told. */
-const status = () => page.evaluate(() => window.__TAURI_INTERNALS__.invoke('status'));
+const ask = (what, how) =>
+  page.evaluate(([what, how]) => window.__TAURI_INTERNALS__.invoke(what, how), [what, how]);
+const status = () => ask('status');
 const button = (name) => page.getByRole('button', { name });
 const toggle = (name) => page.getByRole('switch', { name });
+/** The part of the page with this heading. */
+const part = (id) => page.locator(`section[aria-labelledby=${id}]`);
+/** What is said about the moment that was picked in the timeline. */
+const look = () => part('timeline').locator('.look');
+/** Text without the invisible marks around names in another script. */
+const plain = async (thing) => (await thing.innerText()).replace(/[\u2066-\u2069]/g, '');
+/** Waits until the page has stopped to scroll. */
+const calm = () => sleep(1_000);
 
 /** The two halves of a long sentence stand on lines of their own. */
 const headline = async () =>
   (await page.locator('h1').innerText()).trim().replace(/\s*\n\s*/, '، ');
-const events = () => page.locator('main li:has(.time)').allInnerTexts();
+const events = () => part('events').locator('li').allInnerTexts();
 
 async function waitForHeadline(wanted, seconds) {
   const end = Date.now() + seconds * 1_000;
@@ -254,6 +264,17 @@ if (older) {
     const [{ kept }] = stored('SELECT count(*) kept FROM samples');
     assert(known > 0 && kept >= known, `${kept} of ${known} measurements are left`);
     console.log(await events());
+    // What the older one has measured is in the timeline.
+    const [{ begun }] = stored('SELECT min(ts) begun FROM samples');
+    const now = Date.now();
+    const { points } = await ask('timeline', { from: now - 10 * 60_000, to: now, step: 1_000 });
+    console.log(
+      `${points.length} steps, the first ${Math.round((now - points[0].at) / 1_000)} s ago`,
+    );
+    assert(points[0].at < begun + 10_000, 'the timeline does not know what was before');
+    await part('timeline').scrollIntoViewIfNeeded();
+    await calm();
+    await save('upgraded.png');
     await kill();
     // From here on it is new on this machine.
     for (const end of ['', '-wal', '-shm'])
@@ -438,6 +459,58 @@ await step('match mode goes with this game too', async () => {
   await until('match mode is off', 6, async () => !(await toggle('وضع المباراة').isChecked()));
 });
 
+await step('what was played is looked at', async () => {
+  // Nobody listened to the packets of the game, so this is about the whole time.
+  await page.getByText('انتهى اللعب').waitFor({ timeout: 5_000 });
+  await save('played.png');
+  await button('التحليل').click();
+  const match = part('match');
+  await match.getByRole('heading', { name: 'آخر جلسة لعب' }).waitFor();
+  await calm();
+  console.log(await match.innerText());
+  await save('match.png');
+  // This machine stands still for a moment now and then, which counts as well.
+  assert.match(await match.locator('.big').innerText(), /^(لحظتا لاق|\d+ لحظات لاق)/);
+  assert.equal(await match.getByText('ضغطت المفتاح').count(), 2);
+
+  await match.getByRole('button', { name: 'كل الجلسات (2)' }).click();
+  await match.locator('.older button').last().click();
+  await match.getByRole('heading', { name: 'جلسة لعب سابقة' }).waitFor();
+  console.log(await match.locator('.big').innerText());
+  await match.getByRole('button', { name: 'كل الجلسات (2)' }).click();
+  await match
+    .getByRole('button', { name: /ضغطت المفتاح/ })
+    .last()
+    .click();
+  await look()
+    .getByRole('heading', { name: /لحظة لاق/ })
+    .waitFor();
+  await calm();
+  console.log(await look().innerText());
+  await save('match-lag.png');
+});
+
+await step('any moment of the timeline can be clicked', async () => {
+  await look().getByRole('button', { name: 'إغلاق' }).click();
+  await look().waitFor({ state: 'detached' });
+  const plot = page.locator('.plot');
+  await part('timeline').getByRole('button', { name: '10 دقائق' }).click();
+  await sleep(500);
+  const { width } = await plot.boundingBox();
+  await plot.click({ position: { x: width * 0.02, y: 60 } });
+  await look().waitFor();
+  console.log(await look().innerText());
+  assert.equal(await look().locator('tbody tr').count(), 4);
+  await plot.press('+');
+  await plot.press('+');
+  await calm();
+  await save('timeline.png');
+  await plot.press('Escape');
+  await look().waitFor({ state: 'detached' });
+  await part('timeline').getByRole('button', { name: '10 دقائق' }).click();
+  await page.evaluate(() => scrollTo(0, 0));
+});
+
 await step('the simulation leaves the real log alone', async () => {
   const faults = () => stored('SELECT * FROM incidents');
   const before = faults();
@@ -463,6 +536,19 @@ await step('the simulation leaves the real log alone', async () => {
       assert(windows.overlay(), 'the simulation does not show the small window');
     }
   }
+  // It has a day behind it, with matches in it.
+  await part('timeline').scrollIntoViewIfNeeded();
+  await calm();
+  await save('simulated-timeline.png');
+  const match = part('match');
+  await match.getByRole('button', { name: 'كل المباريات' }).click();
+  await match.locator('.older button').nth(1).click();
+  await sleep(300);
+  const conclusion = '5 لحظات لاق، 4 منها بين الراوتر والـMikroTik';
+  assert.equal(await plain(match.locator('.big')), conclusion);
+  await match.scrollIntoViewIfNeeded();
+  await calm();
+  await save('simulated-match.png');
   await button('إنهاء المحاكاة').click();
   await button('إنهاء المحاكاة').waitFor({ state: 'detached', timeout: 3_000 });
   await waitForHeadline('ممتاز', 5);
@@ -514,6 +600,27 @@ await step('the network cable is pulled for 25 seconds', async () => {
   await waitForEvent(outage, 2, (event) => !running(event));
   await save('plugged-in-again.png');
   console.log(await events());
+});
+
+await step('an event leads to its moment in the timeline', async () => {
+  const open = async (what) => {
+    const event = part('events').locator('li').filter({ hasText: what }).first();
+    await event.getByTitle('عرض في الخط الزمني').click();
+    await look()
+      .getByRole('heading', { name: new RegExp(what) })
+      .waitFor();
+    await calm();
+    console.log(await look().innerText());
+  };
+  const all = part('events').getByRole('button', { name: 'عرض الكل' });
+  if (await all.count()) await all.click();
+  await open('انقطاع بين جهازك والراوتر');
+  await save('timeline-outage.png');
+  await open('الجهاز كان متوقفًا');
+  assert.match(await look().innerText(), /هذه الفترة لا تُحسب عطلًا/);
+  await save('timeline-gap.png');
+  await look().getByRole('button', { name: 'إغلاق' }).click();
+  await page.evaluate(() => scrollTo(0, 0));
 });
 
 const END = 'إنهاء البرنامج وإيقاف القياس';
@@ -706,6 +813,22 @@ await step('it goes with the game', async () => {
   const matches = stored('SELECT * FROM matches ORDER BY start');
   console.log(matches, stored('SELECT count(*) seconds FROM traffic'));
   assert.equal(matches.at(-1).server, serverAddress);
+});
+
+await step('the server that stood still is what was wrong in the match', async () => {
+  const match = part('match');
+  await match.getByRole('heading', { name: 'آخر مباراة' }).waitFor({ timeout: 35_000 });
+  await match.scrollIntoViewIfNeeded();
+  await calm();
+  console.log(await match.innerText());
+  await save('match-server.png');
+  assert.match(await match.locator('.big').innerText(), /سيرفر اللعبة/);
+  await match.locator('ol button').first().click();
+  await look().waitFor();
+  await calm();
+  console.log(await look().innerText());
+  await save('match-server-lag.png');
+  await look().getByRole('button', { name: 'إغلاق' }).click();
 });
 
 await step('it is removed in the settings', async () => {

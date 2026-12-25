@@ -3,10 +3,9 @@
 A Windows app that watches a home internet connection, says where a problem is, and explains lag in
 Overwatch. Everything it measures stays on the PC.
 
-It is built in four phases. Three are done: probing, storage and diagnosis, then the main screen,
-the icon beside the clock and a simulation of faults, then match mode for Overwatch with its small
-window and its key. The timeline, a look back at each match and the report for the provider are
-still to come.
+It was built in four phases: probing, storage and diagnosis, then the main screen, the icon beside
+the clock and a simulation of faults, then match mode for Overwatch with its small window and its
+key, and last the timeline and a look back at each match.
 
 ## Layout
 
@@ -51,7 +50,8 @@ icon beside the clock shows how things are. Its three states differ in shape, no
 
 The simulation, in the settings, lets each kind of fault happen on a pretend network. What comes
 back from it goes through the same diagnosis, the same texts and the same screen as the real thing,
-but never into the real log. The real measurements go on meanwhile.
+but never into the real log. The real measurements go on meanwhile. The pretend network has a day
+behind it, with trouble of all kinds and three matches, so there is something to look back at too.
 
 ## During play
 
@@ -65,6 +65,22 @@ during a game, and tells the app the address, size and time of every packet of t
 much each program uses the network. It has the account with the fewest rights that Windows offers
 for this, takes no orders, and lets only one program at a time listen. It can be removed in the
 settings of the app or of Windows, and the uninstaller of the app offers to take it along.
+
+## Looking back
+
+The timeline shows the last 24 hours, or less while there are fewer. It can be zoomed down to two
+minutes and dragged back as far as the records go. One line shows the reply time of the nearest
+public server, and below it a row for every place on the route shows when it was in trouble. An
+outlined mark in more than one row is a single fault whose place is unsure. Hatched is time without
+data, because the PC was off or asleep, and is never counted as a fault.
+
+A click on any moment, on an event in the list or on a lag in a match shows what was known then:
+what was wrong and how sure that is, every single ping within 30 seconds of it, and what this PC
+did.
+
+After a match the page says how many moments of lag it had and where most of them came from, with
+every one of them in a list. Without the service nobody knows when a match begins and ends, so it
+says the same about the whole time that the game ran.
 
 ## What it leaves alone
 

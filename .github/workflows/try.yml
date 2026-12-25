@@ -18,8 +18,8 @@ permissions:
   contents: read
 
 env:
-  # The run that built 0.2.0, to try an upgrade. GitHub keeps what it built for 90 days.
-  OLDER: 51697869905
+  # The run that built 0.3.0, to try an upgrade. GitHub keeps what it built for 90 days.
+  OLDER: 51733660252
 
 jobs:
   try:

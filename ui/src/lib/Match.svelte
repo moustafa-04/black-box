@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { slide } from 'svelte/transition';
   import { prefersReducedMotion } from 'svelte/motion';
   import type { Lag, Review } from './api';
@@ -22,8 +23,10 @@
   let section: HTMLElement;
 
   /** Shows the latest one. */
-  export function show() {
+  export async function show() {
     start = null;
+    // What is above it can change at the same time.
+    await tick();
     bringUp(section);
   }
 
