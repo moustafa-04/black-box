@@ -1,10 +1,10 @@
-# الصندوق الأسود
+# Black Box · الصندوق الأسود
 
 **[اقرأ هذه الصفحة بالعربية](README.ar.md)**
 
 A Windows app that watches a home internet connection, says where a problem is, and explains lag in
-Overwatch. Everything it measures stays on the PC. The app speaks English and
-Arabic: it begins in the language of Windows, and the settings change it.
+Overwatch. Everything it measures stays on the PC. The app speaks English and Arabic: it begins in the
+language of Windows, and the settings change it.
 
 ![The main screen: the internet is cut, and the fault is between the router and the provider's device](docs/pictures/fault.png)
 
@@ -41,7 +41,7 @@ trademark of Blizzard Entertainment.
 
 | Folder | What it is |
 |---|---|
-| `crates/core` | Schedule, diagnosis, incidents, storage, Arabic texts and a simulated network. Knows nothing about Windows, so its tests run anywhere. |
+| `crates/core` | Schedule, diagnosis, incidents, storage, the texts in both languages and a simulated network. Knows nothing about Windows, so its tests run anywhere. |
 | `crates/platform` | Pings, name lookups, the route, the network link, sleep and the list of programs on Windows. Needs no administrator rights. |
 | `crates/overlay` | The small window over the game, the key that marks a moment, and the icon beside the clock. |
 | `crates/traffic` | The optional service that times the game's packets, and how the app talks to it. |
