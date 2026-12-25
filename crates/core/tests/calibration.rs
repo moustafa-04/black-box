@@ -18,8 +18,8 @@ const PLACES: [Segment; 3] = [
 /// per second, a cut of a second or two rarely does.
 fn faults(place: Segment) -> [(&'static str, Fault, f64, [f64; 2]); 10] {
     [
-        ("cut 1 s", Fault::Cut(place), 1.0, [0.30, 0.80]),
-        ("cut 2 s", Fault::Cut(place), 2.0, [0.30, 0.99]),
+        ("cut 1 s", Fault::Cut(place), 1.0, [0.10, 0.75]),
+        ("cut 2 s", Fault::Cut(place), 2.0, [0.40, 0.98]),
         ("cut 5 s", Fault::Cut(place), 5.0, [0.99, 0.99]),
         ("cut 30 s", Fault::Cut(place), 30.0, [0.99, 0.99]),
         (
@@ -120,7 +120,8 @@ fn score(setting: Setting, seeds: std::ops::Range<u64>) -> Table {
                 let now = world.now;
                 world.engine.set_mode(now, mode);
                 world.play(heard.then_some(GAME));
-                world.run(90.0);
+                // A short fault meets more pings at some times than at others.
+                world.run(90.0 + seed as f64 * 0.77);
                 world.run_with(fault, seconds);
                 world.run(20.0);
 

@@ -17,6 +17,11 @@ probability of the best one is the confidence that the user sees:
 | ثقة متوسطة | 94% and at least 3 bad results |
 | غير مؤكد | anything less |
 
+Every line loses a packet now and then. A line is healthy as long as it loses no more than one
+packet in 200, and no more than 3 in 100 replies are late, and any rate up to that is as likely as
+any other. A fault is any rate above it. So a device that is a little late at times, as it always
+is, does not add up to a fault however long it is watched.
+
 Nothing is said before at least 3 bad results, 100 ms apart. Until it is 95% certain that there is
 a fault at all, the headline itself is "غير مؤكد". Windows from 6 seconds to 15 minutes are judged
 side by side, so a short cut and a weak trickle are both found. Where a cut of a second was shows
@@ -28,6 +33,12 @@ expect of it while something else is wrong: a server that skipped every tenth pi
 turn a weak cable into the provider's fault, and one that is down for the evening does not hide
 trouble with the game. One public server alone is never called a fault of the line, because the other
 one shows that the line is fine.
+
+Some lines have a beat: once a second, say, everything is kept back for a moment. Pings that keep
+time as well would meet it again and again on the way to one server and never on the way to the
+next, which looks like trouble with the first one. So the pings do not keep time. They follow each
+other a little more slowly for 6 seconds and then a little faster, which moves them through a whole
+second and back, and a beat meets everybody equally often (`crates/core/src/schedule.rs`).
 
 Faults move. A router that restarts first answers nothing, then it answers while everything behind
 it still does not. So the results of a running fault are also compared with the idea of two faults
@@ -47,14 +58,15 @@ it began. The log keeps the average over all of it, not the worst moment.
 
 Even a weak line lets many packets through in a row now and then. So a fault only counts as gone
 after a run of good packets that a line as bad as that shows once in ten thousand times. In normal
-mode this takes about 3 seconds after a cut, 5 after 40% loss and 20 after 10%, in match mode 1, 2
-and 9.
+mode this takes about 3 seconds after a cut, 6 after 40% loss and 22 after 10%, in match mode 1, 3
+and 10.
 
 A fault that has stopped may be back a moment later. So the window first says that it has just gone,
 and calls the line fine only after 10 quiet seconds. A fault that returns within that time is still
-the same incident. For the next minute the window keeps to one sentence about it, "النت يتقطع" where
-nothing got through at times, instead of changing with every pause. The pauses count in the share of
-lost packets, in the window as in the log, but not in the added milliseconds.
+the same incident. For the next minute the window keeps to one sentence about it instead of changing
+with every pause. That is "النت يتقطع" if nothing got through at times in the last five minutes. The
+pauses count in the share of lost packets, in the window as in the log, but not in the added
+milliseconds.
 
 A line that loses one packet in a hundred looks fine for minutes at times. The log must not tell of
 that twice. So a closed incident goes on if what gets lost later only means something together with
@@ -89,7 +101,10 @@ way and which address, never what is inside. `crates/core/src/stream.rs` makes f
 
 A server that does not answer pings is not lag. The app looks for the last device before it that
 does, and uses only its reply times, never its losses, because such a device drops pings as it
-likes.
+likes. It also answers late when it is busy, while it passes on the packets of the game in time. So
+three of its answers in a row make one result, which is as late as the quickest of them. Even if
+all of them are late, the device itself may have become slow. So a delay that only this device shows
+is never told with more than medium confidence.
 
 ## Why it lagged at that moment
 
@@ -104,6 +119,10 @@ pressed. It takes the first of these that fits:
 | A place on the line | The same diagnosis as in the window, over those seconds, or a known fault that was going on |
 | Probably the game server | No ping was lost, but nothing came from the server for 200 ms. "غير مؤكد", because it was only once |
 | Nothing | Everything answered as usual. The app says so instead of guessing |
+
+What came right after the key still helps to find the place of a fault that went on. But there may
+have been trouble twice around that time, in different places. Then the one that was seen from 10
+seconds before the key until one second after it is meant, even if there is more to see of the other.
 
 ## What was wrong in a match
 
@@ -122,7 +141,7 @@ With the service, an interruption from 200 ms on is written down even if nobody 
 as the pings around it show where it was. If the server alone fell silent for a moment, the page
 mentions how often, but does not count it. Without the service, a short interruption easily falls
 between two pings. In 400 pretend matches in which nobody pressed the key, the number of lags was
-exactly right in 299 with the service and in 101 without it, and mostly too low in the others.
+exactly right in 308 with the service and in 89 without it, and mostly too low in the others.
 
 ## What the timeline shows
 
@@ -164,12 +183,15 @@ The tests run the real engine against a simulated network in virtual time. They 
 | Match mode: 4 per second near, 2 per second far | `match_mode_probes_the_near_path_four_times_and_the_internet_twice` |
 | Match mode comes and goes with the game | `match_mode_comes_and_goes_with_the_game` |
 | The game server is found in the game's own traffic | `the_server_is_found_and_the_match_is_noted`, `people_talking_are_not_a_match`, `one_match_follows_the_other` |
-| A server that does not answer pings is measured through its neighbour | `the_last_device_that_answers_stands_in_for_a_silent_server`, `the_last_device_before_the_server_only_tells_the_delay` |
+| A server that does not answer pings is measured through its neighbour | `the_last_device_that_answers_stands_in_for_a_silent_server`, `the_last_device_before_the_server_only_tells_the_delay`, `a_slower_way_to_the_game_is_still_told_by_its_neighbour` |
+| That neighbour can be busy without any lag | `a_router_that_is_busy_at_times_does_not_slow_down_the_game`, `a_router_that_is_busy_at_times_is_not_what_was_felt` |
+| Something that happens on the line once a second is no fault of one place | `a_beat_of_the_line_is_not_taken_for_a_fault`, `a_beat_meets_every_target_equally_often` |
 | Stalls in what arrives are evidence of lag | `a_server_that_stops_again_and_again_is_named`, `an_outage_between_two_pings_is_seen_by_the_stream`, `short_waits_alone_are_nothing`, `a_game_that_hangs_is_not_the_servers_fault` |
 | Upload is told from download, or left open | `the_direction_that_loses_packets_is_named`, `the_lost_direction_is_told_right_or_not_at_all` |
 | A line that slows down with this PC's traffic, and the program behind it | `a_line_that_slows_down_with_this_pc_is_slowed_down_by_it`, `a_download_on_this_pc_is_named` |
 | The PC itself can be the reason | `a_busy_pc_is_named`, `a_pc_that_stood_still_is_not_mistaken_for_a_bad_cable` |
 | A felt moment is kept with 30 seconds before and after it, and explained | `what_was_measured_around_a_moment_is_kept_with_it`, all of `moments.rs` |
+| Of two troubles, the one at the time of the key is meant | `what_goes_wrong_later_is_not_what_was_felt`, `nor_is_it_what_went_wrong_some_time_before`, `a_later_outage_does_not_make_an_outage_of_what_was_felt` |
 | Every lag of a match with its likely cause, and one clear conclusion | `one_clear_conclusion`, `doubtful_alone_but_clear_together`, `different_places_are_not_forced_into_one`, `a_conclusion_without_a_maybe_is_right`, all of `reviews.rs` |
 | Short interruptions during a match are written down without being asked | all of `waits.rs` |
 | The timeline shows faults at their place, and time without data as such | `a_fault_is_in_the_row_of_its_place_and_the_line_stops`, `an_unclear_place_takes_more_than_one_row`, `sleep_is_a_hole_and_no_outage`, `blocked_pings_are_no_outage_either`, all of `timeline.rs` |
@@ -184,46 +206,48 @@ place was named, how often the place was left open, and how often a wrong one wa
 
 | Fault | Right, normal mode | Right, match mode |
 |---|---|---|
-| Cut for 1 s | 33% | 83% |
-| Cut for 2 s | 33% | 100% |
+| Cut for 1 s | 21% | 84% |
+| Cut for 2 s | 49% | 100% |
 | Cut for 5 or 30 s | 100% | 100% |
 | 40 or 100 ms slower | 100% | 100% |
 | 30% loss for 1 min | 99% | 100% |
-| 10% loss for 2 min | 97% | 99% |
-| 5% loss for 3 min | 85% | 99% |
-| 2% loss for 10 min | 70% | 97% |
+| 10% loss for 2 min | 98% | 100% |
+| 5% loss for 3 min | 82% | 99% |
+| 2% loss for 10 min | 79% | 97% |
 
 The rest was left open or not noticed at all, but almost never put in a wrong place. One ping per
 second is too few to place a cut of a second or two, so only match mode can do that. "High
-confidence" named a wrong place in 5 of about 1,110 incidents in normal mode and in 1 of about
+confidence" named a wrong place in 2 of about 1,090 incidents in normal mode and in none of about
 1,380 in match mode. The test fails if that share ever exceeds 1%. Four simulated days on a healthy
 line with a stray loss in every thousand packets raise no alarm.
 
 A public server that neglects 5% of the pings, or all of them, changes little as long as there is
-another one and the game to compare it with. In match mode the right place was named in 99% and 98%
-of the same faults, and a wrong one with high confidence in 4 of about 2,740 incidents.
+another one and the game to compare it with. In match mode the right place was named in 98% of the
+same faults either way, and a wrong one with high confidence in 3 of about 2,730 incidents.
 
 With the service listening, 432 runs with 5 to 40% loss in one direction or both never named the
-wrong one. Lost upload was named in all 144, lost download in 118 of 144, and the rest was left
+wrong one. Lost upload was named in 142 of 144, lost download in 119 of 144, and the rest was left
 open.
 
-An outage of a minute is recorded as 59 to 61 seconds on average, whether the line was fine around
-it, slow, or losing up to 60% of the packets. The worst single result was 10 seconds off. On a line
-that loses 80% anyway, every fourth outage of a minute does not stand out and counts as part of that.
+An outage of a minute is recorded as 58 to 61 seconds on average, whether the line was fine around
+it, slow, or losing up to 60% of the packets. The worst single result was 7 seconds off, and one of
+360 outages did not stand out from a line that lost 60% anyway. On a line that loses 80%, every
+tenth one does not, and counts as part of that.
 
-A weak line takes time to notice. In normal mode, the window speaks of 30% loss after 5 seconds on
-average and of 10% after 11, in match mode after 3 and 6. A cut takes 3 seconds at most.
+A weak line takes time to notice. In normal mode, the window speaks of 30% loss after 6 seconds on
+average and of 10% after 13, in match mode after 3 and 6. A cut of three seconds or more is noticed
+within 3 seconds.
 
-After a minute in normal mode, 30% loss is shown as 31% on average, give or take 3, and a delay of
+After a minute in normal mode, 30% loss is shown as 30% on average, give or take 3, and a delay of
 90 ms as 90 ms, give or take 3. A weak trickle looks worse at first, because it is noticed when it
-happens to be at its worst: 5% loss is shown as 8% after 20 seconds and as 5.5% after two minutes.
+happens to be at its worst: 5% loss is shown as 9% after 20 seconds and as 5% after two minutes.
 
-In 3,200 pretend matches with one to six troubles of 0.2 to 4 seconds each, 1,475 conclusions had
-high confidence and 542 medium confidence, and all of them named the place where most of the lags
-that they count came from. Of those that only say "الأقرب", 91% did. The number in a conclusion can
-still be off by one: where four of five lags came from one place, 1.0% of the lags counted with high
-and 3.8% of those counted with medium confidence came from elsewhere, and where the places were
-random, 4.8% and 7.2%.
+In 3,200 pretend matches with one to six troubles of 0.2 to 4 seconds each, 1,477 conclusions had
+high confidence and 599 medium confidence. All but two of these named the place where most of the
+lags that they count came from. Of those that only say "الأقرب", 87% did. The number in a conclusion
+can still be off by one: where four of five lags came from one place, 0.6% of the lags counted with
+high and 2.3% of those counted with medium confidence came from elsewhere, and where the places were
+random, 5.3% and 7.9%.
 
 These are results on a simulated network. A real line can behave in ways the simulation does not
 know.

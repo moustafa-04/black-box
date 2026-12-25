@@ -837,7 +837,7 @@ impl<'a> Search<'a> {
     /// A line that is weak, dies and comes back weak has three faults in a row, all in one place.
     /// Returns the end of the first one that is still in the results after `floor`.
     fn edge_of_silence(&self, floor: i64) -> Option<i64> {
-        let dead = self.silence(floor, DEAD_MS)?;
+        let dead = self.silence(floor, self.horizon, DEAD_MS)?;
         if dead.first - 1 > floor {
             return Some(dead.first - 1);
         }
@@ -1048,7 +1048,7 @@ impl<'a> Search<'a> {
         let mut best: Option<(f64, f64, i64, i64, Posterior)> = None;
         for start in starts {
             let distant = match start - felt {
-                late if late > 1_000 => TOO_LATE,
+                late if late > AT_ONCE_MS => TOO_LATE,
                 early if early < -REACTION_MS => LONG_AGO,
                 _ => 0.0,
             };
@@ -1096,7 +1096,9 @@ impl<'a> Search<'a> {
         if (bad as usize) < self.rules.min_bad {
             return None;
         }
-        let dead = self.silence(start - 1, OUTAGE_MS);
+        // An outage that only followed is not what was felt.
+        let by = end.min(start.max(felt) + AT_ONCE_MS);
+        let dead = self.silence(start - 1, by, OUTAGE_MS);
         let fault = match kind {
             _ if kind != Kind::LargeLoss && dead.is_some() => FaultKind::Outage,
             _ if place.is_stream_alone() => FaultKind::Stall,
@@ -1173,8 +1175,9 @@ impl<'a> Search<'a> {
         crate::stats::median(&mut added)
     }
 
-    /// The latest spell of at least `length` since `from` in which no comparison server answered.
-    fn silence(&self, from: i64, length: i64) -> Option<Silence> {
+    /// The latest spell of at least `length` after `from` in which no comparison server answered,
+    /// of those that began by `by`.
+    fn silence(&self, from: i64, by: i64, length: i64) -> Option<Silence> {
         let leaves: Vec<&Window> = self
             .leaves
             .iter()
@@ -1205,7 +1208,7 @@ impl<'a> Search<'a> {
                 let first = lost.iter().map(|l| l.0).min();
                 let last = lost.iter().map(|l| l.1).max();
                 if let (Some(first), Some(last)) = (first, last) {
-                    if lost.len() == leaves.len() && until - first >= length {
+                    if lost.len() == leaves.len() && first <= by && until - first >= length {
                         return Some(Silence { first, last, ended });
                     }
                 }
@@ -1287,6 +1290,9 @@ impl<'a> Search<'a> {
 const SPELLS_MS: [i64; 6] = [400, 1_000, 2_500, 6_000, 15_000, 60_000];
 /// Whoever feels something says so within this time.
 const REACTION_MS: i64 = 10_000;
+/// What begins this long afterwards may still be what was felt. The first packets that it hit may
+/// not have been pings.
+const AT_ONCE_MS: i64 = 1_000;
 /// How much less likely, as a logarithm, trouble is meant that is further back than that, or that
 /// only began afterwards.
 const LONG_AGO: f64 = 1.5;
@@ -1295,11 +1301,24 @@ const TOO_LATE: f64 = 2.5;
 /// Explains what was felt at `felt`, from what was sent after `from` and up to `to`. It takes less
 /// than `judge` to be convinced, because there was a reason to ask.
 pub fn look_back(witnesses: &Witnesses, from: i64, felt: i64, to: i64) -> Option<Finding> {
-    let search = Search::new(witnesses, to, ASKED)?;
-    [Kind::Loss, Kind::Late, Kind::Trouble, Kind::LargeLoss]
-        .into_iter()
-        .filter_map(|kind| search.spell(kind, from, felt))
-        .max_by(|a, b| a.evidence.total_cmp(&b.evidence))
+    let clearest = |from: i64, to: i64| {
+        let search = Search::new(witnesses, to, ASKED)?;
+        [Kind::Loss, Kind::Late, Kind::Trouble, Kind::LargeLoss]
+            .into_iter()
+            .filter_map(|kind| search.spell(kind, from, felt))
+            .max_by(|a, b| a.evidence.total_cmp(&b.evidence))
+    };
+    let clear = clearest(from, to)?;
+    // There may have been two troubles. Then the one at the time of the key is meant, even if
+    // there is more to see of the other one. What looks like one that went on needs more proof.
+    let close = clearest(from.max(felt - REACTION_MS), to.min(felt + AT_ONCE_MS));
+    let apart = |f: &Finding| clear.first_bad > f.last_bad || clear.last_bad < f.first_bad;
+    let enough = |f: &Finding| match apart(f) {
+        true => f.level > Level::Low,
+        false => f.level == Level::High,
+    };
+    let another = |f: &Finding| f.segments != clear.segments && enough(f);
+    close.filter(another).or(Some(clear))
 }
 
 /// Whether trouble of this kind whose first and last bad packets were sent then has stopped. So many
@@ -1395,7 +1414,7 @@ pub fn judge(witnesses: &Witnesses, horizon: i64, floor: i64) -> Verdict {
         }
         if finding.kind == FaultKind::Loss {
             // The silence may have begun with a fault somewhere else, so it counts from the floor.
-            let silence = search.silence(verdict.floor, OUTAGE_MS);
+            let silence = search.silence(verdict.floor, horizon, OUTAGE_MS);
             if let Some(silence) = silence.filter(|s| !s.ended) {
                 finding.kind = FaultKind::Outage;
                 finding.hint = Some(Hint::Cut);

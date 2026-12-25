@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "blackbox-core",
  "blackbox-overlay",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "rusqlite",
  "serde",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox-overlay"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "ab_glyph_rasterizer",
  "blackbox-core",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox-platform"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "blackbox-core",
  "blackbox-traffic",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox-traffic"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "static_vcruntime",
  "tauri-winres",

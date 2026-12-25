@@ -357,3 +357,56 @@ fn trouble_that_was_over_long_before_is_not_meant() {
         assert_eq!(said.cause, Cause::Nothing, "{said:#?}");
     }
 }
+
+/// Trouble is not what was felt only because there is more to see of it.
+#[test]
+fn what_goes_wrong_later_is_not_what_was_felt() {
+    let felt_ones = [
+        (Segment::Game, Fault::Delay(Segment::Game, 90.0)),
+        (Segment::Provider, Fault::Cut(Segment::Provider)),
+    ];
+    for (seed, (wanted, fault)) in (0..12).zip(felt_ones.into_iter().cycle()) {
+        let mut world = playing(seed, targets(false, true));
+        world.run_with(fault, 3.0);
+        world.run(1.0);
+        let at = world.now.wall;
+        world.mark();
+        world.run(15.0);
+        world.run_with(Fault::Cut(Segment::PcRouter), 4.0);
+        world.run(20.0);
+        let said = world.moments[&at].verdict.clone().unwrap();
+        assert_eq!(place(&said), [wanted], "{seed}: {said:#?}");
+    }
+}
+
+#[test]
+fn nor_is_it_what_went_wrong_some_time_before() {
+    for seed in 0..12 {
+        let mut world = playing(seed, targets(false, true));
+        world.run_with(Fault::Cut(Segment::PcRouter), 4.0);
+        world.run(8.0);
+        world.run_with(Fault::Delay(Segment::Game, 90.0), 3.0);
+        world.run(1.0);
+        let said = felt(&mut world);
+        assert_eq!(place(&said), [Segment::Game], "{seed}: {said:#?}");
+    }
+}
+
+#[test]
+fn a_later_outage_does_not_make_an_outage_of_what_was_felt() {
+    for seed in 0..12 {
+        let mut world = playing(seed, targets(false, true));
+        world.run_with(Fault::Loss(Segment::Provider, 0.5), 9.0);
+        world.run(1.0);
+        let at = world.now.wall;
+        world.mark();
+        world.run(12.0);
+        world.run_with(Fault::Cut(Segment::Provider), 2.4);
+        world.run(20.0);
+        let said = world.moments[&at].verdict.clone().unwrap();
+        assert!(
+            matches!(&said.cause, Cause::Line { kind: FaultKind::Loss, segments, .. } if segments[..] == [Segment::Provider]),
+            "{seed}: {said:#?}"
+        );
+    }
+}
