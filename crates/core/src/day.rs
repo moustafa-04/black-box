@@ -196,7 +196,8 @@ impl Scene {
         let mut world = World::at(seed, targets.to_vec(), begin);
         for target in targets {
             // Otherwise the first slow minutes would look usual.
-            let mut calm = || world.net.ping(target.role, target.address, false);
+            let now = world.now.mono;
+            let mut calm = || world.net.ping(target.role, target.address, false, now);
             let mut calm: Vec<u32> = (0..99).filter_map(|_| calm()).collect();
             let usual = stats::median(&mut calm);
             let medians = usual.into_iter().cycle().take(KNOWN_MINUTES);
@@ -228,7 +229,7 @@ fn calm(store: &mut Store, net: &mut Network, targets: &[Target], from: i64, to:
     let mut ts = from;
     while ts < to {
         for target in targets {
-            let rtt_us = net.ping(target.role, target.address, false);
+            let rtt_us = net.ping(target.role, target.address, false, ts);
             let rtt_us = rtt_us.filter(|_| target.answers_ping);
             store.apply(Effect::Store(Record::Sample(Sample {
                 ts,

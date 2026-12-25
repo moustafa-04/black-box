@@ -6,7 +6,7 @@ use crate::model::{Now, Role};
 use crate::pc::{self, History, Load, Part, Usage};
 use crate::stats;
 use crate::stream::{Direction, Stream, FELT_MS};
-use crate::window::Shows;
+use crate::window::{Shows, ANSWERS_IN_ONE};
 use serde::{Deserialize, Serialize};
 
 /// Everything measured this long before and after a moment is kept with it.
@@ -274,11 +274,18 @@ fn facts(evidence: &Evidence, from: i64, to: i64) -> Facts {
     // Of the public servers, the nearest one gives the ping everywhere else as well.
     let nearest = far_end(stations, |_| true).min_by_key(|s| s.baseline_us);
     if let Some(station) = nearest {
-        let pings = pings(station);
-        let replies = || pings.iter().filter_map(|e| e.rtt_us);
+        let pings = pings(station).into_iter();
+        let replies: Vec<u32> = pings.filter_map(|e| e.rtt_us).collect();
+        let together = match station.shows {
+            Shows::Delay => ANSWERS_IN_ONE,
+            _ => 1,
+        };
+        let reached = replies
+            .windows(together)
+            .filter_map(|some| some.iter().min());
         facts.usual_ms = station.baseline_us.map(ms);
-        facts.worst_ms = replies().max().map(ms);
-        facts.jitter_ms = stats::jitter(replies()).map(ms);
+        facts.worst_ms = reached.max().copied().map(ms);
+        facts.jitter_ms = stats::jitter(replies.iter().copied()).map(ms);
     }
     facts
 }

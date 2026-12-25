@@ -1,4 +1,4 @@
-//! How often each target is probed, and how the probes are spread inside a second.
+//! How often each target is probed, and how the probes are spread.
 
 use crate::model::Role;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,24 @@ impl Mode {
     }
 }
 
-/// First send offset for each target.
+/// The probes follow a pattern that repeats after this long.
+const CYCLE: i64 = 1_000;
+
+/// When a probe is sent that has its turn so many milliseconds after the beginning.
+///
+/// Some lines have a beat: once a second, say, everything is kept back for a moment. Probes that
+/// keep time as well meet it again and again while those to the next target never do, which looks
+/// like a fault of the first one. So the probes take a little longer for some seconds, until they
+/// have moved through a whole cycle, and then a little less until they are back. That way every
+/// target is asked equally often at each point of the beat, and as often as it should be.
+pub fn sent_after(turn: i64) -> i64 {
+    // No multiple of anything, so that they come by at other points every time.
+    const THROUGH: i64 = 6_191;
+    let at = turn.rem_euclid(2 * THROUGH);
+    turn + at.min(2 * THROUGH - at) * CYCLE / THROUGH
+}
+
+/// First turn of each target.
 ///
 /// Every probe to a far target also crosses the near part of the path. Spreading the probes
 /// evenly therefore samples the shared links several times more often than one burst per second
@@ -59,7 +76,6 @@ pub fn stagger(periods: &[i64]) -> Vec<i64> {
         return (0..n).map(|i| i * first / n).collect();
     }
 
-    const CYCLE: i64 = 1_000;
     let mut order: Vec<usize> = (0..periods.len()).collect();
     order.sort_by_key(|i| periods[*i]);
 
@@ -123,6 +139,36 @@ mod tests {
         assert!(smallest_gap(&[250, 250, 500, 500, 500]) >= 60);
         // The same with a visible intermediate router.
         assert!(smallest_gap(&[250, 250, 250, 500, 500, 500]) >= 30);
+    }
+
+    #[test]
+    fn probes_keep_their_order_and_almost_their_distance() {
+        let at: Vec<i64> = (0..10_000).map(|i| sent_after(i * 50)).collect();
+        for pair in at.windows(2) {
+            assert!((41..=59).contains(&(pair[1] - pair[0])), "{pair:?}");
+        }
+        // They never get further away from their turns than one cycle.
+        let behind = at.iter().zip(0..).map(|(at, i)| at - i * 50);
+        assert!(behind.clone().min() == Some(0) && behind.max() <= Some(CYCLE));
+    }
+
+    #[test]
+    fn a_beat_meets_every_target_equally_often() {
+        // It keeps everything back during this share of the time.
+        const HELD: f64 = 0.05;
+        for beat in [500.0, 999.2, 1_000.0, 1_002.0, 1_014.0, 2_000.0, 5_000.0] {
+            for periods in [&[1_000; 4][..], &[250, 250, 500, 500, 500]] {
+                for (period, turn) in periods.iter().zip(stagger(periods)) {
+                    let sent = (0..600_000 / period).map(|i| sent_after(turn + i * period) as f64);
+                    let phases: Vec<f64> = sent.map(|at| at / beat % 1.0).collect();
+                    for begins in [0.0, 0.2, 0.4, 0.6, 0.8] {
+                        let held = |phase: &&f64| (begins..begins + HELD).contains(*phase);
+                        let met = phases.iter().filter(held).count() as f64 / phases.len() as f64;
+                        assert!((met - HELD).abs() < 0.015, "{beat} {period} {begins} {met}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::route::CLOUDFLARE;
 use crate::schedule::{self, Mode};
 use crate::stream::{Direction, Packet, Second, ServerView, Stream};
 use crate::waits::Waits;
-use crate::window::{Entry, Figures, Kind, Shows, Window};
+use crate::window::{Entry, Figures, Kind, Shows, Window, ANSWERS_IN_ONE};
 use serde::Serialize;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
@@ -215,11 +215,15 @@ struct StationState {
     window: Window,
     baseline: Baseline,
     period: i64,
+    /// Its next turn, and when that is due.
+    turn: i64,
     next_due: i64,
     count: u32,
     silent: bool,
     replied: bool,
     lost_in_row: u32,
+    /// Whether the answers were late that together are not one result yet.
+    unfinished: Vec<bool>,
     /// How many of those were lost while devices behind this one answered.
     ignored: u32,
     /// When the latest packet that got an answer was sent.
@@ -238,10 +242,12 @@ impl StationState {
             window: Window::default(),
             baseline: Baseline::default(),
             period: 0,
+            turn: 0,
             next_due: 0,
             count: 0,
             replied: false,
             lost_in_row: 0,
+            unfinished: Vec::new(),
             ignored: 0,
             answered_at: i64::MIN,
             large: Large::Untested { tries: 0 },
@@ -313,6 +319,8 @@ pub struct Engine {
     floor: i64,
     next_token: u64,
     inflight: Vec<InFlight>,
+    /// When the pattern of the probes began.
+    pattern_since: i64,
     next_eval: i64,
     next_minute: i64,
     dns: Dns,
@@ -360,6 +368,7 @@ impl Engine {
             floor: now.mono - 1,
             next_token: 1,
             inflight: Vec::new(),
+            pattern_since: now.mono,
             next_eval: now.mono,
             next_minute: now.mono + 60_000,
             dns: Dns::default(),
@@ -862,11 +871,13 @@ impl Engine {
             .iter()
             .map(|s| mode.period_ms(s.target.role))
             .collect();
-        let offsets = schedule::stagger(&periods);
-        for ((s, period), offset) in self.stations.iter_mut().zip(periods).zip(offsets) {
+        let turns = schedule::stagger(&periods);
+        for ((s, period), turn) in self.stations.iter_mut().zip(periods).zip(turns) {
             s.period = period;
-            s.next_due = now.mono + offset;
+            s.turn = turn;
+            s.next_due = now.mono + schedule::sent_after(turn);
         }
+        self.pattern_since = now.mono;
         self.next_eval = now.mono;
     }
 
@@ -876,10 +887,10 @@ impl Engine {
             if now.mono < s.next_due {
                 continue;
             }
-            s.next_due += s.period;
-            if s.next_due <= now.mono {
-                // Too late for the missed ones. Sending them in a burst would measure nothing.
-                s.next_due = now.mono + s.period;
+            // It may be too late for some. Sending them in a burst would measure nothing.
+            while s.next_due <= now.mono {
+                s.turn += s.period;
+                s.next_due = self.pattern_since + schedule::sent_after(s.turn);
             }
             s.count = s.count.wrapping_add(1);
             // The offset keeps the large packets of different targets apart.
@@ -993,7 +1004,16 @@ impl Engine {
             return;
         }
         let usual = s.baseline.value();
-        let late = matches!((rtt_us, usual), (Some(rtt), Some(b)) if rtt > b + margin);
+        let mut late = matches!((rtt_us, usual), (Some(rtt), Some(b)) if rtt > b + margin);
+        let mut shows = s.shows;
+        if shows == Shows::Delay {
+            s.unfinished.push(late);
+            late = s.unfinished.iter().all(|late| *late);
+            match s.unfinished.len() {
+                ANSWERS_IN_ONE.. => s.unfinished.clear(),
+                _ => shows = Shows::Nothing,
+            }
+        }
         if let (Some(rtt), false) = (rtt_us, probe.large) {
             s.baseline.push_sample(rtt);
         }
@@ -1002,7 +1022,7 @@ impl Engine {
             rtt_us,
             late,
             large: probe.large,
-            shows: s.shows,
+            shows,
         });
         out.push(Effect::Store(Record::Sample(Sample {
             ts: probe.sent.wall,

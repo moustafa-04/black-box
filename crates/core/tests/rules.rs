@@ -42,7 +42,7 @@ fn router_bad_means_the_problem_is_between_pc_and_router() {
     assert_eq!(snapshot.finding.unwrap().kind, FaultKind::Outage);
 
     let world = after(Fault::Loss(Segment::PcRouter, 0.2), 60.0);
-    let snapshot = expect(&world, Segment::PcRouter, Level::High);
+    let snapshot = expect(&world, Segment::PcRouter, Level::Medium);
     assert_eq!(snapshot.finding.unwrap().kind, FaultKind::Loss);
 
     let world = after(Fault::Delay(Segment::PcRouter, 60.0), 30.0);

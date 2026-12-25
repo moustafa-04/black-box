@@ -28,7 +28,14 @@ pub enum Shows {
     Arrival,
     /// How long it took, but not whether anything gets lost.
     Delay,
+    /// Nothing that could be told from this one alone.
+    Nothing,
 }
+
+/// A device that shows only the delay answers when it has nothing better to do, and passes on
+/// everything else in time all the while. So this many of its answers make one result, which is as
+/// late as the quickest of them.
+pub const ANSWERS_IN_ONE: usize = 3;
 
 /// The kinds of trouble that are located separately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +56,10 @@ impl Kind {
             Kind::Loss => (!entry.large && shows(Shows::Arrival)).then_some(lost),
             Kind::Late => (!entry.large && shows(Shows::Delay) && !lost).then_some(entry.late),
             Kind::LargeLoss => (entry.large && shows(Shows::Arrival)).then_some(lost),
-            Kind::Trouble => (!entry.large).then_some(lost || entry.late),
+            Kind::Trouble => {
+                let tells = !entry.large && entry.shows != Shows::Nothing;
+                tells.then_some(lost || entry.late)
+            }
         }
     }
 }

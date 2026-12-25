@@ -601,10 +601,12 @@ fn voids(
 
 /// The times that these steps cover without a pause worth mentioning.
 fn runs(points: &[Point], step: i64) -> Vec<(i64, i64)> {
+    // In short steps, some have to do without a ping.
+    let pause = step.clamp(3_000, 5_000);
     let mut runs: Vec<(i64, i64)> = Vec::new();
     for point in points {
         match runs.last_mut() {
-            Some(run) if point.at - run.1 <= step.min(5_000) => run.1 = point.at + step,
+            Some(run) if point.at - run.1 <= pause => run.1 = point.at + step,
             _ => runs.push((point.at, point.at + step)),
         }
     }

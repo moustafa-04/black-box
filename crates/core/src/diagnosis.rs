@@ -13,7 +13,7 @@
 //!   acquit. If they alone falter, the game server or its route is to blame.
 
 use crate::model::{Role, TargetId};
-use crate::stats::{ln_add, ln_rare, ln_unknown};
+use crate::stats::{ln_add, ln_frequent, ln_rare, ln_unknown};
 use crate::stream::Compared;
 use crate::window::{Counts, Kind, Shows, Window};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,10 @@ const LAZY_DEVICE: f64 = 0.02;
 /// more or less than that.
 const STILL_LAZY: f64 = 0.85;
 const LAZY_ANEW: f64 = 0.1;
+/// How likely it is the device before a silent game server that has become slow to answer, against
+/// everything on the way to the server having become slow. That may last, and nobody could tell the
+/// two apart, so there is never more than medium confidence in the latter.
+const SLOW_NEIGHBOUR: f64 = 0.03;
 
 /// How much it takes to believe in a fault.
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +48,9 @@ struct Rules {
     /// How often a public server neglects pings while the line is fine. It has better things to do
     /// than to answer them.
     lazy: f64,
+    /// The same for whoever answers for the game server, as long as its packets do not show whether
+    /// the line is fine.
+    neighbour: f64,
     /// Fewer bad packets than this never lead to a conclusion, whatever the odds say.
     min_bad: usize,
 }
@@ -53,6 +60,7 @@ const WATCHING: Rules = Rules {
     fault: 0.01,
     partial: 0.003,
     lazy: 0.02,
+    neighbour: 0.0,
     min_bad: 3,
 };
 /// The user has just felt that something is wrong, and is right about as often as not.
@@ -60,6 +68,7 @@ const ASKED: Rules = Rules {
     fault: 0.2,
     partial: 0.06,
     lazy: 0.05,
+    neighbour: 0.0,
     min_bad: 2,
 };
 
@@ -316,6 +325,7 @@ fn explain(
         stream,
     } = results;
     let rare = |c: &Counts| ln_rare(c.bad, c.total, background);
+    let frequent = |c: &Counts| ln_frequent(c.bad, c.total, background);
     let unknown = |c: &Counts| ln_unknown(c.bad, c.total);
     let is_game = |leaf: usize| leaf_roles.get(leaf) == Some(&Role::Game);
 
@@ -325,11 +335,13 @@ fn explain(
     let (mut willing, mut own, mut joins) = (Vec::new(), Vec::new(), Vec::new());
     let mut unchanged = rare(stream);
     for (i, now) in asked.iter().enumerate() {
-        let lazy = match i.checked_sub(chain.len()) {
-            None => LAZY_DEVICE,
+        let leaf = i.checked_sub(chain.len());
+        // Nothing shows whether what a game server or its neighbour does is of its own accord.
+        let unseen = leaf.is_some_and(is_game) && stream.total == 0;
+        let lazy = match leaf {
+            Some(_) if unseen => rules.neighbour,
             Some(leaf) if !is_game(leaf) => rules.lazy,
-            Some(_) if stream.total > 0 => LAZY_DEVICE,
-            Some(_) => 0.0,
+            _ => LAZY_DEVICE,
         };
         let habit = habits.get(i).filter(|_| lazy > 0.0);
         let habit = habit.copied().unwrap_or_default();
@@ -342,9 +354,9 @@ fn explain(
             rare(now)
         };
         // A server that answered until now would have to have begun at this very time.
-        let since = match i < chain.len() {
-            true => 1.0,
-            false => f64::from(now.total.max(1)) / f64::from(all.total.max(1)),
+        let since = match leaf {
+            Some(_) if !unseen => f64::from(now.total.max(1)) / f64::from(all.total.max(1)),
+            _ => 1.0,
         };
         let still = STILL_LAZY * habit.lazy;
         let anew = lazy * since + LAZY_ANEW * habit.lazy;
@@ -361,11 +373,11 @@ fn explain(
 
     let stream_fine = rare(stream);
     // What gets lost on the way there leaves no trace in what comes from there.
-    let stream_hit = ln_add(stream_fine, unknown(stream)) - std::f64::consts::LN_2;
+    let stream_hit = ln_add(stream_fine, frequent(stream)) - std::f64::consts::LN_2;
     let healthy = devices + far + stream_fine;
 
-    // Everything from `first` on shares one unknown rate, unless somebody neglects pings as well.
-    // Returns how likely each of them does.
+    // Everything from `first` on fails at one rate above the limit, unless somebody neglects pings
+    // as well. Returns how likely each of them does.
     let hit = |first: usize| {
         let (mut pool, mut ln) = (Counts::default(), stream_hit);
         let mut suspects = Vec::new();
@@ -390,7 +402,7 @@ fn explain(
                     pool.add(asked[*i]);
                 }
             }
-            ln += unknown(&pool);
+            ln += frequent(&pool);
             sum = ln_add(sum, ln);
             for (_, i) in suspects.iter().enumerate().filter(|(nth, _)| is_lazy(*nth)) {
                 lazy[*i] = ln_add(lazy[*i], ln);
@@ -443,11 +455,11 @@ fn explain(
             }
         }
         masks.push(mask);
-        explanations.push((prior.ln() + ln + unknown(&pool), lazy));
+        explanations.push((prior.ln() + ln + frequent(&pool), lazy));
     }
     let nobody = || (0..asked.len()).map(apart).collect::<Vec<f64>>();
     if stream.total > 0 {
-        let alone = rules.fault.ln() + devices + far + unknown(stream);
+        let alone = rules.fault.ln() + devices + far + frequent(stream);
         explanations.push((alone, nobody()));
     }
 
@@ -667,6 +679,11 @@ impl<'a> Search<'a> {
             .iter()
             .filter(|s| matches!(s.role, Role::Internet | Role::Game))
             .collect();
+        // A server that is slow itself is trouble with the game like any other.
+        let neighbour = match leaves.iter().any(|s| s.shows == Shows::Delay) {
+            true => rules.fault * SLOW_NEIGHBOUR,
+            false => 0.0,
+        };
         (!leaves.is_empty()).then(|| Search {
             chain_roles: chain.iter().map(|s| s.role).collect(),
             leaf_roles: leaves.iter().map(|s| s.role).collect(),
@@ -681,7 +698,7 @@ impl<'a> Search<'a> {
                 shows: Shows::Arrival,
             }),
             horizon,
-            rules,
+            rules: Rules { neighbour, ..rules },
         })
     }
 
@@ -1202,6 +1219,8 @@ impl<'a> Search<'a> {
     /// Remarks on what is left after `floor`, which no fault explains.
     fn notes(&self, active: Option<&Finding>, floor: i64) -> Vec<Note> {
         const RECENT_MS: i64 = 40_000;
+        // It may turn out to be a fault once the devices behind have been asked as well.
+        const JUST_BEGUN_MS: i64 = 2_000;
         let from = (self.horizon - RECENT_MS).max(floor);
         let mut notes = Vec::new();
         let answers = |s: &Station| {
@@ -1215,16 +1234,19 @@ impl<'a> Search<'a> {
                 continue;
             }
             let lost = station.window.counts(Kind::Loss, from, self.horizon);
-            let late = station.window.counts(Kind::Late, from, self.horizon);
             // Silent from the start, but it is too early to tell which of the two it is.
             let never_answered = lost.bad == lost.total;
+            let often = |kind| {
+                let c = station
+                    .window
+                    .counts(kind, from, self.horizon - JUST_BEGUN_MS);
+                c.bad >= 3 && c.bad * 10 >= c.total
+            };
             if station.silent || (never_answered && lost.total >= 5) {
                 notes.push(Note::IgnoresPing { target: station.id });
             } else if active.is_none()
                 && !never_answered
-                && [lost, late]
-                    .iter()
-                    .any(|c| c.bad >= 3 && c.bad * 10 >= c.total)
+                && (often(Kind::Loss) || often(Kind::Late))
             {
                 notes.push(Note::NeglectsPing { target: station.id });
             }

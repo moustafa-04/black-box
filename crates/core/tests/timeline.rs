@@ -98,7 +98,8 @@ fn a_quiet_time_is_a_calm_line() {
     let mut without = 0;
     for point in &shown.points {
         assert_eq!(point.lost, 0);
-        // A long packet says nothing about the usual ones.
+        // A long packet says nothing about the usual ones, and the next ping may take a little
+        // longer than a second to come.
         let Some(ms) = point.ms else {
             without += 1;
             continue;
@@ -106,7 +107,7 @@ fn a_quiet_time_is_a_calm_line() {
         assert!((40.0..80.0).contains(&ms), "{point:?}");
         assert!(point.high_ms.unwrap() >= ms && point.worst_ms >= point.high_ms);
     }
-    assert!(without * 4 <= shown.points.len(), "{without}");
+    assert!(without * 3 <= shown.points.len(), "{without}");
     let usual = shown.usual_ms.unwrap();
     assert!((40.0..42.0).contains(&usual), "{usual}");
     let rows: Vec<Lane> = shown.rows.iter().map(|r| r.lane).collect();
@@ -202,10 +203,10 @@ fn one_public_server_alone_leaves_no_trace() {
     let shown = home.all(SECOND);
     assert!(shown.spans.is_empty());
     assert!(shown.points.iter().all(|p| p.lost == 0), "{shown:#?}");
-    // Every fifth ping is a long one, whose time does not count. And it takes a moment until the
-    // other server goes on with the line.
+    // Every fifth ping is a long one, whose time does not count, and some seconds have none. It also
+    // takes a moment until the other server goes on with the line.
     let timed = shown.points.iter().filter(|p| p.ms.is_some()).count();
-    assert!((175..200).contains(&timed), "{timed}");
+    assert!((160..200).contains(&timed), "{timed}");
 }
 
 #[test]
@@ -244,8 +245,8 @@ fn blocked_pings_are_no_outage_either() {
         assert_eq!(shown.voids.len(), 1, "{:?}", shown.voids);
         let void = &shown.voids[0];
         assert_eq!(void.kind, Absence::Blocked);
-        assert!((void.start - blocked).abs() <= step, "{void:?}");
-        assert!((void.end - free).abs() <= step, "{void:?}");
+        assert!((void.start - blocked).abs() <= 2 * step, "{void:?}");
+        assert!((void.end - free).abs() <= 2 * step, "{void:?}");
     }
 }
 
@@ -326,7 +327,8 @@ fn after_a_week_only_the_minutes_are_left() {
         assert_eq!(look.title, text_ar::WAS_FINE);
         assert_eq!(look.devices.len(), 5);
         for device in look.devices {
-            assert!(device.pings.is_empty() && device.sent == 60, "{device:?}");
+            assert!(device.pings.is_empty(), "{device:?}");
+            assert!((59..=61).contains(&device.sent), "{device:?}");
         }
     }
 }

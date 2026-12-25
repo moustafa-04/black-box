@@ -53,12 +53,17 @@ pub enum Fault {
     Hiccups(Segment, u32, u32),
     /// This link adds so many milliseconds, varying by up to a third.
     Delay(Segment, f64),
+    /// Every so many milliseconds this link keeps back what it is given, for as long as the second
+    /// number says.
+    Holds(Segment, f64, f64),
     /// The device forwards normally but never answers pings.
     IgnoresPing(Role),
     /// The device forwards normally but skips this share of pings.
     SkipsPings(Role, f64),
     /// The device forwards normally but answers pings this many milliseconds late.
     AnswersLate(Role, f64),
+    /// The same, but only every so many milliseconds, for as long as the second number says.
+    BusyAtTimes(Role, f64, f64, f64),
     /// Every so many milliseconds the game server sends nothing for that long.
     ServerStalls(i64, i64),
     /// The same for the game itself, which then does nothing at all.
@@ -133,6 +138,12 @@ fn wavers_ms(fastest: f64) -> f64 {
     0.2 + fastest * 0.02
 }
 
+/// How long something has to wait that arrives at this time, where everything is kept back every so
+/// many milliseconds, for `lasts` milliseconds.
+fn kept_back(at: f64, every: f64, lasts: f64) -> f64 {
+    (lasts - at.rem_euclid(every)).max(0.0)
+}
+
 fn crosses(role: Role, segment: Segment) -> bool {
     let reach = match role {
         Role::Router => 0,
@@ -168,8 +179,10 @@ impl Network {
         }
     }
 
-    /// Round-trip time in microseconds, or `None` when the packet is lost.
-    pub fn ping(&mut self, role: Role, address: Ipv4Addr, large: bool) -> Option<u32> {
+    /// Round-trip time in microseconds, or `None` when the packet is lost. It is sent at this time,
+    /// in milliseconds.
+    pub fn ping(&mut self, role: Role, address: Ipv4Addr, large: bool, at: i64) -> Option<u32> {
+        let at = at as f64;
         let base = self.fastest_ms(role, address);
         let mut ms = base + self.rng.exponential(wavers_ms(base));
         let mut lost = self.rng.unit() < self.stray_loss;
@@ -189,9 +202,19 @@ impl Network {
                 Fault::Delay(s, extra) if crosses(role, s) => {
                     ms += extra * (1.0 + (self.rng.unit() - 0.5) * 0.66);
                 }
+                Fault::Holds(s, every, lasts) if crosses(role, s) => {
+                    // The home is close to it, so it passes there right away and at the very end.
+                    ms += kept_back(at, every, lasts);
+                    ms += kept_back(at + ms, every, lasts);
+                }
                 Fault::IgnoresPing(r) => lost |= r == role,
                 Fault::SkipsPings(r, p) => lost |= r == role && self.rng.unit() < p,
                 Fault::AnswersLate(r, extra) if r == role => ms += extra,
+                Fault::BusyAtTimes(r, every, lasts, extra) if r == role => {
+                    if kept_back(at + ms, every, lasts) > 0.0 {
+                        ms += extra;
+                    }
+                }
                 Fault::ServerDown(a) => lost |= a == address,
                 Fault::ServerSkips(a, p) => lost |= a == address && self.rng.unit() < p,
                 Fault::RefusesLarge(a) => lost |= large && a == address,
@@ -220,6 +243,9 @@ impl Network {
                     lost |= on_the_way(s) && self.passed % all < lost_ones;
                 }
                 Fault::Delay(s, extra) if on_the_way(s) => late += extra,
+                Fault::Holds(s, every, lasts) if on_the_way(s) => {
+                    late += kept_back(at as f64 + late, every, lasts);
+                }
                 Fault::ServerStalls(every, lasts) => lost |= incoming && at % every < lasts,
                 Fault::GameHangs(every, lasts) => lost |= at % every < lasts,
                 Fault::Unplugged => lost = true,
@@ -557,8 +583,9 @@ impl World {
                         .find(|r| r.0 == request.address)
                         .map_or(Role::Internet, |r| r.1);
                     let large = request.payload >= LARGE_PAYLOAD;
-                    if let Some(rtt_us) = self.net.ping(role, request.address, large) {
-                        let at = self.now.mono + i64::from(rtt_us / 1000);
+                    let sent = self.now.mono;
+                    if let Some(rtt_us) = self.net.ping(role, request.address, large, sent) {
+                        let at = sent + i64::from(rtt_us / 1000);
                         let token = request.token;
                         self.arrivals
                             .push(Reverse((at, Arrival::Probe { token, rtt_us })));
@@ -802,8 +829,10 @@ impl Platform for Pretend {
     fn send(&self, request: ProbeRequest) {
         let large = request.payload >= LARGE_PAYLOAD;
         let role = role_of(request.address);
-        if let Some(rtt_us) = self.network().ping(role, request.address, large) {
-            let at = Instant::now() + Duration::from_micros(rtt_us.into());
+        let now = Instant::now();
+        let sent = self.events.at(now) / 1_000;
+        if let Some(rtt_us) = self.network().ping(role, request.address, large, sent) {
+            let at = now + Duration::from_micros(rtt_us.into());
             let _ = self.replies.send((at, request.token, rtt_us));
         }
     }
@@ -818,11 +847,13 @@ impl Platform for Pretend {
 
     fn echo(&self, address: Ipv4Addr, ttl: Option<u8>, _timeout_ms: u32) -> Echo {
         std::thread::sleep(self.network().hop_takes);
+        let now = self.events.at(Instant::now()) / 1_000;
         let mut net = self.network();
         let path = [ROUTER, PROVIDER, UPSTREAM];
         let hop = ttl.and_then(|ttl| path.get(usize::from(ttl) - 1));
         let role = hop.map_or(role_of(address), |h| role_of(*h));
-        match (net.ping(role, *hop.unwrap_or(&address), false), hop) {
+        let answer = net.ping(role, *hop.unwrap_or(&address), false, now);
+        match (answer, hop) {
             (Some(rtt_us), Some(from)) => Echo::Expired {
                 from: *from,
                 rtt_us,

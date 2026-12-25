@@ -27,22 +27,48 @@ pub fn ln_factorial(n: u32) -> f64 {
     }
 }
 
-/// Log-likelihood of `bad` failures in `total` tries when failures are rare: the rate is somewhere
-/// between about nothing and `limit`.
-///
-/// Assuming exactly `limit` would be wrong. A target that never fails would then look suspicious
-/// for being too good, and more so the longer it is watched.
-pub fn ln_rare(bad: u32, total: u32, limit: f64) -> f64 {
-    let at = |rate: f64| {
-        f64::from(bad) * rate.ln() + f64::from(total - bad) * (1.0 - rate).ln() - 3f64.ln()
-    };
-    ln_add(ln_add(at(limit), at(limit / 5.0)), at(limit / 25.0))
-}
-
 /// Log-likelihood of `bad` failures in `total` tries when the failure rate could be anything:
 /// the integral of p^k (1-p)^(n-k) over p, which is B(k+1, n-k+1).
 pub fn ln_unknown(bad: u32, total: u32) -> f64 {
     ln_factorial(bad) + ln_factorial(total - bad) - ln_factorial(total + 1)
+}
+
+/// Log-likelihood of `bad` failures in `total` tries when failures are rare: any rate up to `limit`
+/// is as likely as any other.
+///
+/// Assuming exactly `limit` would be wrong. A target that never fails would then look suspicious
+/// for being too good, and more so the longer it is watched. So would assuming a few single rates,
+/// for a target whose rate lies between them.
+pub fn ln_rare(bad: u32, total: u32, limit: f64) -> f64 {
+    let (failed, tries) = (f64::from(bad), f64::from(total));
+    let below = if failed > (tries + 1.0) * limit {
+        ln_integral(failed, tries, limit)
+    } else {
+        // All rates, but not those above the limit. These are the same thing seen the other way
+        // round: how often it goes well.
+        let all = ln_unknown(bad, total);
+        let above = ln_integral(tries - failed, tries, 1.0 - limit);
+        all + (-(above - all).exp()).ln_1p()
+    };
+    below - limit.ln()
+}
+
+/// The same when failures are not rare: any rate from `limit` on is as likely as any other.
+pub fn ln_frequent(bad: u32, total: u32, limit: f64) -> f64 {
+    ln_rare(total - bad, total, 1.0 - limit)
+}
+
+/// Logarithm of the integral of p^k (1-p)^(n-k) over p from 0 to `end`. This takes many steps if
+/// `end` is far above k/n.
+fn ln_integral(k: f64, n: f64, end: f64) -> f64 {
+    let odds = end / (1.0 - end);
+    let (mut sum, mut term, mut step) = (0.0, 1.0, 0.0);
+    while term > sum * 1e-9 {
+        sum += term;
+        step += 1.0;
+        term *= (n - k + 1.0 - step) / (k + 1.0 + step) * odds;
+    }
+    (k + 1.0) * end.ln() + (n - k) * (1.0 - end).ln() + (sum / (k + 1.0)).ln()
 }
 
 /// `ln(e^a + e^b)` without overflow.
@@ -118,10 +144,50 @@ mod tests {
     }
 
     #[test]
-    fn a_target_that_never_fails_is_never_suspicious() {
-        for total in [10, 300, 3_600, 10_000] {
-            let odds = ln_rare(0, total, 0.005) - ln_unknown(0, total);
-            assert!(odds > 2.0, "{total} good packets: {odds}");
+    fn a_rare_failure_is_the_average_over_all_low_rates() {
+        for (bad, total) in [
+            (0, 1),
+            (1, 1),
+            (0, 60),
+            (3, 60),
+            (40, 60),
+            (2, 900),
+            (30, 900),
+        ] {
+            for limit in [0.005, 0.03] {
+                const PARTS: u32 = 20_000;
+                let rates = (0..PARTS).map(|i| (f64::from(i) + 0.5) / f64::from(PARTS) * limit);
+                let at = |p: f64| p.powi(bad as i32) * (1.0 - p).powi((total - bad) as i32);
+                let average = rates.map(at).sum::<f64>() / f64::from(PARTS);
+                let off = ln_rare(bad, total, limit) - average.ln();
+                assert!(off.abs() < 1e-4, "{bad} of {total}, {limit}: {off}");
+            }
+        }
+        // Far beyond what a normal number can hold.
+        assert!((-20_000.0..-10_000.0).contains(&ln_rare(3_000, 3_600, 0.005)));
+    }
+
+    #[test]
+    fn rare_and_frequent_failures_together_are_all_there_are() {
+        for (bad, total) in [(0, 0), (0, 60), (2, 60), (60, 60), (9, 1_800), (60, 1_800)] {
+            let limit = 0.03_f64;
+            let rare = limit.ln() + ln_rare(bad, total, limit);
+            let frequent = (1.0 - limit).ln() + ln_frequent(bad, total, limit);
+            let off = ln_add(rare, frequent) - ln_unknown(bad, total);
+            assert!(off.abs() < 1e-6, "{bad} of {total}: {off}");
+        }
+    }
+
+    #[test]
+    fn whoever_fails_less_often_than_the_limit_is_never_suspicious() {
+        for limit in [0.005, 0.03] {
+            for total in [10, 300, 3_600, 10_000] {
+                for share in [0.0, 0.05, 0.1, 0.2, 0.4, 0.6, 0.8] {
+                    let bad = (f64::from(total) * limit * share).round() as u32;
+                    let odds = ln_rare(bad, total, limit) - ln_unknown(bad, total);
+                    assert!(odds > 2.0, "{bad} of {total}, {limit}: {odds}");
+                }
+            }
         }
     }
 

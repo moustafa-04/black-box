@@ -18,6 +18,9 @@ const FIRST_GUESS_MS: i64 = 20_000;
 const REFRESH_MS: i64 = 15_000;
 /// Trouble that has stopped and come back within this time is expected to do so again.
 const RESTLESS_MS: i64 = 60_000;
+/// While it does so, the line is said to be cut off now and then if it was within this time. Many a
+/// spell is too short to tell, and the window would keep changing its mind.
+const CUT_LATELY_MS: i64 = 300_000;
 /// It is said to come and go if nothing was wrong for at least this share of the time. Even on a
 /// weak line, every packet gets through for a moment now and then.
 const PAUSES: f64 = 0.25;
@@ -467,7 +470,7 @@ impl Tracker {
             return None;
         }
         let mut incident = open.incident.clone();
-        let was_dead = open.dead_at.is_some_and(lately);
+        let was_dead = open.dead_at.is_some_and(|at| now.mono - at < CUT_LATELY_MS);
         if was_dead {
             incident.kind = FaultKind::Outage;
         }

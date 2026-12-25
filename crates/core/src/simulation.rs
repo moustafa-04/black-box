@@ -381,7 +381,9 @@ mod tests {
             | Scenario::FirstRun
             | Scenario::SilentDevice => ("ممتاز", 0.0),
             Scenario::RouterLoss => ("المشكلة بين جهازك والراوتر", 10.0),
-            Scenario::CableWeak | Scenario::UploadLoss => (cable(false), 12.0),
+            Scenario::CableWeak => (cable(false), 12.0),
+            // Fewer packets get lost than on the weak cable, so it depends more on when they do.
+            Scenario::UploadLoss => (cable(false), 20.0),
             Scenario::CableBusy | Scenario::OwnDownload => (cable(false), 3.0),
             // Cut at first, and then once more. If a ping to the router gets lost at the same time,
             // it takes the third time to tell where.
