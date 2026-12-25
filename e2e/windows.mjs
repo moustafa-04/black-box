@@ -185,6 +185,11 @@ export const refuse = () =>
     Start-Sleep 2
     $question | Stop-Process -Force`);
 
+/** What still waits for somebody at the machine. */
+export const questions = () =>
+  powershell(`${EYES}
+    @((Look '#32770').Current.Name) + @(Get-Process consent -ErrorAction SilentlyContinue) -join '; '`);
+
 /** How the service with this name is doing, or nothing if there is none. */
 export const service = (name) =>
   powershell(`(Get-Service ${name} -ErrorAction SilentlyContinue).Status`);

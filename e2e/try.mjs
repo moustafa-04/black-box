@@ -52,6 +52,8 @@ async function step(name, work) {
     failed.push(name);
     console.log('FAILED', error);
     windows.photograph(join(pictures, `${count}-failed.png`));
+    // Whatever is still open would only make the next steps fail too.
+    await page?.keyboard.press('Escape').catch(() => {});
   }
 }
 /** Looks at the icon beside the clock. Nothing else has to wait for that. */
@@ -424,10 +426,14 @@ await step('a game that lets nobody have hotkeys', async () => {
 await step('the small window waits for trouble if one wants', async () => {
   await button('الإعدادات').click();
   await page.getByText('عند المشكلة', { exact: true }).click();
-  await until('the small window is gone', 3, () => !windows.overlay());
+  // This machine stands still for a moment now and then, and that counts as trouble for a while.
+  await until('the small window is gone', 40, () => !windows.overlay());
   await page.getByText('دائمًا', { exact: true }).click();
   await until('the small window is back', 3, () => windows.overlay());
   await page.keyboard.press('Escape');
+});
+
+await step('match mode goes with this game too', async () => {
   windows.kill('Overwatch');
   await until('match mode is off', 6, async () => !(await toggle('وضع المباراة').isChecked()));
 });
@@ -607,6 +613,8 @@ const serverAddress = `${address}:${port}`;
 await step('the service is offered during play, and Windows is told no', async () => {
   windows.start(program, NAME);
   await connect();
+  // One that hangs, as after a crash, and the one that is played.
+  windows.startGame(GAME);
   windows.startGame(GAME, [`server=${serverAddress}`]);
   await button('ما هي؟').waitFor({ timeout: 10_000 });
   await sleep(1_000);
@@ -617,10 +625,14 @@ await step('the service is offered during play, and Windows is told no', async (
   await button('تركيب الخدمة').click();
   await page.getByText('ينتظر ويندوز موافقتك').waitFor({ timeout: 3_000 });
   windows.refuse();
-  await page.getByText('ينتظر ويندوز موافقتك').waitFor({ state: 'detached', timeout: 20_000 });
+  // Whoever says no gets the first answer. Here the question goes away without one.
+  const answer = page.getByText(/لم يتغير شيء|لم ينجح ذلك/);
+  await answer.waitFor({ timeout: 30_000 }).catch((error) => {
+    console.log(`still open: ${windows.questions()}`);
+    throw error;
+  });
   await save('service-refused.png');
   console.log(lastInLog('the service was not'));
-  await page.getByText('لم يتغير شيء').waitFor({ timeout: 1_000 });
   assert(leftNothing());
 });
 

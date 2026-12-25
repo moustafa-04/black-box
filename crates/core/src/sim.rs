@@ -576,7 +576,8 @@ pub struct Activity {
     pub up_kbps: f64,
     /// The program that is behind that.
     pub loads: &'static str,
-    pub game: bool,
+    /// How often the game runs. An older one may still hang while the next one is played.
+    pub games: usize,
 }
 
 impl Activity {
@@ -586,7 +587,7 @@ impl Activity {
         down_kbps: 20.0,
         up_kbps: 8.0,
         loads: "OneDrive.exe",
-        game: false,
+        games: 0,
     };
     /// The game and little else.
     pub const PLAYING: Activity = Activity {
@@ -595,7 +596,7 @@ impl Activity {
         down_kbps: 310.0,
         up_kbps: 95.0,
         loads: GAME_PROGRAM,
-        game: true,
+        games: 1,
     };
 }
 
@@ -640,14 +641,19 @@ impl Desk {
         counted.idle += (time - busy) as u64;
         counted.received += bytes(did.down_kbps);
         counted.sent += bytes(did.up_kbps);
-        counted
-            .programs
-            .retain(|p| did.game || p.name != GAME_PROGRAM);
         for name in [did.busy, did.loads, GAME_PROGRAM] {
-            let known = counted.programs.iter().any(|p| p.name == name);
-            if !known && (did.game || name != GAME_PROGRAM) {
-                counted.programs.push(Program {
-                    id: 2_000 + counted.programs.len() as u32,
+            let wanted = if name == GAME_PROGRAM { did.games } else { 1 };
+            let programs = &mut counted.programs;
+            let running = programs.iter().filter(|p| p.name == name).count();
+            // The oldest ones end first.
+            for _ in wanted..running {
+                let oldest = programs.iter().position(|p| p.name == name);
+                programs.remove(oldest.expect("it runs"));
+            }
+            for _ in running..wanted {
+                let latest = programs.iter().map(|p| p.id).max().unwrap_or(0);
+                programs.push(Program {
+                    id: latest + 4,
                     name: name.to_owned(),
                     ..Program::default()
                 });

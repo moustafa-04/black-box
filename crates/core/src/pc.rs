@@ -64,10 +64,10 @@ pub struct Program {
 }
 
 impl Counters {
-    /// The process id of the game, if it runs.
-    pub fn game(&self) -> Option<u32> {
+    /// The process ids of the game. One that hangs may still be there when the next one begins.
+    pub fn game(&self) -> Vec<u32> {
         let is_game = |p: &&Program| p.name.eq_ignore_ascii_case(GAME);
-        self.programs.iter().find(is_game).map(|p| p.id)
+        self.programs.iter().filter(is_game).map(|p| p.id).collect()
     }
 }
 
@@ -489,10 +489,17 @@ mod tests {
 
     #[test]
     fn the_game_is_known_by_its_name() {
-        let running = |name| look(1, 0.1, 0, vec![program(77, name, 0, 0)]).1.game();
-        assert_eq!(running("Overwatch.exe"), Some(77));
-        assert_eq!(running("overwatch.EXE"), Some(77));
-        assert_eq!(running("Overwatch Launcher.exe"), None);
+        let running = |names: &[&str]| {
+            let ids = 77..;
+            let programs = ids.zip(names).map(|(id, name)| program(id, name, 0, 0));
+            look(1, 0.1, 0, programs.collect()).1.game()
+        };
+        assert_eq!(running(&["Overwatch.exe"]), [77]);
+        assert_eq!(running(&["overwatch.EXE"]), [77]);
+        assert!(running(&["Overwatch Launcher.exe"]).is_empty());
+        // One that hangs, and the one that is played.
+        let both = ["Overwatch.exe", "steam.exe", "Overwatch.exe"];
+        assert_eq!(running(&both), [77, 79]);
     }
 
     fn history(before: (f64, f64), during: (f64, f64)) -> History {

@@ -132,6 +132,35 @@ fn match_mode_comes_and_goes_with_the_game() {
 }
 
 #[test]
+fn a_game_that_hangs_does_not_stand_in_the_way_of_the_next_one() {
+    let folder = Folder::new("hangs");
+    let (monitor, pc) = start(&folder);
+    let run = |games| {
+        pc.set_activity(Activity {
+            games,
+            ..Activity::PLAYING
+        });
+        let ready = |s: &Status| s.game.as_ref().is_some_and(|g| g.ids.len() == games);
+        wait_for(&monitor, 10, ready)
+    };
+    let first = run(1).game.unwrap();
+    monitor.set_mode(Mode::Normal);
+    let status = run(2);
+    // Match mode comes with every start.
+    assert_eq!(status.snapshot.mode, Mode::Match);
+    let both = status.game.unwrap();
+    assert_eq!((both.ids[0], both.since), (first.ids[0], first.since));
+
+    monitor.set_mode(Mode::Normal);
+    let status = run(1);
+    // It does not come because the old one is gone at last.
+    assert_eq!(status.snapshot.mode, Mode::Normal);
+    assert_eq!(status.game.unwrap().ids, both.ids[1..]);
+    let games = monitor.query(|store| store.games(10).unwrap()).unwrap();
+    assert_eq!(games.len(), 1, "{games:?}");
+}
+
+#[test]
 fn the_game_server_is_found_and_measured_while_the_game_runs() {
     let folder = Folder::new("server");
     let (monitor, pc) = start(&folder);

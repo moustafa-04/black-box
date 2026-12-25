@@ -21,9 +21,9 @@ pub struct Wishes {
     /// What to show, if anything.
     pub face: Option<Face>,
     pub spot: Spot,
-    /// The process id of the game. The window and the key are only there while it is played.
+    /// The process ids of the game. The window and the key are only there while it is played.
     /// Without a game they are always there.
-    pub game: Option<u32>,
+    pub game: Vec<u32>,
     pub key: Option<Key>,
 }
 

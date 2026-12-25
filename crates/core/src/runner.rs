@@ -191,10 +191,10 @@ pub struct Status {
 }
 
 /// The game that match mode is for, while it runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Game {
-    /// Its process id.
-    pub id: u32,
+    /// Its process ids. There can be more than one while an older one hangs.
+    pub ids: Vec<u32>,
     /// Wall-clock milliseconds.
     pub since: i64,
 }
@@ -539,7 +539,7 @@ impl<P: Platform> Runner<P> {
             route: self.route.clone(),
             tracing: self.tracing,
             route_confirmed: self.route_confirmed,
-            game: self.game,
+            game: self.game.clone(),
             listening: self.listening,
             storage_error: self.memory_only.clone().or(self.write_error.clone()),
         }
@@ -587,9 +587,18 @@ impl<P: Platform> Runner<P> {
         let Some(counters) = self.platform.counters() else {
             return;
         };
-        let game = counters.game();
-        if game != self.game.map(|g| g.id) {
-            self.game_changed(now, game);
+        let ids = counters.game();
+        match &mut self.game {
+            // The next one began before this one had ended, or the other way round.
+            Some(game) if !ids.is_empty() => {
+                let again = ids.iter().any(|id| !game.ids.contains(id));
+                game.ids = ids;
+                if again {
+                    self.engine.set_mode(now, Mode::Match);
+                }
+            }
+            None if ids.is_empty() => {}
+            _ => self.game_changed(now, ids),
         }
         if let Some(load) = self.meter.read(now.mono, counters) {
             let effects = self.engine.on_load(now, Load { late_ms, ..load });
@@ -598,11 +607,11 @@ impl<P: Platform> Runner<P> {
     }
 
     /// Match mode comes and goes with the game. In between, the user can change it.
-    fn game_changed(&mut self, now: Now, id: Option<u32>) {
-        let runs = id.is_some();
+    fn game_changed(&mut self, now: Now, ids: Vec<u32>) {
+        let runs = !ids.is_empty();
         log!("the game {}", if runs { "has started" } else { "is over" });
-        self.game = id.map(|id| Game {
-            id,
+        self.game = runs.then_some(Game {
+            ids,
             since: now.wall,
         });
         let mode = if runs { Mode::Match } else { Mode::Normal };
@@ -621,7 +630,7 @@ impl<P: Platform> Runner<P> {
 
     fn note_listening(&mut self, state: Listening) {
         // The last word of the service may come after the end of the game.
-        let state = self.game.map_or(Listening::Off, |_| state);
+        let state = self.game.as_ref().map_or(Listening::Off, |_| state);
         if state != self.listening {
             log!("the service that times packets: {state:?}");
             self.listening = state;

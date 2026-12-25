@@ -202,7 +202,8 @@ pub fn set_service(window: WebviewWindow, on: bool) -> Option<u32> {
             None
         }
         Err(error) => {
-            log!("the service was not {what}: error {error}");
+            let why = std::io::Error::from_raw_os_error(error as i32);
+            log!("the service was not {what}: {why}");
             Some(error)
         }
     }

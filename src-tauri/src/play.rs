@@ -176,6 +176,7 @@ impl Host for Companion {
             When::Trouble => glance.place.is_some(),
             When::Never => false,
         };
+        let game = status.game.filter(|_| !simulated);
         Some(Wishes {
             face: wanted.then_some(Face {
                 glance,
@@ -183,7 +184,7 @@ impl Host for Companion {
                 loose: choices.moving,
             }),
             spot: choices.spot,
-            game: status.game.filter(|_| !simulated).map(|g| g.id),
+            game: game.map_or(Vec::new(), |game| game.ids),
             key: playing.then_some(choices.key),
         })
     }

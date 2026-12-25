@@ -79,7 +79,7 @@ pub fn run(mut host: impl Host) {
             let Some(next) = host.wishes() else {
                 break;
             };
-            let playing = stage.look(next.game);
+            let playing = stage.look(&next.game);
             if playing && next.face.as_ref().is_some_and(|f| f.loose) {
                 host.settled();
             }
@@ -131,7 +131,7 @@ struct Stage {
 
 impl Stage {
     /// Returns whether the game is in front.
-    fn look(&mut self, game: Option<u32>) -> bool {
+    fn look(&mut self, game: &[u32]) -> bool {
         let mut process = 0;
         // SAFETY: the pointer is valid, and both calls cope with a window that is gone.
         let (front, monitor) = unsafe {
@@ -139,11 +139,11 @@ impl Stage {
             GetWindowThreadProcessId(front, &mut process);
             (front, MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY))
         };
-        self.playing = game.is_some_and(|id| id == process) && !front.is_null();
+        self.playing = game.contains(&process) && !front.is_null();
         // It may have been unplugged.
         let screen = self.screen.filter(|s| Screen::of(*s).is_some());
         self.screen = screen;
-        if self.playing || game.is_none() && screen.is_none() {
+        if self.playing || game.is_empty() && screen.is_none() {
             self.screen = Some(monitor);
         }
         self.beside = !front.is_null() && self.screen.is_some_and(|s| s != monitor);
@@ -152,11 +152,11 @@ impl Stage {
 
     /// The key belongs to the game while there is one.
     fn listens(&self, wishes: &Wishes) -> bool {
-        self.playing || wishes.game.is_none()
+        self.playing || wishes.game.is_empty()
     }
 
     fn is_open(&self, wishes: &Wishes, loose: bool) -> bool {
-        loose || self.playing || wishes.game.is_none() || self.beside
+        loose || self.playing || wishes.game.is_empty() || self.beside
     }
 }
 

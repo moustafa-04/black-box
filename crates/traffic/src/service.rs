@@ -106,8 +106,8 @@ fn serve(stop: &Event) -> Result<()> {
 /// What was heard since the last report.
 #[derive(Default)]
 struct Heard {
-    /// The program id of the game, or zero.
-    game: u32,
+    /// The program ids of the game. One that hangs may still be there when the next one begins.
+    game: Vec<u32>,
     /// The date of the latest note.
     latest: u64,
     packets: Vec<Packet>,
@@ -124,7 +124,7 @@ impl Heard {
         }
         let (received, sent) = self.usage.entry(note.program).or_default();
         *if note.incoming { received } else { sent } += u64::from(note.size);
-        if note.program == self.game && self.game != 0 {
+        if self.game.contains(&note.program) {
             self.packets.extend(note.ends.map(|ends| Packet {
                 ticks,
                 incoming: note.incoming,
@@ -200,13 +200,14 @@ fn locked(heard: &Mutex<Heard>) -> MutexGuard<'_, Heard> {
     heard.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The id of the program with this name, or zero. It is looked up in the list of all programs. The
-/// program itself is not touched.
-fn find(name: &str) -> u32 {
+/// The ids of the programs with this name. They are looked up in the list of all programs. The
+/// programs themselves are not touched.
+fn find(name: &str) -> Vec<u32> {
+    let mut found = Vec::new();
     // SAFETY: no pointers.
     let list = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if list == INVALID_HANDLE_VALUE {
-        return 0;
+        return found;
     }
     let list = Handle(list);
     let mut entry = PROCESSENTRY32W {
@@ -220,10 +221,10 @@ fn find(name: &str) -> u32 {
         let length = length.unwrap_or(entry.szExeFile.len());
         let this = String::from_utf16_lossy(&entry.szExeFile[..length]);
         if this.eq_ignore_ascii_case(name) {
-            return entry.th32ProcessID;
+            found.push(entry.th32ProcessID);
         }
         // SAFETY: as above.
         more = unsafe { Process32NextW(list.0, &mut entry) };
     }
-    0
+    found
 }

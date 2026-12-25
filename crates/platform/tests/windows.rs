@@ -250,7 +250,7 @@ fn the_work_of_a_program_is_counted() {
         (before, windows.counters().unwrap(), asked)
     });
     println!("{} programs, asked within {asked:?}", before.programs.len());
-    assert_eq!(before.game(), None);
+    assert!(before.game().is_empty());
     let own = |counters: &blackbox_core::pc::Counters| {
         let id = std::process::id();
         counters.programs.iter().find(|p| p.id == id).cloned()
@@ -298,7 +298,7 @@ fn during_a_game_the_app_looks_for_the_service() {
     let _ = game.wait();
     // Nobody has installed it here.
     assert_eq!(status.listening, Listening::Missing);
-    assert_eq!(status.game.map(|g| g.id), Some(game.id()));
+    assert_eq!(status.game.map(|g| g.ids), Some(vec![game.id()]));
     wait_for(&monitor, 10, |s| {
         s.game.is_none() && s.listening == Listening::Off
     });
