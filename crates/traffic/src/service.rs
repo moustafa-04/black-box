@@ -3,7 +3,7 @@
 
 use crate::pipe::Pipe;
 use crate::trace::Session;
-use crate::win::{check, ticks, wide, Event, Handle, Result};
+use crate::win::{check, ticks, ticks_per_second, wide, Event, Handle, Result};
 use blackbox_traffic::message::{Message, Packet, Usage};
 use blackbox_traffic::note::Note;
 use blackbox_traffic::{GAME, SERVICE, VERSION};
@@ -108,6 +108,8 @@ fn serve(stop: &Event) -> Result<()> {
 struct Heard {
     /// The program id of the game, or zero.
     game: u32,
+    /// The date of the latest note.
+    latest: u64,
     packets: Vec<Packet>,
     /// Bytes received and sent, by program id.
     usage: HashMap<u32, (u64, u64)>,
@@ -115,6 +117,7 @@ struct Heard {
 
 impl Heard {
     fn note(&mut self, ticks: u64, note: Note) {
+        self.latest = self.latest.max(ticks);
         // What programs on this PC tell each other never uses the line.
         if note.inside {
             return;
@@ -141,7 +144,7 @@ fn report(pipe: &Pipe, stop: &Event) -> Result<()> {
     let mut session = None;
     let mut out = Vec::new();
     Message::Hello { version: VERSION }.write(&mut out);
-    let mut until = ticks();
+    let mut until = 0;
     for round in 0u32.. {
         if session.is_none() && round % ROUNDS_PER_TRY == 0 {
             let heard = heard.clone();
@@ -160,13 +163,12 @@ fn report(pipe: &Pipe, stop: &Event) -> Result<()> {
         if stop.wait(ROUND_MS) {
             return Ok(());
         }
-        let Some(session) = &session else {
+        let settled = ticks().saturating_sub(ticks_per_second());
+        let Some(dropped) = session.as_ref().and_then(|s| s.hurry().ok()) else {
+            // Another program may have ended it.
+            session = None;
             continue;
         };
-
-        // What was noted before the last round began has arrived by now.
-        let now = ticks();
-        let dropped = session.hurry();
         let mut heard = locked(&heard);
         for packet in heard.packets.drain(..) {
             Message::Packet(packet).write(&mut out);
@@ -181,8 +183,15 @@ fn report(pipe: &Pipe, stop: &Event) -> Result<()> {
                 Message::Usage(usage).write(&mut out);
             }
         }
-        let ticks = std::mem::replace(&mut until, now);
-        Message::Until { ticks, dropped }.write(&mut out);
+        // Windows hands its notes over in the order in which it took them, so everything older than
+        // the latest one is here. If nobody sends or receives, there is none, and after a second
+        // that is certain too.
+        until = heard.latest.max(settled).max(until);
+        Message::Until {
+            ticks: until,
+            dropped,
+        }
+        .write(&mut out);
     }
     Ok(())
 }

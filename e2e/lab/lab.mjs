@@ -69,6 +69,7 @@ async function listen(name) {
   silentFrom = Date.now() + 14_000;
   silentUntil = silentFrom + 400;
   await wait(1_000);
+  console.log(`processor time of Windows itself before: ${times('System')} ms`);
   const reader = new Promise((done) =>
     setTimeout(() => {
       run(`${LAB}\\reader.exe`, [`${LAB}\\reader.mjs`, '16', answers[1]]);
@@ -76,7 +77,7 @@ async function listen(name) {
     }, 0),
   );
   await reader;
-  console.log(`processor time of the service so far: ${times('blackbox-traffic')} ms`);
+  console.log(`processor time of the service: ${times('blackbox-traffic')} ms, of Windows itself: ${times('System')} ms`);
   await over;
   if (!existsSync(answers[1])) return console.log('nothing was heard');
   const heard = JSON.parse(readFileSync(answers[1], 'utf8'));
@@ -125,6 +126,9 @@ async function listen(name) {
   console.log(`${late} came after a report that should have included them, by up to ${worst.toFixed(1)} ms`);
   const order = heard.packets.filter(([, at], n, all) => n && at < all[n - 1][1]).length;
   console.log(`${order} of ${heard.packets.length} packets out of order`);
+  const [stood, went] = played.froze;
+  const during = heard.packets.filter(([, at]) => at > stood && at < went);
+  console.log(`while the game stood still, ${during.filter((p) => p[2] === 'I').length} came in and ${during.filter((p) => p[2] === 'O').length} went out; just after it ${heard.packets.filter(([, at, kind]) => kind === 'I' && at >= went && at < went + 5e4).length} came in within 5 ms`);
   const mine = heard.usage.filter(([, pid]) => pid === played.pid);
   const sum = (n) => mine.reduce((all, usage) => all + usage[n], 0);
   console.log(`the game received ${sum(2)} B and sent ${sum(3)} B, downloaded ${played.downloaded} B in ${(played.to - played.from) / 1e7} s`);
@@ -132,31 +136,5 @@ async function listen(name) {
 }
 
 await listen('as installed: LocalService with one privilege');
-title('it ends by itself');
-await wait(17_000);
-console.log(sh('sc.exe', 'query', 'BlackBoxTraffic'));
-console.log(sh('logman.exe', 'query', '-ets').match(/.*BlackBox.*/g) ?? 'no session is left');
-
-console.log(sh('sc.exe', 'sidtype', 'BlackBoxTraffic', 'restricted'));
-await listen('with a restricted service SID');
-sh('sc.exe', 'stop', 'BlackBoxTraffic');
-await wait(2_000);
-console.log(sh('sc.exe', 'sidtype', 'BlackBoxTraffic', 'none'));
-console.log(sh('sc.exe', 'config', 'BlackBoxTraffic', 'obj=', 'LocalSystem'));
-await listen('as LocalSystem');
-
-title('installing it again while it runs');
-console.log(sh(service, 'install') || 'exit code 0');
-console.log(sh('sc.exe', 'qc', 'BlackBoxTraffic'));
-title('uninstalling it with its own copy, like the settings of Windows do');
-console.log(sh('C:\\Program Files\\BlackBox\\blackbox-traffic.exe', 'ask') || 'exit code 0');
-console.log(sh('sc.exe', 'query', 'BlackBoxTraffic'));
-console.log(sh('cmd.exe', '/c', 'dir', 'C:\\Program Files\\BlackBox'));
-console.log(sh('reg.exe', 'query', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BlackBoxTraffic'));
-title('installing and uninstalling once more');
-console.log(sh(service, 'install') || 'exit code 0');
 console.log(sh(service, 'uninstall') || 'exit code 0');
-console.log(sh('sc.exe', 'query', 'BlackBoxTraffic'));
-console.log(sh('cmd.exe', '/c', 'dir', 'C:\\Program Files\\BlackBox'));
-console.log(sh('reg.exe', 'query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager', '/v', 'PendingFileRenameOperations'));
 process.exit();

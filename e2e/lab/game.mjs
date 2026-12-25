@@ -29,9 +29,19 @@ const dns = setInterval(() => {
   send(name, '1.1.1.1', 53);
 }, 100);
 
+// Stands still for half a second, like a game that hangs.
+const froze = [];
+setTimeout(() => {
+  froze.push(ticks());
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  froze.push(ticks());
+}, 14_000);
+
 let downloaded = 0;
-const from = ticks();
+let from = 0;
 let to = 0;
+await new Promise((done) => setTimeout(done, 9_000));
+from = ticks();
 https
   .get('https://speed.cloudflare.com/__down?bytes=20000000', (reply) => {
     reply.on('data', (data) => (downloaded += data.length));
@@ -42,6 +52,6 @@ https
 setTimeout(() => {
   clearInterval(game);
   clearInterval(dns);
-  writeFileSync(answer, JSON.stringify({ pid: process.pid, sent, received, downloaded, from, to }));
+  writeFileSync(answer, JSON.stringify({ pid: process.pid, sent, received, downloaded, from, to, froze }));
   process.exit();
-}, 1000 * seconds);
+}, 1000 * (seconds - 9));

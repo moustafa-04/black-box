@@ -322,20 +322,22 @@ await step('use of the machine', async () => {
     await sleep(2_000);
     assert.equal(await pageIsHidden(), true, 'the page does not rest');
     measure('match mode, minimized');
+    windows.restore(NAME);
+    await sleep(1_000);
+    assert.equal(await pageIsHidden(), false, 'the page still rests');
   } finally {
     windows.restore(NAME);
     await connect();
+    await toggle('وضع المباراة').click();
   }
-  await sleep(1_000);
-  await browser.close();
-  assert.equal(await pageIsHidden(), false, 'the page still rests');
-  await connect();
-  await toggle('وضع المباراة').click();
 });
 
 const GAME = join(process.env.PUBLIC, 'Overwatch.exe');
 const F8 = 0x77;
 const inTheMiddle = ({ x, y, width, height }) => ({ x: x + (width >> 1), y: y + (height >> 1) });
+/** Where a window of any size stands between the left edge of the screen and the right one. */
+const along = ({ x, width }) => x / (1920 - width);
+let spot;
 /** Presses the key, and returns whether that was taken for a moment of lag. */
 async function pressed() {
   const before = (await status()).moment?.at ?? 0;
@@ -360,6 +362,7 @@ await step('the small window can be moved, without a game too', async () => {
   console.log(before, after);
   const { x, y } = inTheMiddle(after);
   assert(Math.abs(x - 300) < 20 && Math.abs(y - 200) < 20);
+  spot = after;
   await button('اسحبها الآن').click();
   await until('the small window is gone', 3, () => !windows.overlay());
   await page.keyboard.press('Escape');
@@ -372,9 +375,9 @@ await step('match mode comes with the game, and the small window with it', async
   await until('match mode is on', 6, () => toggle('وضع المباراة').isChecked());
   await page.getByText('Overwatch تعمل الآن').waitFor({ timeout: 2_000 });
   await until('the small window is there', 3, () => windows.overlay());
-  const { x, y } = inTheMiddle(windows.overlay());
-  console.log(windows.overlay());
-  assert(Math.abs(x - 300) < 60 && Math.abs(y - 200) < 20, 'it forgot its place');
+  const now = windows.overlay();
+  console.log(now);
+  assert(Math.abs(along(now) - along(spot)) < 0.01 && now.y === spot.y, 'it forgot its place');
   await sleep(2_000);
   windows.photograph(join(pictures, 'overlay.png'));
 });

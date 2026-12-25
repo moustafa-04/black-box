@@ -5,7 +5,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr::null;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, WAIT_OBJECT_0};
-use windows_sys::Win32::System::Performance::QueryPerformanceCounter;
+use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
 /// An error as Windows numbers it.
@@ -41,6 +41,13 @@ pub fn ticks() -> u64 {
     let mut ticks = 0;
     // SAFETY: the pointer is valid. The call cannot fail on any Windows that runs this.
     unsafe { QueryPerformanceCounter(&mut ticks) };
+    ticks as u64
+}
+
+pub fn ticks_per_second() -> u64 {
+    let mut ticks = 0;
+    // SAFETY: as above.
+    unsafe { QueryPerformanceFrequency(&mut ticks) };
     ticks as u64
 }
 

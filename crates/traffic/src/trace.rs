@@ -149,11 +149,11 @@ impl Session {
         })
     }
 
-    /// Windows collects its notes and hands them over once a second. This has it do that now.
-    /// Returns how many it had to drop so far.
-    pub fn hurry(&self) -> u32 {
+    /// Windows collects its notes and hands them over once a second. This has it begin with that
+    /// now, and returns how many it had to drop so far.
+    pub fn hurry(&self) -> Result<u32> {
         control(Ok(self.handle), EVENT_TRACE_CONTROL_FLUSH)
-            .map_or(0, |now| now.EventsLost + now.RealTimeBuffersLost)
+            .map(|now| now.EventsLost + now.RealTimeBuffersLost)
     }
 }
 
