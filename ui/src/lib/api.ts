@@ -66,6 +66,9 @@ export interface Load {
   exact: boolean;
 }
 
+/** When the small window over the game is there. */
+export type Overlay = 'always' | 'trouble' | 'never';
+
 export interface Status {
   at: number;
   mode: 'normal' | 'match';
@@ -112,8 +115,13 @@ export interface Status {
   moment: { at: number } | null;
   /** Set while the game runs. */
   game: { since: number } | null;
-  /** The small window over the game can be dragged to another place. */
-  moving: boolean;
+  play: {
+    overlay: Overlay;
+    /** The name of the key that marks a moment of lag. */
+    key: string;
+    /** The small window over the game can be dragged to another place. */
+    moving: boolean;
+  };
   /** Set while everything above is only pretended. */
   simulation: { scenario: string; pretends: string; tour: boolean } | null;
 }
@@ -136,16 +144,10 @@ export interface Choice {
   name: string;
 }
 
-/** When the small window over the game is there. */
-export type Overlay = 'always' | 'trouble' | 'never';
-
 export interface About {
   version: string;
   starts_with_windows: boolean;
   scenarios: { id: string; name: string }[];
-  overlay: Overlay;
-  /** The name of the key that marks a moment of lag. */
-  key: string;
 }
 
 export const api = {

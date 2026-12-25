@@ -31,6 +31,8 @@ const NATIVE = `
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint what, int x, int y, int data, IntPtr extra);
+    [DllImport("user32.dll")]
+    public static extern void keybd_event(byte key, byte scan, uint what, IntPtr extra);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string title);
@@ -46,6 +48,12 @@ const NATIVE = `
       public int X, Y, Right, Bottom;
       public int Width { get { return Right - X; } }
       public int Height { get { return Bottom - Y; } }
+    }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Area area);
+    public static Area PlaceOf(IntPtr window) {
+      Area area;
+      GetWindowRect(window, out area);
+      return area;
     }
     [DllImport("user32.dll")]
     static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr a, IntPtr b);
@@ -115,6 +123,12 @@ const NATIVE = `
       return (after - before) / clock.Elapsed.TotalSeconds;
     }
 '@;`;
+const PHOTO = (file) => `
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $area = [Windows.Forms.SystemInformation]::VirtualScreen
+    $image = New-Object Drawing.Bitmap $area.Width, $area.Height
+    [Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
+    $image.Save('${file}')`;
 /** The app has invisible helper windows too, so only the title tells which one is meant. */
 const find = (title) => `[Native.Api]::FindWindow([IntPtr]::Zero, '${title}')`;
 
@@ -258,6 +272,57 @@ export const isMinimized = (title) =>
   powershell(`${NATIVE} [Native.Api]::IsIconic(${find(title)})`) === 'True';
 export const isVisible = (title) =>
   powershell(`${NATIVE} [Native.Api]::IsWindowVisible(${find(title)})`) === 'True';
+
+/** Builds the program that stands in for the game. */
+export const buildGame = (program) =>
+  powershell(`Add-Type -Path '${join(import.meta.dirname, 'game.cs')}' -OutputAssembly '${program}' \`
+    -OutputType WindowsApplication -ReferencedAssemblies System, System.Windows.Forms, System.Drawing`);
+
+/** Starts it and clicks into it, which brings it to the front. */
+export function startGame(program, args = []) {
+  const script = `${NATIVE} ${asUser(program, args, false)} ${untilVisible('Stand-in for the game')}
+    Start-Sleep -Milliseconds 500
+    [Native.Api]::SetCursorPos(700, 900) | Out-Null
+    2, 4 | ForEach-Object { [Native.Api]::mouse_event($_, 0, 0, 0, [IntPtr]::Zero) }`;
+  powershell(script, 'ignore');
+}
+
+/** Where the small window over the game is, or nothing while it is hidden. */
+export function overlay() {
+  const place = powershell(`${NATIVE}
+    $window = [Native.Api]::FindVisible('BlackBoxOverlay')
+    if ($window -ne [IntPtr]::Zero) {
+      $area = [Native.Api]::PlaceOf($window)
+      "$($area.X) $($area.Y) $($area.Width) $($area.Height)"
+    }`);
+  if (!place) return null;
+  const [x, y, width, height] = place.split(' ').map(Number);
+  return { x, y, width, height };
+}
+
+/** Holds a key down as long as a person does. */
+export const press = (key) =>
+  powershell(`${NATIVE}
+    0, 2 | ForEach-Object {
+      [Native.Api]::keybd_event(${key}, 0, $_, [IntPtr]::Zero)
+      Start-Sleep -Milliseconds 70
+    }`);
+
+/** Drags whatever lies at the first place to the second one, and takes a picture before letting go. */
+export const drag = (from, to, picture) =>
+  powershell(`${NATIVE}
+    [Native.Api]::SetCursorPos(${from.x}, ${from.y}) | Out-Null
+    Start-Sleep -Milliseconds 200
+    [Native.Api]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+    1..20 | ForEach-Object {
+      Start-Sleep -Milliseconds 20
+      $x = ${from.x} + (${to.x} - ${from.x}) * $_ / 20
+      $y = ${from.y} + (${to.y} - ${from.y}) * $_ / 20
+      [Native.Api]::SetCursorPos($x, $y) | Out-Null
+    }
+    Start-Sleep -Milliseconds 200
+    ${PHOTO(picture)}
+    [Native.Api]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)`);
 
 /** Asks the window to close, like the button in its corner. */
 export const close = (title) =>
@@ -413,10 +478,4 @@ export const waitForWeb = () =>
     }`);
 
 /** The whole desktop, to see the real window with its title bar. */
-export const photograph = (file) =>
-  powershell(`
-    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-    $area = [Windows.Forms.SystemInformation]::VirtualScreen
-    $image = New-Object Drawing.Bitmap $area.Width, $area.Height
-    [Drawing.Graphics]::FromImage($image).CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
-    $image.Save('${file}')`);
+export const photograph = (file) => powershell(PHOTO(file));

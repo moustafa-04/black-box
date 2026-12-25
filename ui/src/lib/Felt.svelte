@@ -4,18 +4,16 @@
 
   interface Props {
     status: Status;
-    /** What does the same while the game is in front. */
-    key: string;
     onmark: () => void;
   }
-  let { status, key, onmark }: Props = $props();
+  let { status, onmark }: Props = $props();
 
   const noted = $derived(status.moment !== null && status.at - status.moment.at < 4000);
 </script>
 
 <button type="button" onclick={onmark}>
   <!-- Both lie on top of each other, so that nothing moves. -->
-  <span class={{ hidden: noted }} aria-hidden={noted}>حسيت بلاق <kbd>{key}</kbd></span>
+  <span class={{ hidden: noted }} aria-hidden={noted}>حسيت بلاق <kbd>{status.play.key}</kbd></span>
   <span class={{ hidden: !noted }} aria-live="polite">
     {#if noted}<Mark tone="good" size={18} />سُجّلت اللحظة{/if}
   </span>

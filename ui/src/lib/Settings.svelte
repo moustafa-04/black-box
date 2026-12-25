@@ -17,6 +17,8 @@
     ['never', 'مخفية'],
   ];
 
+  const play = $derived(status?.play);
+
   let panel: HTMLElement;
   let copied = $state<'' | 'copied' | 'failed'>('');
   let listening = $state(false);
@@ -46,19 +48,17 @@
       listening = false;
       return;
     }
-    const name = await api.setKey(e.code);
-    refused = name === null;
-    if (name) {
-      about.key = name;
-      listening = false;
-    }
+    refused = (await api.setKey(e.code)) === null;
+    if (refused) return;
+    listening = false;
+    onchange();
   }
 
   /** Nobody could fix the small window in its place any more. */
   function closed(e: ToggleEvent) {
     if (e.newState !== 'closed') return;
     listening = refused = false;
-    if (status?.moving) api.moveOverlay(false).then(onchange);
+    if (play?.moving) api.moveOverlay(false).then(onchange);
   }
 </script>
 
@@ -92,11 +92,9 @@
         <input
           type="radio"
           name="overlay"
-          checked={about.overlay === id}
-          onchange={() => {
-            about.overlay = id;
-            api.setOverlay(id);
-          }}
+          checked={play?.overlay === id}
+          disabled={!play}
+          onchange={() => api.setOverlay(id).then(onchange)}
         />
         {name}
       </label>
@@ -105,11 +103,11 @@
   <button
     type="button"
     class="row"
-    aria-pressed={status?.moving ?? false}
-    disabled={!status}
-    onclick={() => api.moveOverlay(!status?.moving).then(onchange)}
+    aria-pressed={play?.moving ?? false}
+    disabled={!play}
+    onclick={() => api.moveOverlay(!play?.moving).then(onchange)}
   >
-    {#if status?.moving}
+    {#if play?.moving}
       <span>
         اسحبها الآن إلى المكان المناسب
         <small>يُحفظ المكان وحده. اضغط هنا عندما تنتهي.</small>
@@ -123,6 +121,7 @@
     type="button"
     class="row"
     aria-pressed={listening}
+    disabled={!play}
     onclick={() => {
       listening = !listening;
       refused = false;
@@ -142,7 +141,7 @@
         {/if}
       </small>
     </span>
-    <kbd class={{ listening }}>{listening ? '…' : about.key}</kbd>
+    <kbd class={{ listening }}>{listening ? '…' : play?.key}</kbd>
   </button>
 
   <h2>البرنامج</h2>

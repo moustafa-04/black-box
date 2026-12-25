@@ -101,8 +101,8 @@
   <div class={['stage', { outage: outage && !setup && !lost }]}>
     <header>
       <p class="question">{setup && !lost ? '' : 'كيف النت الآن؟'}</p>
-      {#if status?.mode === 'match' && about && !setup && !lost}
-        <Felt {status} key={about.key} onmark={() => api.mark().then(refresh)} />
+      {#if status?.mode === 'match' && !setup && !lost}
+        <Felt {status} onmark={() => api.mark().then(refresh)} />
       {/if}
       {#if status && !status.simulation && !setup && !lost}
         <label class="switch">

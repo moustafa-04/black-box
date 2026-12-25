@@ -27,8 +27,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: rustup component add clippy rustfmt
       - run: cargo fmt --all --check
-      - run: cargo clippy -p blackbox-core --all-targets -- -D warnings
-      - run: cargo test -p blackbox-core
+      - run: cargo clippy -p blackbox-core -p blackbox-overlay --all-targets -- -D warnings
+      - run: cargo test -p blackbox-core -p blackbox-overlay
 
   windows:
     runs-on: windows-latest

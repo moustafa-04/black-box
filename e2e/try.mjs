@@ -132,6 +132,8 @@ async function save(name) {
   await session.detach();
 }
 
+/** What the page itself is told. */
+const status = () => page.evaluate(() => window.__TAURI_INTERNALS__.invoke('status'));
 const button = (name) => page.getByRole('button', { name });
 const toggle = (name) => page.getByRole('switch', { name });
 
@@ -331,6 +333,100 @@ await step('use of the machine', async () => {
   await toggle('وضع المباراة').click();
 });
 
+const GAME = join(process.env.PUBLIC, 'Overwatch.exe');
+const F8 = 0x77;
+const inTheMiddle = ({ x, y, width, height }) => ({ x: x + (width >> 1), y: y + (height >> 1) });
+/** Presses the key, and returns whether that was taken for a moment of lag. */
+async function pressed() {
+  const before = (await status()).moment?.at ?? 0;
+  const at = Date.now();
+  windows.press(F8);
+  await sleep(1_000);
+  const after = (await status()).moment?.at ?? 0;
+  if (after > before) console.log(`noted ${after - at} ms after the script had started`);
+  return after > before;
+}
+
+await step('the small window can be moved, without a game too', async () => {
+  assert.equal(windows.overlay(), null);
+  await button('الإعدادات').click();
+  await button('تغيير مكان النافذة الصغيرة').click();
+  await until('the small window is there', 5, () => windows.overlay());
+  const before = windows.overlay();
+  assert.equal(before.x + before.width, 1920, 'it does not begin at the right edge');
+  windows.drag(inTheMiddle(before), { x: 300, y: 200 }, join(pictures, 'overlay-dragged.png'));
+  await sleep(1_000);
+  const after = windows.overlay();
+  console.log(before, after);
+  const { x, y } = inTheMiddle(after);
+  assert(Math.abs(x - 300) < 20 && Math.abs(y - 200) < 20);
+  await button('اسحبها الآن').click();
+  await until('the small window is gone', 3, () => !windows.overlay());
+  await page.keyboard.press('Escape');
+});
+
+await step('match mode comes with the game, and the small window with it', async () => {
+  windows.buildGame(GAME);
+  assert.equal(await toggle('وضع المباراة').isChecked(), false);
+  windows.startGame(GAME);
+  await until('match mode is on', 6, () => toggle('وضع المباراة').isChecked());
+  await page.getByText('Overwatch تعمل الآن').waitFor({ timeout: 2_000 });
+  await until('the small window is there', 3, () => windows.overlay());
+  const { x, y } = inTheMiddle(windows.overlay());
+  console.log(windows.overlay());
+  assert(Math.abs(x - 300) < 60 && Math.abs(y - 200) < 20, 'it forgot its place');
+  await sleep(2_000);
+  windows.photograph(join(pictures, 'overlay.png'));
+});
+
+await step('the key marks a moment while the game is in front', async () => {
+  assert(await pressed(), 'the key did nothing');
+  windows.photograph(join(pictures, 'overlay-noted.png'));
+  await waitForEvent('لحظة لاق', 10);
+  await sleep(3_500);
+  windows.photograph(join(pictures, 'overlay-reason.png'));
+  await button('التفاصيل').first().click();
+  await sleep(400);
+  await save('moment.png');
+});
+
+await step('another window gets neither the small window nor the key', async () => {
+  windows.start(program, NAME);
+  await until('the small window is gone', 5, () => !windows.overlay());
+  windows.photograph(join(pictures, 'overlay-hidden.png'));
+  assert.equal(await pressed(), false, 'the key belongs to the other window now');
+});
+
+await step('match mode goes with the game', async () => {
+  windows.kill('Overwatch');
+  await until('match mode is off', 6, async () => !(await toggle('وضع المباراة').isChecked()));
+  assert.equal(windows.overlay(), null);
+});
+
+await step('a game that lets nobody have hotkeys', async () => {
+  windows.startGame(GAME, ['greedy']);
+  await until('the small window is there', 8, () => windows.overlay());
+  await sleep(1_000);
+  assert(await pressed(), 'the key did nothing');
+  console.log(lastInLog('does not report') ?? 'Windows reports the key all the same');
+  await sleep(4_000);
+  assert(await pressed(), 'the key did nothing the second time');
+  await browser.close();
+  measure('during play');
+  await connect();
+});
+
+await step('the small window waits for trouble if one wants', async () => {
+  await button('الإعدادات').click();
+  await page.getByText('عند المشكلة', { exact: true }).click();
+  await until('the small window is gone', 3, () => !windows.overlay());
+  await page.getByText('دائمًا', { exact: true }).click();
+  await until('the small window is back', 3, () => windows.overlay());
+  await page.keyboard.press('Escape');
+  windows.kill('Overwatch');
+  await until('match mode is off', 6, async () => !(await toggle('وضع المباراة').isChecked()));
+});
+
 await step('the simulation leaves the real log alone', async () => {
   const faults = () => stored('SELECT * FROM incidents');
   const before = faults();
@@ -351,7 +447,10 @@ await step('the simulation leaves the real log alone', async () => {
     await waitForHeadline(says, 25);
     await sleep(1_200);
     await save(`simulated-${picture}.png`);
-    if (picture === 'slow-provider') await checkIcon(`محاكاة: ${says}`, 'icon-simulated.png');
+    if (picture === 'slow-provider') {
+      await checkIcon(`محاكاة: ${says}`, 'icon-simulated.png');
+      assert(windows.overlay(), 'the simulation does not show the small window');
+    }
   }
   await button('إنهاء المحاكاة').click();
   await button('إنهاء المحاكاة').waitFor({ state: 'detached', timeout: 3_000 });
@@ -431,6 +530,7 @@ await step('the menu of the icon', async () => {
     `${NAME}: ممتاز`,
     `افتح ${NAME}`,
     'وضع المباراة',
+    'النافذة الصغيرة فوق اللعبة',
     'التشغيل مع ويندوز',
     END,
   ]);

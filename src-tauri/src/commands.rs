@@ -23,6 +23,16 @@ pub struct View {
     #[serde(flatten)]
     status: Status,
     simulation: Option<simulation::View>,
+    play: Playing,
+}
+
+/// How the user wants to have it during play. It can change without the page: in the menu of the
+/// icon, or when a game comes to the front.
+#[derive(Serialize)]
+pub struct Playing {
+    overlay: When,
+    /// The name of the key that marks a moment.
+    key: String,
     /// The small window waits to be dragged to another place.
     moving: bool,
 }
@@ -39,8 +49,6 @@ pub struct About {
     version: &'static str,
     starts_with_windows: bool,
     scenarios: Vec<Named>,
-    overlay: When,
-    key: String,
 }
 
 /// What the user says about one hop of the route.
@@ -53,8 +61,7 @@ pub struct Choice {
 }
 
 #[tauri::command(async)]
-pub fn about(app: State<App>) -> About {
-    let choices = *app.play.choices();
+pub fn about() -> About {
     About {
         version: env!("CARGO_PKG_VERSION"),
         starts_with_windows: system::starts_with_windows(),
@@ -65,8 +72,6 @@ pub fn about(app: State<App>) -> About {
                 name: text_ar::scenario(id),
             })
             .collect(),
-        overlay: choices.when,
-        key: choices.key.to_string(),
     }
 }
 
@@ -77,10 +82,15 @@ pub fn status(app: State<App>) -> Option<View> {
         Some(simulation) => simulation.monitor().status(),
         None => app.real.status(),
     };
+    let choices = *app.play.choices();
     Some(View {
         status: status?,
         simulation: simulation.map(|s| s.view()),
-        moving: app.play.choices().moving,
+        play: Playing {
+            overlay: choices.when,
+            key: choices.key.to_string(),
+            moving: choices.moving,
+        },
     })
 }
 
