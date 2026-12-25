@@ -1,7 +1,7 @@
 //! Explains the moments at which the user felt lag, from everything measured around them.
 
 use crate::diagnosis::{self, FaultKind, Finding, Hint, Level, Segment, Station, Witnesses};
-use crate::incident::Incident;
+use crate::incident::{self, Incident};
 use crate::model::{Now, Role};
 use crate::pc::{self, History, Load, Part, Usage};
 use crate::stats;
@@ -122,13 +122,16 @@ struct Line {
 }
 
 impl Line {
-    fn found(finding: Finding, stream: &Stream) -> Line {
+    fn found(finding: Finding, evidence: &Evidence, now: Now) -> Line {
         let (from, to) = (finding.first_bad, finding.last_bad);
+        let compare = || {
+            let troubles = incident::times(evidence.incidents, now);
+            let stream = evidence.stream;
+            stream.compare(finding.pings, from, to, &troubles)
+        };
+        let compared = (finding.kind == FaultKind::Loss).then(compare).flatten();
         Line {
-            direction: match finding.kind {
-                FaultKind::Loss => stream.direction(finding.pings, from, to),
-                _ => None,
-            },
+            direction: compared.and_then(|c| c.direction),
             hint: (finding.kind == FaultKind::Delay).then_some(Hint::Congestion),
             kind: finding.kind,
             segments: finding.segments,
@@ -144,7 +147,7 @@ impl Line {
             hint: incident.hint,
             direction: incident.direction,
             level: incident.level,
-            since: now.mono - (now.wall - incident.start),
+            since: now.mono_at(incident.start),
         }
     }
 }
@@ -210,7 +213,7 @@ pub fn explain(evidence: &Evidence, at: Now, until: i64) -> Explanation {
 fn on_the_way(evidence: &Evidence, at: Now, until: i64) -> Option<Line> {
     let from = at.mono - AROUND_MS;
     let found = diagnosis::look_back(evidence.witnesses, from, at.mono, until);
-    let found = found.map(|finding| Line::found(finding, evidence.stream));
+    let found = found.map(|finding| Line::found(finding, evidence, at));
     // A fault that has been going on for a while is known better than half a minute can show it.
     let known = evidence
         .incidents
@@ -226,7 +229,7 @@ fn on_the_way(evidence: &Evidence, at: Now, until: i64) -> Option<Line> {
         {
             Some(Line {
                 kind: found.kind,
-                direction: found.direction.or(known.direction),
+                direction: known.direction.or(found.direction),
                 ..known
             })
         }

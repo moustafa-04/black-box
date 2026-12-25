@@ -53,6 +53,17 @@ impl Incident {
     }
 }
 
+/// The times of the faults of the line, in monotonic milliseconds. Those that still go on have no
+/// end in sight.
+pub fn times<'a>(incidents: impl IntoIterator<Item = &'a Incident>, now: Now) -> Vec<(i64, i64)> {
+    let faults = incidents.into_iter().filter(|i| i.kind != FaultKind::Dns);
+    let time = |i: &Incident| {
+        let end = i.end.map_or(i64::MAX, |end| now.mono_at(end));
+        (now.mono_at(i.start), end)
+    };
+    faults.map(time).collect()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     /// Insert or replace.
@@ -170,6 +181,8 @@ struct Open {
     /// Strength of the verdict that the place was taken from, and where its data begins.
     evidence: f64,
     judged_from: i64,
+    /// The number of lost pings that the direction rests on.
+    compared: u32,
     /// Whether it was ever certain that there is a fault at all.
     certain: bool,
     /// The fault that it began with has stopped. What is measured now may belong to another one.
@@ -294,7 +307,11 @@ impl Open {
         if finding.kind >= incident.kind {
             incident.hint = finding.hint;
         }
-        incident.direction = finding.direction.or(incident.direction);
+        // Where the direction is not clear any more after more was lost, it is not told either.
+        if let Some(compared) = finding.compared.filter(|c| c.lost >= self.compared) {
+            self.compared = compared.lost;
+            incident.direction = compared.direction;
+        }
         incident.stall_ms = incident.stall_ms.max(finding.stall_ms);
 
         if finding.kind == FaultKind::Outage {
@@ -617,6 +634,7 @@ impl Tracker {
             course: Course::default(),
             evidence: finding.evidence,
             judged_from: finding.first_bad,
+            compared: 0,
             certain: false,
             passed: false,
             noticed: now.mono,
@@ -639,6 +657,7 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stream::Compared;
     use crate::window::Counts;
 
     fn at(seconds: i64) -> Now {
@@ -660,7 +679,7 @@ mod tests {
             added_us: None,
             hint: None,
             pings: Counts::default(),
-            direction: None,
+            compared: None,
             stall_ms: None,
             first_bad: from * 1_000,
             last_bad: to * 1_000,
@@ -676,6 +695,27 @@ mod tests {
             panic!("expected one incident, got {changes:?}");
         };
         incident.clone()
+    }
+
+    #[test]
+    fn the_direction_comes_from_the_most_lost_pings() {
+        let mut t = Tracker::default();
+        let mut told = |second, compared: Option<(u32, Option<Direction>)>| {
+            let seen = Finding {
+                compared: compared.map(|(lost, direction)| Compared { lost, direction }),
+                ..finding(2, second, CABLE, 0.99)
+            };
+            t.update(at(second), Some(&seen), &[]);
+            t.current().unwrap().direction
+        };
+        let upload = Some(Direction::Upload);
+        assert_eq!(told(5, None), None);
+        assert_eq!(told(6, Some((5, upload))), upload);
+        // Nothing to compare with, or a look at less than before.
+        assert_eq!(told(7, None), upload);
+        assert_eq!(told(8, Some((4, None))), upload);
+        // It was a coincidence after all.
+        assert_eq!(told(9, Some((20, None))), None);
     }
 
     #[test]

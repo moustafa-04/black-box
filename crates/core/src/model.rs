@@ -20,6 +20,11 @@ impl Now {
     pub fn wall_at(&self, mono: i64) -> i64 {
         self.wall - (self.mono - mono)
     }
+
+    /// The monotonic time that belongs to a time of the clock.
+    pub fn mono_at(&self, wall: i64) -> i64 {
+        self.mono - (self.wall - wall)
+    }
 }
 
 /// Where a target sits on the way from the PC to the internet.

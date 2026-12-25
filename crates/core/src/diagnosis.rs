@@ -14,7 +14,7 @@
 
 use crate::model::{Role, TargetId};
 use crate::stats::{ln_add, ln_rare, ln_unknown};
-use crate::stream::Direction;
+use crate::stream::Compared;
 use crate::window::{Counts, Kind, Shows, Window};
 use serde::{Deserialize, Serialize};
 
@@ -186,9 +186,9 @@ pub struct Finding {
     pub hint: Option<Hint>,
     /// Pings of the affected targets while it lasted.
     pub pings: Counts,
-    /// Which way the packets got lost, and the longest that the game waited for one, where the
-    /// game's own packets show that.
-    pub direction: Option<Direction>,
+    /// What the game's own packets show: which way the others got lost, and the longest that the
+    /// game waited for one.
+    pub compared: Option<Compared>,
     pub stall_ms: Option<u32>,
     /// Monotonic send times of the first and last bad packet.
     pub first_bad: i64,
@@ -217,7 +217,7 @@ impl Finding {
             added_us: None,
             hint: None,
             pings: Counts::default(),
-            direction: None,
+            compared: None,
             stall_ms: None,
             first_bad: first,
             last_bad: last,
@@ -828,7 +828,7 @@ impl<'a> Search<'a> {
             added_us: self.added_latency(kind, &affected, begun - 1, until),
             hint: None,
             pings,
-            direction: None,
+            compared: None,
             stall_ms: None,
             first_bad: begun,
             last_bad,
@@ -942,7 +942,7 @@ impl<'a> Search<'a> {
             added_us: self.added_latency(timed, &affected, start - 1, last_bad),
             hint: None,
             pings,
-            direction: None,
+            compared: None,
             stall_ms: None,
             first_bad: start,
             last_bad,

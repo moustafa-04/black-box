@@ -6,7 +6,7 @@
 
 use crate::baseline::Baseline;
 use crate::diagnosis::{self, FaultKind, Finding, Hint, Level, Note, Segment};
-use crate::incident::{Change, Incident, Tracker};
+use crate::incident::{self, Change, Incident, Tracker};
 use crate::model::*;
 use crate::moment::{self, Moment};
 use crate::pc::{History, Load, Part, Usage};
@@ -49,8 +49,9 @@ const FIRST_LOOK_MS: i64 = 4_000;
 const SAME_MOMENT_MS: i64 = 3_000;
 /// How long the window goes on talking about the latest moment.
 const REMEMBER_MOMENT_MS: i64 = 120_000;
-/// Faults that ended this long ago can still explain a moment.
-const REMEMBER_FAULT_MS: i64 = 120_000;
+/// Faults that ended this long ago are still of use. They explain moments, and what was measured
+/// while they lasted does not show what is usual.
+const REMEMBER_FAULT_MS: i64 = 900_000;
 /// Whoever comes back to the same game server this soon goes on with the same match.
 const SAME_MATCH_MS: i64 = 300_000;
 /// A game server that was heard this lately is there, whatever becomes of the pings.
@@ -1047,11 +1048,12 @@ impl Engine {
         let mut verdict = diagnosis::judge(&self.witnesses(), horizon, self.floor);
         self.floor = verdict.floor;
         self.notes = std::mem::take(&mut verdict.notes);
+        let troubles = self.troubles(now);
         if let Some(finding) = &mut verdict.active {
-            ask_stream(&self.stream, finding, horizon);
+            ask_stream(&self.stream, finding, horizon, &troubles);
         }
         for finding in &mut verdict.over {
-            ask_stream(&self.stream, finding, finding.last_bad);
+            ask_stream(&self.stream, finding, finding.last_bad, &troubles);
         }
 
         // Windows knows at once when the cable is out. That beats waiting for lost packets.
@@ -1197,7 +1199,13 @@ impl Engine {
         }
     }
 
-    /// Keeps the faults that are over for a while, because they may explain a moment.
+    /// The times of all faults that are known of, in monotonic milliseconds.
+    fn troubles(&self, now: Now) -> Vec<(i64, i64)> {
+        let running = self.path_faults.current();
+        incident::times(self.past_faults.iter().chain(running), now)
+    }
+
+    /// Keeps the faults that are over for a while.
     fn remember(&mut self, now: Now, changes: &[Change]) {
         for change in changes {
             let key = match change {
@@ -1321,7 +1329,7 @@ fn incident(change: Change) -> Effect {
 }
 
 /// Adds what the game's own packets tell about a fault, as far as it is known until then.
-fn ask_stream(stream: &Stream, finding: &mut Finding, until: i64) {
+fn ask_stream(stream: &Stream, finding: &mut Finding, until: i64, troubles: &[(i64, i64)]) {
     let lost = matches!(
         finding.kind,
         FaultKind::Loss | FaultKind::Stall | FaultKind::Outage
@@ -1335,7 +1343,7 @@ fn ask_stream(stream: &Stream, finding: &mut Finding, until: i64) {
         finding.stall_ms = longest.filter(|ms| *ms >= STALL_WORTH_MS);
     }
     if finding.kind == FaultKind::Loss {
-        finding.direction = stream.direction(finding.pings, from, until);
+        finding.compared = stream.compare(finding.pings, from, until, troubles);
     }
 }
 
@@ -1348,7 +1356,7 @@ fn view(now: Now, f: &Finding) -> FindingView {
         share_pct: f.rate * 100.0,
         added_ms: f.added_us.map(|us| f64::from(us) / 1000.0),
         hint: f.hint,
-        direction: f.direction,
+        direction: f.compared.and_then(|c| c.direction),
         stall_ms: f.stall_ms,
         usage: None,
         since: now.wall_at(f.first_bad),

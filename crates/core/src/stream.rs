@@ -40,10 +40,11 @@ const SPACINGS: usize = 100;
 
 /// As long as the longest diagnosis window.
 const KEEP_MS: i64 = 905_000;
-/// The seconds before a fault that it is compared with, without those right before it.
-const BEFORE_MS: i64 = 60_000;
-const EDGE_MS: i64 = 1_000;
+/// A fault is compared with so many seconds before it, but not with those right before it. Often it
+/// has begun a little earlier than it seems.
+const CALM: usize = 60;
 const ENOUGH_CALM: usize = 10;
+const EDGE_MS: i64 = 5_000;
 /// No server sends more evenly than this, as a share.
 const LEAST_DOUBT: f64 = 0.004;
 
@@ -74,6 +75,15 @@ pub struct Second {
 pub enum Direction {
     Upload,
     Download,
+}
+
+/// What comes out if the game's packets are compared with the pings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compared {
+    /// The number of lost pings that it rests on.
+    pub lost: u32,
+    /// `None` where it is not clear, or where it is both.
+    pub direction: Option<Direction>,
 }
 
 /// Everything the game exchanges with one address.
@@ -315,24 +325,39 @@ impl Stream {
     }
 
     /// Which way the packets got lost of which `pings` tells, between `from` and `to`. `None` where
-    /// that is not clear, or where it is both.
-    pub fn direction(&self, pings: Counts, from: i64, to: i64) -> Option<Direction> {
-        let whole = |from: i64, to: i64| {
-            let seconds = self.seconds.iter();
-            seconds.filter(move |s| s.at >= from && s.at + 1_000 <= to)
+    /// there is nothing to compare with: what is usual can only be seen outside of the `troubles`,
+    /// the times of all faults that are known of.
+    pub fn compare(
+        &self,
+        pings: Counts,
+        from: i64,
+        to: i64,
+        troubles: &[(i64, i64)],
+    ) -> Option<Compared> {
+        let calm = |s: &&Second| {
+            let apart =
+                |(begun, over): &(i64, i64)| s.at + 1_000 <= begun - EDGE_MS || s.at >= *over;
+            i64::from(s.receive_gap_ms) < STALL / MS && troubles.iter().all(apart)
         };
-        let calm = |s: &&Second| i64::from(s.receive_gap_ms) < STALL / MS;
-        let count = |s: &Second| f64::from(s.received);
-        let before = whole(from - BEFORE_MS, from - EDGE_MS).filter(calm);
-        let (usual, spread) = mean_and_spread(before.clone().map(count))?;
-        let seconds = whole(from, to).count();
-        if before.count() < ENOUGH_CALM || seconds == 0 || usual < 1.0 {
+        let earlier = self.seconds.iter().rev();
+        let earlier = earlier.filter(|s| s.at + 1_000 <= from - EDGE_MS);
+        let received = |s: &Second| f64::from(s.received);
+        let before: Vec<f64> = earlier.filter(calm).take(CALM).map(received).collect();
+        let (usual, spread) = mean_and_spread(&before)?;
+        let whole = self.seconds.iter();
+        let whole = whole.filter(|s| s.at >= from && s.at + 1_000 <= to);
+        let during: Vec<f64> = whole.map(received).collect();
+        if before.len() < ENOUGH_CALM || during.is_empty() || usual < 1.0 {
             return None;
         }
-        let expected = usual * seconds as f64;
-        let missing = 1.0 - whole(from, to).map(count).sum::<f64>() / expected;
-        let doubt = LEAST_DOUBT + spread / usual / (seconds as f64).sqrt();
-        which_way(pings, missing, doubt, expected)
+        let seconds = during.len() as f64;
+        let expected = usual * seconds;
+        let missing = 1.0 - during.iter().sum::<f64>() / expected;
+        let doubt = LEAST_DOUBT + spread / usual / seconds.sqrt();
+        Some(Compared {
+            lost: pings.bad,
+            direction: which_way(pings, missing, doubt, expected),
+        })
     }
 
     /// All connections of the game with their pace.
@@ -512,11 +537,11 @@ fn result(at: i64, good: bool) -> Entry {
     }
 }
 
-fn mean_and_spread(values: impl Iterator<Item = f64> + Clone) -> Option<(f64, f64)> {
-    let count = values.clone().count() as f64;
-    let mean = values.clone().sum::<f64>() / count;
-    let square = values.map(|v| (v - mean) * (v - mean)).sum::<f64>() / count;
-    (count > 0.0).then_some((mean, square.sqrt()))
+fn mean_and_spread(values: &[f64]) -> Option<(f64, f64)> {
+    let count = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / count;
+    let square = values.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / count;
+    (!values.is_empty()).then_some((mean, square.sqrt()))
 }
 
 /// How sure it has to be.
@@ -527,8 +552,8 @@ const FIRST_ODDS: f64 = -5.25;
 const ODDS_STEP: f64 = 0.15;
 const ODDS: usize = 81;
 /// Losses in both directions are about as bad if they are no more steps apart than this, which is
-/// about three to one. If they are further apart, only the worse one matters.
-const ALIKE: usize = 7;
+/// about two to one. If they are further apart, only the worse one matters.
+const ALIKE: usize = 5;
 /// Pings and packets do not meet exactly the same loss, because it comes and goes.
 const UNEVEN: f64 = 0.1;
 
@@ -803,7 +828,8 @@ mod tests {
             pings.total += 1;
             pings.bad += u32::from(is_lost(&up, at) || is_lost(&down, at));
         }
-        play.stream.direction(pings, 40_000, 100_000)
+        let compared = play.stream.compare(pings, 40_000, 100_000, &[]);
+        compared.unwrap().direction
     }
 
     #[test]
@@ -835,12 +861,20 @@ mod tests {
 
     #[test]
     fn no_direction_without_a_healthy_time_to_compare_with() {
-        let play = Play::of(&game(0..30_000), 30_000);
+        let play = Play::of(&game(0..60_000), 60_000);
         let pings = Counts { bad: 20, total: 60 };
-        assert_eq!(play.stream.direction(pings, 8_000, 30_000), None);
-        assert_eq!(
-            play.stream.direction(pings, 20_000, 30_000),
-            Some(Direction::Upload)
-        );
+        let compare = |from, troubles: &[(i64, i64)]| {
+            let compared = play.stream.compare(pings, from, 60_000, troubles);
+            compared.map(|c| (c.lost, c.direction))
+        };
+        let upload = Some((20, Some(Direction::Upload)));
+        assert_eq!(compare(8_000, &[]), None);
+        assert_eq!(compare(50_000, &[]), upload);
+        // Until shortly before something else was wrong, and nobody knows what is usual.
+        assert_eq!(compare(50_000, &[(9_000, 40_000)]), None);
+        // It is seen in the time before that.
+        assert_eq!(compare(50_000, &[(30_000, 40_000)]), upload);
+        // This fault itself does not get in the way.
+        assert_eq!(compare(50_000, &[(50_000, i64::MAX)]), upload);
     }
 }
