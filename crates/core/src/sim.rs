@@ -13,6 +13,7 @@ use crate::route::Echo;
 use crate::runner::{Events, Listening, Platform, Report};
 use crate::schedule::LARGE_PAYLOAD;
 use crate::stream::{Packet, Second};
+use crate::window::Shows;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -301,6 +302,7 @@ struct Talk {
     server: SocketAddrV4,
     /// The next packets, in milliseconds.
     next: i64,
+    /// The latest one that arrived, in microseconds.
     arrived: i64,
 }
 
@@ -309,7 +311,7 @@ impl Talk {
         Talk {
             server: SocketAddrV4::new(server, GAME_PORT),
             next: from,
-            arrived: 0,
+            arrived: from * 1_000,
         }
     }
 
@@ -419,6 +421,12 @@ impl World {
             let effects = self.engine.end_game(self.now);
             self.apply(effects);
         }
+    }
+
+    /// What becomes of an approach to the game server.
+    pub fn measure(&mut self, target: Target, server: Ipv4Addr, shows: Shows) {
+        self.roles.push((target.address, target.role));
+        self.engine.set_game(self.now, target, server, shows);
     }
 
     pub fn run(&mut self, seconds: f64) {
@@ -710,22 +718,27 @@ impl Pretend {
     }
 }
 
-/// Reports the packets of a pretend game until it ends, like the optional service does.
+/// Reports the packets of a pretend game until it ends, like the optional service does. The match
+/// has been on for a minute by then, because what is usual can only be learned from what was.
 fn report_game(net: &Mutex<Network>, events: &Events, ended: &Receiver<()>) {
+    const PLAYED_MS: i64 = 60_000;
     let every = Duration::from_millis(REPORT_EVERY_MS as u64);
-    let mut talk = Talk::new(GAME, events.at(Instant::now()) / 1_000);
-    events.listening(Listening::Works);
-    while ended.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
-        let until = events.at(Instant::now()) / 1_000;
-        let packets = talk.until(until, &mut net.lock().unwrap_or_else(|e| e.into_inner()));
-        let report = Report {
-            packets,
+    let now = || events.at(Instant::now()) / 1_000;
+    let begun = now();
+    let mut talk = Talk::new(GAME, begun - PLAYED_MS);
+    let mut report = |until: i64| {
+        let mut net = net.lock().unwrap_or_else(|e| e.into_inner());
+        events.report(Report {
+            packets: talk.until(until, &mut net),
             until: until * 1_000 - 1,
             ..Report::default()
-        };
-        if !events.report(report) {
-            return;
-        }
+        })
+    };
+    events.listening(Listening::Works);
+    let past = (begun - PLAYED_MS..begun).step_by(1_000);
+    let mut heard = past.fold(true, |heard, until| heard && report(until));
+    while heard && ended.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+        heard = report(now());
     }
 }
 

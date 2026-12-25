@@ -585,6 +585,7 @@ pub fn scenario(scenario: Scenario) -> &'static str {
         Scenario::Fine => "النت سليم",
         Scenario::RouterLoss => "ضعف قبل الراوتر",
         Scenario::CableWeak => "كبل ضعيف",
+        Scenario::UploadLoss => "ضياع في الرفع",
         Scenario::CableBusy => "ضغط على الخط",
         Scenario::OwnDownload => "تحميل من جهازك",
         Scenario::CableFlaps => "كبل مرتخٍ",
@@ -592,6 +593,7 @@ pub fn scenario(scenario: Scenario) -> &'static str {
         Scenario::ProviderSlow => "بطء عند المزوّد",
         Scenario::ProviderCut => "انقطاع عند المزوّد",
         Scenario::GameSlow => "بطء سيرفر اللعبة",
+        Scenario::ServerStalls => "توقف سيرفر اللعبة",
         Scenario::BusyPc => "معالج ممتلئ",
         Scenario::Unplugged => "كبل الجهاز مفصول",
         Scenario::NamesFail => "تعطّل الـDNS",
@@ -615,6 +617,10 @@ pub fn pretends(scenario: Scenario) -> String {
         Scenario::CableWeak => {
             return format!("يضيع نحو {lost} من الحزم بين الراوتر وجهاز المزوّد.");
         }
+        Scenario::UploadLoss => {
+            let lost = percent(30.0);
+            return format!("يضيع نحو {lost} مما يرسله جهازك بعد الراوتر، ويصل كل ما يُرسَل إليه.");
+        }
         Scenario::CableBusy => {
             let late = ms(90.0);
             return format!(
@@ -637,6 +643,7 @@ pub fn pretends(scenario: Scenario) -> String {
         Scenario::GameSlow => {
             return format!("يتأخر سيرفر اللعبة وحده نحو {}.", ms(110.0));
         }
+        Scenario::ServerStalls => "تتوقف حزم سيرفر اللعبة نصف ثانية كل ثانيتين، وباقي النت سليم.",
         Scenario::BusyPc => "الشبكة سليمة، لكن المعالج ممتلئ ولا يترك وقتًا للعبة.",
         Scenario::Unplugged => "كبل الشبكة مفصول من جهازك.",
         Scenario::NamesFail => "الخط سليم، لكن خادم الأسماء لا يرد.",

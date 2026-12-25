@@ -18,6 +18,7 @@ pub enum Scenario {
     Fine,
     RouterLoss,
     CableWeak,
+    UploadLoss,
     CableBusy,
     OwnDownload,
     CableFlaps,
@@ -25,6 +26,7 @@ pub enum Scenario {
     ProviderSlow,
     ProviderCut,
     GameSlow,
+    ServerStalls,
     BusyPc,
     Unplugged,
     NamesFail,
@@ -37,10 +39,11 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 19] = [
+    pub const ALL: [Scenario; 21] = [
         Scenario::Fine,
         Scenario::RouterLoss,
         Scenario::CableWeak,
+        Scenario::UploadLoss,
         Scenario::CableBusy,
         Scenario::OwnDownload,
         Scenario::CableFlaps,
@@ -48,6 +51,7 @@ impl Scenario {
         Scenario::ProviderSlow,
         Scenario::ProviderCut,
         Scenario::GameSlow,
+        Scenario::ServerStalls,
         Scenario::BusyPc,
         Scenario::Unplugged,
         Scenario::NamesFail,
@@ -70,6 +74,7 @@ impl Scenario {
             Scenario::Fine | Scenario::BusyPc | Scenario::Sleep | Scenario::FirstRun => vec![],
             Scenario::RouterLoss => vec![Fault::Loss(Segment::PcRouter, 0.4)],
             Scenario::CableWeak => vec![Fault::Loss(cable, 0.4)],
+            Scenario::UploadLoss => vec![Fault::LossUp(cable, 0.3)],
             Scenario::CableBusy | Scenario::OwnDownload => vec![Fault::Delay(cable, 90.0)],
             // About ten packets a second cross the cable.
             Scenario::CableFlaps => vec![Fault::Hiccups(cable, 35, 90)],
@@ -77,6 +82,7 @@ impl Scenario {
             Scenario::ProviderSlow => vec![Fault::Delay(Segment::Provider, 120.0)],
             Scenario::ProviderCut => vec![Fault::Cut(Segment::Provider)],
             Scenario::GameSlow => vec![Fault::Delay(Segment::Game, 110.0)],
+            Scenario::ServerStalls => vec![Fault::ServerStalls(2_000, 500)],
             Scenario::Unplugged => vec![Fault::Unplugged],
             Scenario::NamesFail => vec![Fault::DnsDown],
             Scenario::PingsBlocked => vec![Fault::PingsBlocked],
@@ -125,12 +131,14 @@ enum Setup {
 }
 
 /// The faults worth seeing, one after the other, each followed by a healthy pause.
-const TOUR: [Scenario; 11] = [
+const TOUR: [Scenario; 13] = [
     Scenario::CableWeak,
     Scenario::CableCut,
     Scenario::OwnDownload,
     Scenario::ProviderSlow,
     Scenario::GameSlow,
+    Scenario::ServerStalls,
+    Scenario::UploadLoss,
     Scenario::BusyPc,
     Scenario::RouterLoss,
     Scenario::ProviderCut,
@@ -339,7 +347,7 @@ fn pretend_route(names: &[Target], silent_provider: bool) -> Vec<Target> {
 mod tests {
     use super::*;
     use crate::schedule::Mode;
-    use crate::sim::World;
+    use crate::sim::{World, GAME};
     use crate::text_ar::headline;
 
     fn title(world: &World) -> String {
@@ -375,14 +383,16 @@ mod tests {
             | Scenario::FirstRun
             | Scenario::SilentDevice => ("ممتاز", 0.0),
             Scenario::RouterLoss => ("المشكلة بين جهازك والراوتر", 10.0),
-            Scenario::CableWeak => (cable(false), 12.0),
+            Scenario::CableWeak | Scenario::UploadLoss => (cable(false), 12.0),
             Scenario::CableBusy | Scenario::OwnDownload => (cable(false), 3.0),
-            // Cut at first, and then once more and once more.
-            Scenario::CableFlaps => (flapping, 12.0),
+            // Cut at first, and then once more. If a ping to the router gets lost at the same time,
+            // it takes the third time to tell where.
+            Scenario::CableFlaps => (flapping, 14.0),
             Scenario::CableCut => (cable(true), 5.0),
             Scenario::ProviderSlow => ("المشكلة من المزوّد", 3.0),
             Scenario::ProviderCut => ("النت مقطوع، والمشكلة من المزوّد", 5.0),
             Scenario::GameSlow => ("المشكلة من سيرفر اللعبة أو طريقه", 5.0),
+            Scenario::ServerStalls => ("المشكلة من سيرفر اللعبة أو طريقه", 4.0),
             Scenario::Unplugged => ("جهازك غير متصل بالشبكة", 4.0),
             Scenario::NamesFail => ("المواقع لا تفتح، والمشكلة من الـDNS", 15.0),
             Scenario::PingsBlocked => ("القياس محجوب، والنت يعمل", 11.0),
@@ -391,48 +401,73 @@ mod tests {
         }
     }
 
+    /// `heard` says whether anybody listens to the game's packets.
+    fn try_all(middle_router: bool, heard: bool) {
+        const SEEDS: u64 = 20;
+        for scenario in Scenario::ALL {
+            if scenario == Scenario::ServerStalls && !heard {
+                continue;
+            }
+            let (wanted, limit) = verdict(scenario, middle_router);
+            let silent_provider = scenario.setup() == Setup::SilentProvider;
+            // Evidence can be so weak that nothing is noticed for a while, or so lucky that it is
+            // strong at once.
+            let weak = scenario == Scenario::WeakEvidence;
+            // A stray ping that the server does not answer in between makes the place unsure.
+            let may_miss = weak || scenario == Scenario::ServerStalls;
+            let mut missed = 0;
+            for seed in 0..SEEDS {
+                let names = targets(middle_router, false);
+                let mut world = World::new(seed, pretend_route(&names, silent_provider));
+                if silent_provider {
+                    world.net.faults.push(Fault::IgnoresPing(Role::Provider));
+                }
+                world.engine.set_mode(world.now, Mode::Match);
+                world.play(heard.then_some(GAME));
+                world.run(20.0);
+                assert_eq!(title(&world), "ممتاز");
+
+                world.net.faults = scenario.faults(middle_router);
+                world.engine.on_link(world.now, world.net.link());
+                world.engine.check_names(world.now);
+                let named = says(&mut world, wanted, limit);
+                assert!(
+                    named || may_miss,
+                    "{scenario:?} {seed}: {:?}",
+                    title(&world)
+                );
+                missed += u64::from(!named);
+                world.run(10.0);
+
+                world.net.faults.clear();
+                world.engine.on_link(world.now, world.net.link());
+                world.engine.check_names(world.now);
+                // It takes a while to be sure that rare losses are over, and longer if few of them
+                // happened to come last. Another one, as every line has now and then, would look
+                // as if they went on.
+                world.net.stray_loss = 0.0;
+                let limit = if weak { 35.0 } else { 25.0 };
+                let recovered = says(&mut world, "ممتاز", limit);
+                assert!(recovered, "{scenario:?} {seed}: {:?}", title(&world));
+            }
+            assert!(missed <= SEEDS / 10, "{scenario:?}: {missed} times");
+        }
+    }
+
     #[test]
     fn every_scenario_gets_its_sentence_in_time_and_recovers() {
-        const SEEDS: u64 = 20;
-        for middle_router in [false, true] {
-            for scenario in Scenario::ALL {
-                let (wanted, limit) = verdict(scenario, middle_router);
-                let silent_provider = scenario.setup() == Setup::SilentProvider;
-                // Evidence can be so weak that nothing is noticed for a while, or so lucky that
-                // it is strong at once.
-                let weak = scenario == Scenario::WeakEvidence;
-                let mut missed = 0;
-                for seed in 0..SEEDS {
-                    let names = targets(middle_router, false);
-                    let mut world = World::new(seed, pretend_route(&names, silent_provider));
-                    if silent_provider {
-                        world.net.faults.push(Fault::IgnoresPing(Role::Provider));
-                    }
-                    world.engine.set_mode(world.now, Mode::Match);
-                    world.run(20.0);
-                    assert_eq!(title(&world), "ممتاز");
+        try_all(false, true);
+    }
 
-                    world.net.faults = scenario.faults(middle_router);
-                    world.engine.on_link(world.now, world.net.link());
-                    world.engine.check_names(world.now);
-                    let named = says(&mut world, wanted, limit);
-                    assert!(named || weak, "{scenario:?} {seed}: {:?}", title(&world));
-                    missed += u64::from(!named);
-                    world.run(10.0);
+    #[test]
+    fn so_it_does_with_a_middle_router() {
+        try_all(true, true);
+    }
 
-                    world.net.faults.clear();
-                    world.engine.on_link(world.now, world.net.link());
-                    world.engine.check_names(world.now);
-                    // It takes a while to be sure that rare losses are over. Another one, as every
-                    // line has now and then, would look as if they went on.
-                    world.net.stray_loss = 0.0;
-                    let limit = if weak { 35.0 } else { 20.0 };
-                    let recovered = says(&mut world, "ممتاز", limit);
-                    assert!(recovered, "{scenario:?} {seed}: {:?}", title(&world));
-                }
-                assert!(missed <= SEEDS / 10, "{scenario:?}: {missed} times");
-            }
-        }
+    #[test]
+    fn so_it_does_without_the_service() {
+        try_all(false, false);
+        try_all(true, false);
     }
 
     #[test]
@@ -453,5 +488,7 @@ mod tests {
         };
         details(Scenario::OwnDownload, "steam.exe");
         details(Scenario::BusyPc, "chrome.exe");
+        details(Scenario::ServerStalls, "تتوقف حزم السيرفر");
+        details(Scenario::UploadLoss, "الضائع هو ما يرسله جهازك");
     }
 }

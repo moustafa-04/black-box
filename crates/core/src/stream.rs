@@ -199,7 +199,7 @@ pub struct ServerView {
     pub longest_gap_ms: u32,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Stream {
     /// Not looked at yet, because earlier ones may still come.
     waiting: Vec<Packet>,
@@ -212,6 +212,22 @@ pub struct Stream {
     /// The first second that has not been handed out yet.
     next: i64,
     window: Window,
+}
+
+impl Default for Stream {
+    fn default() -> Stream {
+        /// Before anything that can happen, and far enough from the end of the numbers.
+        const NEVER: i64 = i64::MIN / 4;
+        Stream {
+            waiting: Vec::new(),
+            until: NEVER,
+            flows: Vec::new(),
+            server: None,
+            seconds: VecDeque::new(),
+            next: NEVER,
+            window: Window::default(),
+        }
+    }
 }
 
 impl Stream {
@@ -227,7 +243,7 @@ impl Stream {
         self.waiting.sort_by_key(|p| p.at);
         let ready = self.waiting.partition_point(|p| p.at <= until);
         let ready: Vec<Packet> = self.waiting.drain(..ready).collect();
-        let last_choice = self.until / SECOND;
+        let last_choice = self.until.div_euclid(SECOND);
         for packet in ready {
             // One that comes too late is taken as if it had just been sent.
             let at = packet.at.max(self.until);
@@ -236,7 +252,7 @@ impl Stream {
         self.until = self.until.max(until);
         self.end_seconds(self.until);
         let new = self.confirmed();
-        if self.until / SECOND != last_choice {
+        if self.until.div_euclid(SECOND) != last_choice {
             self.choose_server();
         }
         new
@@ -275,9 +291,10 @@ impl Stream {
         &self.window
     }
 
+    /// `None` until something can be said about the server.
     pub fn view(&self) -> Option<ServerView> {
         let address = self.server()?;
-        let last = self.seconds.back().copied().unwrap_or_default();
+        let last = self.seconds.back().copied()?;
         let longest = self.longest_gaps(last.at - 60_000, last.at + 1_000);
         Some(ServerView {
             address,
@@ -417,7 +434,7 @@ impl Stream {
             judged: self.until,
             // Only whole seconds can be compared with each other.
             second: Second {
-                at: (self.until / SECOND + 1) * 1_000,
+                at: (self.until.div_euclid(SECOND) + 1) * 1_000,
                 ..Second::default()
             },
             blind: false,
@@ -431,7 +448,9 @@ impl Stream {
 impl Server {
     fn note(&mut self, packet: Packet, window: &mut Window) {
         let at = packet.at;
-        if self.blind {
+        // If nobody has said anything for so long, the PC may have slept.
+        let paused = at - self.received_at.max(self.sent_at) >= OVER;
+        if self.blind || paused {
             self.blind = false;
             (self.received_at, self.sent_at, self.judged) = (at, at, at);
             self.sent_meanwhile = 0;
@@ -502,39 +521,49 @@ fn mean_and_spread(values: impl Iterator<Item = f64> + Clone) -> Option<(f64, f6
 
 /// How sure it has to be.
 const CLEAR: f64 = 0.9;
-/// What may get lost in one direction, as shares.
-const RATES: [f64; 12] = [
-    0.005, 0.01, 0.02, 0.035, 0.06, 0.1, 0.17, 0.28, 0.45, 0.65, 0.85, 0.999,
-];
-/// If the two directions are further apart than this in that list, only the worse one matters.
-const ALIKE: usize = 2;
+/// The shares that may get lost in one direction are tried from a few in a thousand to nearly all,
+/// in even steps of their log-odds.
+const FIRST_ODDS: f64 = -5.25;
+const ODDS_STEP: f64 = 0.15;
+const ODDS: usize = 81;
+/// Losses in both directions are about as bad if they are no more steps apart than this, which is
+/// about three to one. If they are further apart, only the worse one matters.
+const ALIKE: usize = 7;
+/// Pings and packets do not meet exactly the same loss, because it comes and goes.
+const UNEVEN: f64 = 0.1;
 
 /// Compares three explanations: what goes up gets lost, what comes down, or both about as much. A
 /// ping has to get through both ways, and the server's packets only one. `missing` is the share of
 /// those that did not arrive out of about `expected`, and `doubt` how much it varies when all is
 /// well.
 fn which_way(pings: Counts, missing: f64, doubt: f64, expected: f64) -> Option<Direction> {
-    let likelihood = |up: f64, down: f64| {
+    let share = |step: usize| 1.0 / (1.0 + (-FIRST_ODDS - ODDS_STEP * step as f64).exp());
+    let (bad, good) = (f64::from(pings.bad), f64::from(pings.total - pings.bad));
+    let there_and_back = |up: f64, down: f64| {
         let lost = (1.0 - (1.0 - up) * (1.0 - down)).clamp(0.000_5, 0.999_5);
-        let there_and_back = f64::from(pings.bad) * lost.ln()
-            + f64::from(pings.total - pings.bad) * (1.0 - lost).ln();
-        let spread = (doubt * doubt + down * (1.0 - down) / expected).sqrt();
+        bad * lost.ln() + good * (1.0 - lost).ln()
+    };
+    let one_way = |down: f64| {
+        let uneven = UNEVEN * down;
+        let spread = (doubt * doubt + uneven * uneven + down * (1.0 - down) / expected).sqrt();
         let off = (missing - down) / spread;
-        there_and_back - 0.5 * off * off - spread.ln()
+        -0.5 * off * off - spread.ln()
     };
-    let average = |of: &mut dyn Iterator<Item = f64>| {
-        let (mut sum, mut count) = (f64::NEG_INFINITY, 0.0f64);
-        for one in of {
-            sum = stats::ln_add(sum, one);
-            count += 1.0;
+    let (mut up, mut down, mut both) = (f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let (mut singles, mut pairs) = (0.0f64, 0.0f64);
+    let nothing_down = one_way(0.0);
+    for step in 0..ODDS {
+        let this = share(step);
+        let arrives = one_way(this);
+        singles += 1.0;
+        up = stats::ln_add(up, there_and_back(this, 0.0) + nothing_down);
+        down = stats::ln_add(down, there_and_back(0.0, this) + arrives);
+        for other in step.saturating_sub(ALIKE)..(step + ALIKE + 1).min(ODDS) {
+            pairs += 1.0;
+            both = stats::ln_add(both, there_and_back(share(other), this) + arrives);
         }
-        sum - count.ln()
-    };
-    let up = average(&mut RATES.iter().map(|rate| likelihood(*rate, 0.0)));
-    let down = average(&mut RATES.iter().map(|rate| likelihood(0.0, *rate)));
-    let pairs = (0..RATES.len()).flat_map(|a| (0..RATES.len()).map(move |b| (a, b)));
-    let mut alike = pairs.filter(|(a, b)| a.abs_diff(*b) <= ALIKE);
-    let both = average(&mut alike.by_ref().map(|(a, b)| likelihood(RATES[a], RATES[b])));
+    }
+    let (up, down, both) = (up - singles.ln(), down - singles.ln(), both - pairs.ln());
     let sum = stats::ln_add(up, stats::ln_add(down, both));
     if up - sum >= CLEAR.ln() {
         Some(Direction::Upload)
@@ -782,9 +811,9 @@ mod tests {
         let mut rng = Rng::new(5);
         let mut said = [[0; 3]; 3];
         for burst in [16, 200, 1_000] {
-            for share in [0.05, 0.15, 0.4] {
+            for share in [0.05f64, 0.15, 0.4] {
                 for _ in 0..8 {
-                    let both = 1.0 - (1.0 - share as f64).sqrt();
+                    let both = 1.0 - (1.0 - share).sqrt();
                     let cases = [(share, 0.0), (0.0, share), (both, both)];
                     for (case, (up, down)) in cases.into_iter().enumerate() {
                         let answer = match lose(&mut rng, up, down, burst) {

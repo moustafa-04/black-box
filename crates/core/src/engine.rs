@@ -862,7 +862,8 @@ impl Engine {
             // The offset keeps the large packets of different targets apart.
             let turn = (s.count.wrapping_add(i as u32)) % schedule::LARGE_EVERY == 0;
             let refused = matches!(s.large, Large::Refused { again_at } if now.mono < again_at);
-            let large = turn && !refused && s.shows == Shows::Everything;
+            // Whether long packets reach the game server is no question, because it gets none.
+            let large = turn && !refused && s.target.role != Role::Game;
             let token = self.next_token;
             self.next_token += 1;
             self.inflight.push(InFlight {
