@@ -3,20 +3,26 @@
 use crate::play::{self, When};
 use crate::system::{self, Service};
 use crate::{window, App};
+use blackbox_core::look::{self, Look};
 use blackbox_core::model::{Role, Target};
+use blackbox_core::review::{self, Review};
 use blackbox_core::route::{self, Hop};
 use blackbox_core::runner::Status;
 use blackbox_core::schedule::Mode;
 use blackbox_core::simulation::{self, Scenario};
+use blackbox_core::store::{self, Store};
 use blackbox_core::text_ar::{self, EventRow};
+use blackbox_core::timeline::{self, Timeline};
 use blackbox_core::{log, report};
 use blackbox_overlay::key::Key;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, State, WebviewWindow};
 
 const EVENTS: u32 = 100;
+const MATCHES: u32 = 20;
 
 /// What the window shows, and whether it is real.
 #[derive(Serialize)]
@@ -105,6 +111,43 @@ pub fn events(app: State<App>) -> Vec<EventRow> {
         }
         None => Vec::new(),
     }
+}
+
+/// Everything between two times, in steps that are at least so long, for a chart.
+#[tauri::command(async)]
+pub fn timeline(app: State<App>, from: i64, to: i64, step: i64) -> Option<Timeline> {
+    let read = move |store: &Store, now| timeline::read(store, from, to, step, now);
+    look_back(&app, "the timeline", read)
+}
+
+/// Everything about one moment.
+#[tauri::command(async)]
+pub fn look(app: State<App>, at: i64) -> Option<Look> {
+    look_back(&app, "a moment", move |store, now| {
+        look::look(store, at, now)
+    })
+}
+
+/// The latest matches, or times of play, and what was wrong in them.
+#[tauri::command(async)]
+pub fn reviews(app: State<App>) -> Option<Vec<Review>> {
+    look_back(&app, "the matches", |store, now| {
+        review::reviews(store, now, MATCHES)
+    })
+}
+
+/// Asks the records of what the window shows, beside the measurements.
+fn look_back<T: Send + 'static>(
+    app: &App,
+    what: &str,
+    read: impl FnOnce(&Store, i64) -> store::Result<T> + Send + 'static,
+) -> Option<T> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let now = now.as_millis() as i64;
+    let found = app.shown().read(move |store| read(store, now))?;
+    found
+        .map_err(|error| log!("{what} cannot be read: {error}"))
+        .ok()
 }
 
 #[tauri::command(async)]

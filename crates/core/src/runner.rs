@@ -10,7 +10,7 @@ use crate::store::{Store, DAY_MS, DNS_TARGET};
 use crate::stream::Packet;
 use crate::text_ar::{self, Headline};
 use crate::window::Shows;
-use crate::{log, logfile};
+use crate::{day, log, logfile};
 use serde::Serialize;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -56,9 +56,8 @@ pub enum Storage {
     /// The database in this folder.
     Folder(PathBuf),
     /// Nowhere: gone at the end of the run. Starts with this route as if the user had confirmed it
-    /// and every device had been known for a while, with the microseconds that it usually takes to
-    /// answer. An empty route is still to be found.
-    Memory(Vec<(Target, u32)>),
+    /// long ago, and with a pretended day behind it. An empty route is still to be found.
+    Memory(Vec<Target>),
 }
 
 /// What the optional service does while the game runs.
@@ -381,7 +380,11 @@ impl<P: Platform> Runner<P> {
         };
 
         let link = platform.link();
-        let last_seen = readable(store.last_seen()).flatten();
+        let last_seen = match storage {
+            Storage::Folder(_) => readable(store.last_seen()).flatten(),
+            // The pretended day goes on without a break.
+            Storage::Memory(_) => None,
+        };
         let confirmed = readable(store.setting(ROUTE_CONFIRMED)).flatten();
         let known = readable(store.targets()).unwrap_or_default();
         let mut runner = Runner {
@@ -797,15 +800,11 @@ fn open_store(path: &Path, now: i64) -> (Store, Option<String>) {
     }
 }
 
-fn store_in_memory(route: &[(Target, u32)], now: i64) -> Store {
+fn store_in_memory(route: &[Target], now: i64) -> Store {
     let mut store = Store::in_memory().expect("a database in memory always opens");
     let mut prepare = || {
-        let targets: Vec<Target> = route.iter().map(|(target, _)| target.clone()).collect();
-        for (target, (_, usual)) in store.set_targets(&targets)?.iter().zip(route) {
-            if target.answers_ping {
-                store.pretend_past(target.id, *usual, now)?;
-            }
-        }
+        store.set_targets(route)?;
+        day::record(&mut store, now)?;
         store.set_setting(ROUTE_CONFIRMED, "1")
     };
     if !route.is_empty() {

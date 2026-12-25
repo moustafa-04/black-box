@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod baseline;
+pub mod day;
 pub mod diagnosis;
 pub mod engine;
 pub mod glance;

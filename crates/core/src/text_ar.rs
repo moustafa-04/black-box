@@ -811,12 +811,11 @@ pub fn lane(lane: Lane) -> &'static str {
 
 /// Faults that are too close together to be shown one by one.
 pub fn several_faults(count: u32, longest: &str) -> String {
-    let faults = match count {
-        2 => "عطلان متقاربان".to_owned(),
-        3..=10 => format!("{count} أعطال متقاربة"),
-        _ => format!("{count} عطلًا متقاربًا"),
-    };
-    format!("{faults}. أطولها: {longest}")
+    match count {
+        2 => format!("عطلان متقاربان. أطولهما: {longest}"),
+        3..=10 => format!("{count} أعطال متقاربة. أطولها: {longest}"),
+        _ => format!("{count} عطلًا متقاربًا. أطولها: {longest}"),
+    }
 }
 
 /// How a minute without a fault went.

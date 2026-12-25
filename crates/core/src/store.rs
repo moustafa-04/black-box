@@ -22,8 +22,6 @@ pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 pub const KEEP_RAW_MS: i64 = 7 * DAY_MS;
 pub const KEEP_SUMMARY_MS: i64 = 365 * DAY_MS;
 const MINUTE_MS: i64 = 60_000;
-/// How many minutes of a past that never was the simulation starts with.
-const PRETEND_MINUTES: i64 = 10;
 
 /// Results of a minute can still arrive, or be taken back, for this long after its end.
 const SETTLE_MS: i64 = 10_000;
@@ -583,20 +581,6 @@ impl Store {
     pub fn raw_since(&self) -> Result<i64> {
         let pruned = self.setting(PRUNED_TO)?.and_then(|text| text.parse().ok());
         Ok(pruned.unwrap_or(i64::MIN))
-    }
-
-    /// Writes summaries of the last minutes, as if this target had been measured and had always
-    /// answered after `rtt_us`.
-    pub fn pretend_past(&mut self, target: TargetId, rtt_us: u32, now: i64) -> Result<()> {
-        let this_minute = now.div_euclid(MINUTE_MS);
-        for minute in this_minute - PRETEND_MINUTES..this_minute {
-            self.conn
-                .prepare_cached(
-                    "INSERT INTO minutes VALUES (?1, ?2, 60, 0, 0, 0, ?3, ?3, ?3, ?3, ?3, 0)",
-                )?
-                .execute(params![minute, target, rtt_us])?;
-        }
-        Ok(())
     }
 
     /// Per-minute medians of a target from `from` up to `to`, oldest first.

@@ -1,6 +1,7 @@
 //! Simulation mode in real time, as the window and the tray use it.
 
 use blackbox_core::diagnosis::Segment;
+use blackbox_core::incident::Incident;
 use blackbox_core::model::{GapReason, Role, Target};
 use blackbox_core::route;
 use blackbox_core::runner::Status;
@@ -29,6 +30,19 @@ fn wait_for(simulation: &Simulation, seconds: u64, what: impl Fn(&Status) -> boo
         assert!(Instant::now() < end, "it never happened: {status:#?}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Every simulation has a pretended day behind it. What happens from now on is what counts here.
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_millis() as i64
+}
+
+fn incidents(simulation: &Simulation, since: i64) -> Vec<Incident> {
+    let all = |store: &mut Store| store.incidents(100).unwrap();
+    let mut all = simulation.monitor().query(all).unwrap();
+    all.retain(|incident| incident.start >= since);
+    all
 }
 
 fn says(title: &str) -> impl Fn(&Status) -> bool + '_ {
@@ -67,6 +81,7 @@ fn a_fault_shows_up_under_the_real_names_and_goes_away() {
 /// Even right after its start, the simulation does not take a slow line for the usual thing.
 #[test]
 fn a_slow_line_stays_as_slow_as_it_is() {
+    let begun = now();
     let simulation = Simulation::start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::ProviderSlow);
@@ -79,8 +94,7 @@ fn a_slow_line_stays_as_slow_as_it_is() {
         assert_eq!(status.headline.title, "المشكلة من المزوّد");
         let added = status.snapshot.finding.unwrap().added_ms.unwrap();
         assert!((added - 120.0).abs() < 25.0, "{added} ms");
-        let in_log = |store: &mut Store| store.incidents(10).unwrap();
-        let incidents = simulation.monitor().query(in_log).unwrap();
+        let incidents = incidents(&simulation, begun);
         assert_eq!(incidents.len(), 1);
         logged.push(incidents[0].added_ms);
     }
@@ -93,20 +107,17 @@ fn a_slow_line_stays_as_slow_as_it_is() {
 /// Whoever clicks through the faults sees each one on its own, and finds each one in the log.
 #[test]
 fn one_fault_right_after_another_is_a_new_one() {
+    let begun = now();
     let simulation = Simulation::start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::CableBusy);
     wait_for(&simulation, 5, says("المشكلة من الكبل أو الراوتر الوسيط"));
 
-    let clicked = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let clicked = clicked.as_millis() as i64;
+    let clicked = now();
     simulation.play(Scenario::ProviderSlow);
     let status = wait_for(&simulation, 5, says("المشكلة من المزوّد"));
     assert!(status.snapshot.finding.unwrap().since >= clicked);
-    let incidents = simulation
-        .monitor()
-        .query(|store| store.incidents(10).unwrap())
-        .unwrap();
+    let incidents = incidents(&simulation, begun);
     let places: Vec<_> = incidents.iter().map(|i| i.segments.as_slice()).collect();
     assert_eq!(places, [[Segment::Provider], [Segment::RouterProvider]]);
     assert!(incidents[1].end.is_some_and(|end| end <= clicked));
@@ -125,6 +136,7 @@ fn a_failing_name_service_is_not_waited_for() {
 
 #[test]
 fn sleep_leaves_a_gap_and_no_outage() {
+    let begun = now();
     let simulation = Simulation::start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::Sleep);
@@ -132,11 +144,10 @@ fn sleep_leaves_a_gap_and_no_outage() {
     // It wakes up by itself.
     wait_for(&simulation, 12, says("ممتاز"));
     assert_eq!(simulation.view().scenario, Scenario::Fine);
-    let (incidents, gaps) = simulation
-        .monitor()
-        .query(|store| (store.incidents(10).unwrap(), store.gaps(10).unwrap()))
-        .unwrap();
-    assert_eq!(incidents, []);
+    let gaps = |store: &mut Store| store.gaps(10).unwrap();
+    let mut gaps = simulation.monitor().query(gaps).unwrap();
+    gaps.retain(|gap| gap.end >= begun);
+    assert_eq!(incidents(&simulation, begun), []);
     assert_eq!(gaps.len(), 1);
     assert_eq!(gaps[0].reason, GapReason::Sleep);
     assert!(gaps[0].end - gaps[0].start >= 5_000);

@@ -141,12 +141,6 @@ fn wavers_ms(fastest: f64) -> f64 {
     0.2 + fastest * 0.02
 }
 
-/// How many microseconds this device usually takes to answer in the pretend network.
-pub fn usual_us(target: &Target) -> u32 {
-    let fastest = fastest_ms(target.role, target.address);
-    ((fastest + wavers_ms(fastest) * std::f64::consts::LN_2) * 1000.0) as u32
-}
-
 fn crosses(role: Role, segment: Segment) -> bool {
     let reach = match role {
         Role::Router => 0,
@@ -386,9 +380,14 @@ const REPORT_AGE_MS: i64 = 150;
 
 impl World {
     pub fn new(seed: u64, targets: Vec<Target>) -> Self {
+        World::at(seed, targets, 1_800_000_000_000)
+    }
+
+    /// Begins at this time of the wall clock.
+    pub fn at(seed: u64, targets: Vec<Target>, wall: i64) -> Self {
         let now = Now {
             mono: 1_000_000,
-            wall: 1_800_000_000_000,
+            wall,
         };
         World {
             roles: targets.iter().map(|t| (t.address, t.role)).collect(),
@@ -428,9 +427,18 @@ impl World {
 
     /// Writes everything that has been recorded so far into a database.
     pub fn save(&self, store: &mut Store) -> crate::store::Result<()> {
+        self.save_as(store, 0)
+    }
+
+    /// The same for one of several worlds. Each needs its own number, because they all count their
+    /// incidents from the start.
+    pub fn save_as(&self, store: &mut Store, nth: u64) -> crate::store::Result<()> {
         let samples = self.samples.iter().map(|s| Record::Sample(*s));
         let gaps = self.gaps.iter().map(|g| Record::Gap(*g));
-        let incidents = self.incidents.values().cloned();
+        let incidents = self.incidents.values().map(|i| Incident {
+            key: i.key + (nth << 48),
+            ..i.clone()
+        });
         let incidents = incidents.map(|i| Record::Incident(Change::Write(i)));
         let moments = self.moments.values().cloned();
         let moments = moments.map(|m| Record::Moment(Box::new(m)));
