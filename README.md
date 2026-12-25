@@ -41,7 +41,8 @@ ui/node_modules/.bin/tauri build --config src-tauri/installer/service.json
 ```
 
 GitHub then installs it on a fresh Windows, uses it like a person would, with a program that stands
-in for the game, and keeps pictures of it.
+in for the game, and keeps pictures of it. Windows Defender looks at it too, because nobody has
+signed it.
 
 ## The window and the simulation
 
