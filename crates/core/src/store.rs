@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::moment::{self, Explanation, Moment};
 use crate::pc::{Load, Share};
 use crate::stats;
+use crate::stream::Second;
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
@@ -104,8 +105,11 @@ const SCHEMA: [&str; 2] = [
     ) WITHOUT ROWID;
 ",
     "
-    -- What this PC had to do with it, as JSON.
+    -- What this PC had to do with it, as JSON. The way that got lost, and the longest that the game
+    -- waited for a packet.
     ALTER TABLE incidents ADD COLUMN usage TEXT;
+    ALTER TABLE incidents ADD COLUMN direction TEXT;
+    ALTER TABLE incidents ADD COLUMN stall_ms INTEGER;
 
     -- What this PC did in the second or two before ts. Programs are named where they matter.
     CREATE TABLE loads (
@@ -134,11 +138,27 @@ const SCHEMA: [&str; 2] = [
         start INTEGER NOT NULL,
         end   INTEGER
     );
+
+    -- When it was connected to which game server.
+    CREATE TABLE matches (
+        start  INTEGER PRIMARY KEY,
+        end    INTEGER NOT NULL,
+        server TEXT NOT NULL
+    );
+
+    -- The packets of the game and its server in the second after ts, and the longest waits for one.
+    CREATE TABLE traffic (
+        ts             INTEGER PRIMARY KEY,
+        received       INTEGER NOT NULL,
+        sent           INTEGER NOT NULL,
+        receive_gap_ms INTEGER NOT NULL,
+        send_gap_ms    INTEGER NOT NULL
+    );
 ",
 ];
 
 /// The tables with raw data, which all have a time in ts.
-const RAW: [&str; 2] = ["samples", "loads"];
+const RAW: [&str; 3] = ["samples", "loads", "traffic"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MinuteSummary {
@@ -308,6 +328,29 @@ impl Store {
                     tx.prepare_cached("INSERT OR REPLACE INTO moments VALUES (?1, ?2)")?
                         .execute(params![moment.at, moment.verdict.as_ref().map(to_json)])?;
                 }
+                Write::Record(Record::Traffic(ts, second)) => {
+                    tx.prepare_cached(
+                        "INSERT OR REPLACE INTO traffic VALUES (?1, ?2, ?3, ?4, ?5)",
+                    )?
+                    .execute(params![
+                        ts,
+                        second.received,
+                        second.sent,
+                        second.receive_gap_ms,
+                        second.send_gap_ms,
+                    ])?;
+                }
+                Write::Record(Record::Match(game)) => {
+                    tx.prepare_cached(
+                        "INSERT INTO matches VALUES (?1, ?2, ?3)
+                         ON CONFLICT (start) DO UPDATE SET end = ?2, server = ?3",
+                    )?
+                    .execute(params![
+                        game.start,
+                        game.end,
+                        game.server.to_string()
+                    ])?;
+                }
                 Write::Retract { since } => {
                     tx.execute(
                         "DELETE FROM samples WHERE ts >= ?1 AND rtt_us IS NULL",
@@ -341,6 +384,7 @@ impl Store {
             tx.execute("DELETE FROM gaps WHERE end < ?1", [cutoff])?;
             tx.execute("DELETE FROM incidents WHERE start < ?1", [cutoff])?;
             tx.execute("DELETE FROM games WHERE start < ?1", [cutoff])?;
+            tx.execute("DELETE FROM matches WHERE start < ?1", [cutoff])?;
             tx.execute("DELETE FROM moments WHERE at < ?1", [cutoff])?;
             for table in RAW {
                 let kept = cutoff - moment::AROUND_MS;
@@ -394,6 +438,41 @@ impl Store {
         }
         tx.commit()?;
         Ok(saved)
+    }
+
+    /// Remembers a game server, or what stands in for it, without measuring it from now on. Returns
+    /// it with its id.
+    pub fn remember_target(&self, target: &Target) -> Result<Target> {
+        let address = target.address.to_string();
+        let known = |conn: &Connection| {
+            conn.query_row(
+                "SELECT id FROM targets WHERE role = ?1 AND address = ?2",
+                params![target.role.as_str(), address],
+                |r| r.get(0),
+            )
+            .optional()
+        };
+        let id = match known(&self.conn)? {
+            Some(id) => id,
+            None => {
+                self.conn.execute(
+                    "INSERT INTO targets (role, name, address, via_ttl, answers_ping, position, active)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, 0)",
+                    params![
+                        target.role.as_str(),
+                        target.name,
+                        address,
+                        target.via_ttl,
+                        target.answers_ping,
+                    ],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        Ok(Target {
+            id,
+            ..target.clone()
+        })
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -530,7 +609,7 @@ impl Store {
         self.conn
             .prepare(
                 "SELECT id, start, end, kind, segments, level, confidence, loss_pct, added_ms,
-                        hint, usage
+                        hint, usage, direction, stall_ms
                  FROM incidents ORDER BY start DESC LIMIT ?1",
             )?
             .query_map([limit], |r| {
@@ -546,6 +625,8 @@ impl Store {
                     added_ms: r.get(8)?,
                     hint: parsed_if_any(r, 9)?,
                     usage: parsed_if_any(r, 10)?,
+                    direction: parsed_if_any(r, 11)?,
+                    stall_ms: r.get(12)?,
                 })
             })?
             .collect()
@@ -595,6 +676,36 @@ impl Store {
         self.conn
             .prepare("SELECT start, end FROM games ORDER BY start DESC LIMIT ?1")?
             .query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
+    /// The newest stays on a game server, latest first.
+    pub fn matches(&self, limit: u32) -> Result<Vec<Match>> {
+        self.conn
+            .prepare("SELECT start, end, server FROM matches ORDER BY start DESC LIMIT ?1")?
+            .query_map([limit], |r| {
+                Ok(Match {
+                    start: r.get(0)?,
+                    end: r.get(1)?,
+                    server: parsed(r, 2, |t| t.parse().ok())?,
+                })
+            })?
+            .collect()
+    }
+
+    /// What the game and its server did in each second, with the time at which it began.
+    pub fn traffic(&self, from: i64, to: i64) -> Result<Vec<Second>> {
+        self.conn
+            .prepare("SELECT * FROM traffic WHERE ts >= ?1 AND ts < ?2 ORDER BY ts")?
+            .query_map([from, to], |r| {
+                Ok(Second {
+                    at: r.get("ts")?,
+                    received: r.get("received")?,
+                    sent: r.get("sent")?,
+                    receive_gap_ms: r.get("receive_gap_ms")?,
+                    send_gap_ms: r.get("send_gap_ms")?,
+                })
+            })?
             .collect()
     }
 
@@ -675,8 +786,9 @@ fn cause_from(code: Option<i64>) -> LossCause {
 fn write_incident(tx: &Transaction, row: Option<i64>, incident: &Incident) -> Result<i64> {
     tx.prepare_cached(
         "INSERT OR REPLACE INTO incidents
-         (id, start, end, kind, segments, level, confidence, loss_pct, added_ms, hint, usage)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         (id, start, end, kind, segments, level, confidence, loss_pct, added_ms, hint, usage,
+          direction, stall_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?
     .execute(params![
         row,
@@ -690,6 +802,8 @@ fn write_incident(tx: &Transaction, row: Option<i64>, incident: &Incident) -> Re
         incident.added_ms,
         incident.hint.as_ref().map(to_json),
         incident.usage.as_ref().map(to_json),
+        incident.direction.as_ref().map(to_json),
+        incident.stall_ms,
     ])?;
     Ok(row.unwrap_or_else(|| tx.last_insert_rowid()))
 }

@@ -63,6 +63,8 @@ fn incident(key: u64, start: i64, end: Option<i64>) -> Incident {
         loss_pct: 100.0,
         added_ms: 0.0,
         hint: Some(Hint::Cut),
+        direction: None,
+        stall_ms: None,
         usage: None,
     }
 }

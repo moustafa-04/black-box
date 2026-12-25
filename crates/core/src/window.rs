@@ -16,8 +16,18 @@ pub struct Entry {
     /// Clearly slower than this target usually is.
     pub late: bool,
     pub large: bool,
-    /// It says whether something came, but not how long that took.
-    pub untimed: bool,
+    pub shows: Shows,
+}
+
+/// What a result can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shows {
+    #[default]
+    Everything,
+    /// Whether something came, but not how long that took.
+    Arrival,
+    /// How long it took, but not whether anything gets lost.
+    Delay,
 }
 
 /// The kinds of trouble that are located separately.
@@ -33,14 +43,13 @@ pub enum Kind {
 impl Kind {
     /// Whether `entry` shows this trouble, or `None` when it says nothing about it.
     pub fn is_bad(self, entry: &Entry) -> Option<bool> {
+        let lost = entry.rtt_us.is_none();
+        let shows = |what| entry.shows == Shows::Everything || entry.shows == what;
         match self {
-            Kind::Loss => (!entry.large).then_some(entry.rtt_us.is_none()),
-            Kind::Late => {
-                let timed = !entry.large && !entry.untimed && entry.rtt_us.is_some();
-                timed.then_some(entry.late)
-            }
-            Kind::LargeLoss => entry.large.then_some(entry.rtt_us.is_none()),
-            Kind::Trouble => (!entry.large).then_some(entry.rtt_us.is_none() || entry.late),
+            Kind::Loss => (!entry.large && shows(Shows::Arrival)).then_some(lost),
+            Kind::Late => (!entry.large && shows(Shows::Delay) && !lost).then_some(entry.late),
+            Kind::LargeLoss => (entry.large && shows(Shows::Arrival)).then_some(lost),
+            Kind::Trouble => (!entry.large).then_some(lost || entry.late),
         }
     }
 }
@@ -50,6 +59,26 @@ impl Kind {
 pub struct Counts {
     pub total: u32,
     pub bad: u32,
+}
+
+impl Counts {
+    pub fn of(results: impl Iterator<Item = bool>) -> Counts {
+        let mut counts = Counts::default();
+        for bad in results {
+            counts.total += 1;
+            counts.bad += u32::from(bad);
+        }
+        counts
+    }
+
+    pub fn add(&mut self, other: Counts) {
+        self.total += other.total;
+        self.bad += other.bad;
+    }
+
+    pub fn share(&self) -> f64 {
+        f64::from(self.bad) / f64::from(self.total.max(1))
+    }
 }
 
 /// Figures shown to the user for one target.
@@ -94,12 +123,7 @@ impl Window {
     }
 
     pub fn counts(&self, kind: Kind, from: i64, to: i64) -> Counts {
-        let mut counts = Counts::default();
-        for bad in self.between(from, to).filter_map(|e| kind.is_bad(e)) {
-            counts.total += 1;
-            counts.bad += u32::from(bad);
-        }
-        counts
+        Counts::of(self.between(from, to).filter_map(|e| kind.is_bad(e)))
     }
 
     /// The counts for several windows that all end at `to`, in one pass. `starts` must go from the
@@ -125,7 +149,8 @@ impl Window {
     pub fn figures(&self, from: i64, to: i64) -> Figures {
         let mut figures = Figures::default();
         let mut rtts = Vec::new();
-        for entry in self.between(from, to).filter(|e| !e.untimed) {
+        let pings = self.between(from, to);
+        for entry in pings.filter(|e| e.shows != Shows::Arrival) {
             figures.sent += 1;
             match entry.rtt_us {
                 None => figures.lost += 1,
@@ -151,7 +176,7 @@ mod tests {
             rtt_us: Some(rtt_us),
             late: false,
             large: false,
-            untimed: false,
+            shows: Shows::Everything,
         }
     }
 

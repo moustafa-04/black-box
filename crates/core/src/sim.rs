@@ -10,12 +10,13 @@ use crate::model::*;
 use crate::moment::Moment;
 use crate::pc::{Counters, Load, Program, GAME as GAME_PROGRAM};
 use crate::route::Echo;
-use crate::runner::{Events, Platform};
+use crate::runner::{Events, Listening, Platform, Report};
 use crate::schedule::LARGE_PAYLOAD;
+use crate::stream::{Packet, Second};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
-use std::net::Ipv4Addr;
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,11 @@ pub const PROVIDER: Ipv4Addr = Ipv4Addr::new(10, 20, 0, 1);
 pub const SERVER_A: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 pub const SERVER_B: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
 pub const GAME: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
+const GAME_PORT: u16 = 26_503;
+/// Another one that never answers pings.
+pub const QUIET_GAME: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 90);
+/// Game servers send about 60 times per second.
+const TICK_MS: i64 = 16;
 /// A router deeper inside the provider's network, seen only when exploring the route.
 pub const UPSTREAM: Ipv4Addr = Ipv4Addr::new(100, 64, 9, 1);
 pub const DNS_ID: TargetId = 1;
@@ -35,6 +41,9 @@ pub enum Fault {
     Cut(Segment),
     /// This share of packets vanishes on this link.
     Loss(Segment, f64),
+    /// The same, but only on the way up or on the way down.
+    LossUp(Segment, f64),
+    LossDown(Segment, f64),
     /// The same, but only for long packets, as on a weak cable.
     LargeLoss(Segment, f64),
     /// So many packets in a row vanish on this link, then all of them get through until that number
@@ -48,6 +57,10 @@ pub enum Fault {
     SkipsPings(Role, f64),
     /// The device forwards normally but answers pings this many milliseconds late.
     AnswersLate(Role, f64),
+    /// Every so many milliseconds the game server sends nothing for that long.
+    ServerStalls(i64, i64),
+    /// The same for the game itself, which then does nothing at all.
+    GameHangs(i64, i64),
     /// One public server is in trouble. Everything else is fine.
     ServerDown(Ipv4Addr),
     /// The server never answers long pings.
@@ -162,7 +175,9 @@ impl Network {
         for fault in self.faults.clone() {
             match fault {
                 Fault::Cut(s) => lost |= crosses(role, s),
-                Fault::Loss(s, p) => lost |= crosses(role, s) && self.rng.unit() < p,
+                Fault::Loss(s, p) | Fault::LossUp(s, p) | Fault::LossDown(s, p) => {
+                    lost |= crosses(role, s) && self.rng.unit() < p;
+                }
                 Fault::LargeLoss(s, p) => {
                     lost |= large && crosses(role, s) && self.rng.unit() < p;
                 }
@@ -185,6 +200,33 @@ impl Network {
         (!lost).then_some((ms * 1000.0) as u32)
     }
 
+    /// How many milliseconds later than usual a packet of the game arrives that is sent at this
+    /// time. `None` when it does not. What the game sends is noted before it can get lost.
+    pub fn deliver(&mut self, incoming: bool, at: i64) -> Option<f64> {
+        let mut late = 0.0;
+        let mut lost = incoming && self.rng.unit() < self.stray_loss / 2.0;
+        for fault in &self.faults {
+            let on_the_way = |s: Segment| incoming && crosses(Role::Game, s);
+            match *fault {
+                Fault::Cut(s) => lost |= on_the_way(s),
+                // A ping has to get through twice.
+                Fault::Loss(s, p) => {
+                    lost |= on_the_way(s) && self.rng.unit() < 1.0 - (1.0 - p).sqrt();
+                }
+                Fault::LossDown(s, p) => lost |= on_the_way(s) && self.rng.unit() < p,
+                Fault::Hiccups(s, lost_ones, all) => {
+                    lost |= on_the_way(s) && self.passed % all < lost_ones;
+                }
+                Fault::Delay(s, extra) if on_the_way(s) => late += extra,
+                Fault::ServerStalls(every, lasts) => lost |= incoming && at % every < lasts,
+                Fault::GameHangs(every, lasts) => lost |= at % every < lasts,
+                Fault::Unplugged => lost = true,
+                _ => {}
+            }
+        }
+        (!lost).then_some(late)
+    }
+
     fn line_is_cut(&self) -> bool {
         self.faults.iter().any(|f| match f {
             Fault::Cut(s) => depth(*s) <= 3,
@@ -203,7 +245,7 @@ impl Network {
     pub fn web_works(&mut self) -> bool {
         let mut passes = 1.0;
         for fault in &self.faults {
-            if let Fault::Loss(s, p) = fault {
+            if let Fault::Loss(s, p) | Fault::LossUp(s, p) | Fault::LossDown(s, p) = fault {
                 if crosses(Role::Internet, *s) {
                     passes *= 1.0 - p;
                 }
@@ -253,6 +295,51 @@ pub fn targets(middle: bool, game: bool) -> Vec<Target> {
         .collect()
 }
 
+/// The conversation of the pretend game with its server.
+#[derive(Debug)]
+struct Talk {
+    server: SocketAddrV4,
+    /// The next packets, in milliseconds.
+    next: i64,
+    arrived: i64,
+}
+
+impl Talk {
+    fn new(server: Ipv4Addr, from: i64) -> Talk {
+        Talk {
+            server: SocketAddrV4::new(server, GAME_PORT),
+            next: from,
+            arrived: 0,
+        }
+    }
+
+    /// Everything that is sent before this time.
+    fn until(&mut self, time: i64, net: &mut Network) -> Vec<Packet> {
+        let mut packets = Vec::new();
+        while self.next < time {
+            for incoming in [true, false] {
+                let Some(late) = net.deliver(incoming, self.next) else {
+                    continue;
+                };
+                let mut at = self.next * 1_000 + (late * 1_000.0) as i64;
+                if incoming {
+                    // Nothing overtakes on the way.
+                    at = at.max(self.arrived + 1);
+                    self.arrived = at;
+                }
+                packets.push(Packet {
+                    at,
+                    incoming,
+                    size: if incoming { 380 } else { 92 },
+                    remote: self.server,
+                });
+            }
+            self.next += TICK_MS;
+        }
+        packets
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Arrival {
     Probe { token: u64, rtt_us: u32 },
@@ -279,7 +366,19 @@ pub struct World {
     /// What the PC does all the time. The engine hears of it once a second.
     pub load: Option<Load>,
     next_load: i64,
+    talk: Option<Talk>,
+    next_report: i64,
+    /// Every second of the match.
+    pub traffic: Vec<Second>,
+    /// By their beginnings.
+    pub matches: BTreeMap<i64, Match>,
+    /// Game servers that were to be measured.
+    pub approaches: Vec<SocketAddrV4>,
 }
+
+/// The optional service reports this often, and its news are this old by then.
+const REPORT_EVERY_MS: i64 = 100;
+const REPORT_AGE_MS: i64 = 150;
 
 impl World {
     pub fn new(seed: u64, targets: Vec<Target>) -> Self {
@@ -302,6 +401,23 @@ impl World {
             moments: BTreeMap::new(),
             load: None,
             next_load: now.mono,
+            talk: None,
+            next_report: i64::MAX,
+            traffic: Vec::new(),
+            matches: BTreeMap::new(),
+            approaches: Vec::new(),
+        }
+    }
+
+    /// The game talks to this server from now on, and the optional service listens. `None` ends the
+    /// game.
+    pub fn play(&mut self, server: Option<Ipv4Addr>) {
+        self.talk = server.map(|address| Talk::new(address, self.now.mono));
+        self.next_report = self.now.mono;
+        if server.is_none() {
+            self.next_report = i64::MAX;
+            let effects = self.engine.end_game(self.now);
+            self.apply(effects);
         }
     }
 
@@ -309,7 +425,8 @@ impl World {
         let end = self.now.mono + (seconds * 1000.0) as i64;
         while self.now.mono < end {
             let arrival = self.arrivals.peek().map_or(i64::MAX, |a| a.0 .0);
-            let next = arrival.min(self.engine.next_wakeup()).min(self.next_load);
+            let next = arrival.min(self.engine.next_wakeup());
+            let next = next.min(self.next_load).min(self.next_report);
             self.advance((next.min(end) - self.now.mono).max(0));
             if self.now.mono >= self.next_load {
                 self.next_load = self.now.mono + 1_000;
@@ -317,6 +434,15 @@ impl World {
                     let effects = self.engine.on_load(self.now, load);
                     self.apply(effects);
                 }
+            }
+            if self.now.mono >= self.next_report {
+                self.next_report = self.now.mono + REPORT_EVERY_MS;
+                let until = self.now.mono - REPORT_AGE_MS;
+                let talk = self.talk.as_mut();
+                let packets = talk.map(|t| t.until(until, &mut self.net));
+                let packets = packets.unwrap_or_default();
+                let effects = self.engine.on_packets(self.now, packets, until * 1_000 - 1);
+                self.apply(effects);
             }
             while let Some(Reverse((at, arrival))) = self.arrivals.peek().copied() {
                 if at > self.now.mono {
@@ -419,6 +545,11 @@ impl World {
                     self.moments.insert(moment.at, *moment);
                 }
                 Effect::Store(Record::Load(..)) => {}
+                Effect::Store(Record::Traffic(_, second)) => self.traffic.push(second),
+                Effect::Store(Record::Match(game)) => {
+                    self.matches.insert(game.start, game);
+                }
+                Effect::Approach(server) => self.approaches.push(server),
                 Effect::Retract { since } => self
                     .samples
                     .retain(|s| s.ts < since || matches!(s.outcome, Outcome::Reply { .. })),
@@ -532,11 +663,15 @@ pub struct Pretend {
     net: Arc<Mutex<Network>>,
     desk: Arc<Mutex<Desk>>,
     replies: Sender<(Instant, u64, u32)>,
+    events: Events,
+    /// Dropping it ends the game.
+    playing: Arc<Mutex<Option<Sender<()>>>>,
 }
 
 impl Pretend {
     pub fn new(seed: u64, events: Events) -> Self {
         let (replies, inbox) = channel();
+        let own_events = events.clone();
         std::thread::spawn(move || {
             let mut waiting: BinaryHeap<Reverse<(Instant, u64, u32)>> = BinaryHeap::new();
             loop {
@@ -558,6 +693,8 @@ impl Pretend {
             net: Arc::new(Mutex::new(Network::new(seed))),
             desk: Arc::new(Mutex::new(Desk::new())),
             replies,
+            events: own_events,
+            playing: Arc::default(),
         }
     }
 
@@ -573,12 +710,31 @@ impl Pretend {
     }
 }
 
+/// Reports the packets of a pretend game until it ends, like the optional service does.
+fn report_game(net: &Mutex<Network>, events: &Events, ended: &Receiver<()>) {
+    let every = Duration::from_millis(REPORT_EVERY_MS as u64);
+    let mut talk = Talk::new(GAME, events.at(Instant::now()) / 1_000);
+    events.listening(Listening::Works);
+    while ended.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+        let until = events.at(Instant::now()) / 1_000;
+        let packets = talk.until(until, &mut net.lock().unwrap_or_else(|e| e.into_inner()));
+        let report = Report {
+            packets,
+            until: until * 1_000 - 1,
+            ..Report::default()
+        };
+        if !events.report(report) {
+            return;
+        }
+    }
+}
+
 fn role_of(address: Ipv4Addr) -> Role {
     match address {
         ROUTER => Role::Router,
         MIDDLE => Role::Middle,
         PROVIDER => Role::Provider,
-        GAME => Role::Game,
+        GAME | QUIET_GAME => Role::Game,
         _ => Role::Internet,
     }
 }
@@ -624,5 +780,15 @@ impl Platform for Pretend {
 
     fn web_works(&self) -> bool {
         self.network().web_works()
+    }
+
+    fn listen(&self, on: bool) {
+        let mut playing = self.playing.lock().unwrap_or_else(|e| e.into_inner());
+        *playing = on.then(|| {
+            let (end, ended) = channel();
+            let (net, events) = (self.net.clone(), self.events.clone());
+            std::thread::spawn(move || report_game(&net, &events, &ended));
+            end
+        });
     }
 }

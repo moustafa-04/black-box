@@ -4,12 +4,13 @@ use crate::diagnosis::{FaultKind, Hint, Level, Note, Segment};
 use crate::engine::{FindingView, Snapshot, State};
 use crate::incident::Incident;
 use crate::model::{GapReason, LinkState, Role, TargetId};
-use crate::moment::{Cause, Explanation, Facts, Moment};
+use crate::moment::{self, Cause, Explanation, Facts, Moment};
 use crate::path;
 use crate::pc::{Load, Part, Usage};
 use crate::schedule::Mode;
 use crate::simulation::Scenario;
 use crate::store::{self, Store};
+use crate::stream::Direction;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -209,8 +210,10 @@ fn explain(finding: &FindingView) -> Vec<String> {
             "تضيع {} من الحزم الكبيرة بينما تصل الصغيرة.",
             percent(finding.share_pct)
         ),
+        FaultKind::Stall => stalls(finding),
         _ => format!("تضيع {} من الحزم.", percent(finding.share_pct)),
     });
+    details.extend(finding.direction.map(one_way));
     if let Some(usage) = finding.own_traffic() {
         details.extend(own_traffic(usage));
         return details;
@@ -270,6 +273,25 @@ fn own_traffic(usage: &Usage) -> [String; 2] {
 
 const OTHERS: &str = "استهلاك الأجهزة الأخرى لا يظهر هنا.";
 
+/// The game server's own packets stop for moments.
+fn stalls(finding: &FindingView) -> String {
+    let longest = finding.stall_ms.map_or(String::new(), |stall| {
+        format!("، وأطولها {}", ms(f64::from(stall)))
+    });
+    format!("تتوقف حزم السيرفر للحظات{longest}، بينما يرد باقي النت بلا ضياع.")
+}
+
+/// Which of the two is lost: what this PC sends, or what comes to it.
+fn one_way(direction: Direction) -> String {
+    match direction {
+        Direction::Upload => {
+            "الضائع هو ما يرسله جهازك، أما حزم السيرفر فتصل كاملة. وهذا ما يجعلك ترتد إلى الخلف في اللعبة."
+        }
+        Direction::Download => "الضائع هو ما يصل إلى جهازك، لا ما يرسله.",
+    }
+    .to_owned()
+}
+
 /// How this PC uses the line, and with which program.
 fn flow(usage: &Usage) -> String {
     let (what, kbps) = direction(usage.down_kbps, usage.up_kbps);
@@ -296,6 +318,7 @@ fn rate(kbps: f64) -> String {
 fn doubt(finding: &FindingView) -> Vec<String> {
     let seen = match finding.kind {
         FaultKind::Delay => slow(finding),
+        FaultKind::Stall => stalls(finding),
         _ => format!("تضيع {} من الحزم.", percent(finding.share_pct)),
     };
     vec![
@@ -320,6 +343,7 @@ fn restless(finding: &FindingView) -> String {
         (FaultKind::LargeLoss, _) => {
             format!("تأتي المشكلة وتذهب، وتضيع بسببها {lost} من الحزم الكبيرة.")
         }
+        (FaultKind::Stall, _) => format!("تأتي المشكلة وتذهب. {}", stalls(finding)),
         (_, Some(added)) => {
             format!("تأتي المشكلة وتذهب، ويتأخر الرد حينها بنحو {}.", ms(added))
         }
@@ -407,6 +431,7 @@ pub const MAY_HAVE_BEEN_HERE: &str = "ربما كان هنا";
 pub const BEHIND: &str = "خلف العطل";
 pub const NOT_MEASURED: &str = "لا يُقاس بعد";
 pub const IGNORES_PING: &str = "لا يرد على البنق";
+pub const STAND_IN: &str = "البنق لأقرب جهاز قبله";
 pub const NAMES_FAIL: &str = "الـDNS لا يرد";
 
 /// What is wrong with a link, in a word or two.
@@ -418,6 +443,7 @@ pub fn damage(finding: &FindingView, certain: bool) -> &'static str {
         FaultKind::Delay if finding.own_traffic().is_some() => "مزدحم",
         FaultKind::Delay if comes_and_goes(finding) => "بطيء أحيانًا",
         FaultKind::Delay => "بطيء",
+        FaultKind::Stall => "تتوقف حزمه",
         FaultKind::Loss | FaultKind::LargeLoss | FaultKind::Dns => "تضيع حزم",
     }
 }
@@ -445,6 +471,10 @@ pub fn extent(finding: &FindingView) -> Option<Quantity> {
     Some(match finding.kind {
         FaultKind::Delay => Quantity {
             amount: format!("+{}", amount(size)),
+            unit: "ms",
+        },
+        FaultKind::Stall => Quantity {
+            amount: amount(size),
             unit: "ms",
         },
         _ => Quantity {
@@ -508,6 +538,7 @@ pub fn extent_in_short(finding: &FindingView, at: i64) -> Option<String> {
             // The sign would otherwise change sides.
             format!("\u{2066}{amount} {unit}\u{2069}")
         }
+        FaultKind::Stall => format!("توقف {}", ms(path::size(finding)?)),
         FaultKind::Loss | FaultKind::LargeLoss => {
             format!("ضياع {}", percent(path::size(finding)?))
         }
@@ -639,6 +670,10 @@ fn fault(incident: &Incident) -> String {
         FaultKind::Loss => format!("فقد حزم بنحو {}", percent(incident.loss_pct)),
         FaultKind::LargeLoss => format!("فقد حزم كبيرة بنحو {}", percent(incident.loss_pct)),
         FaultKind::Delay => format!("بطء بنحو {}", ms(incident.added_ms)),
+        FaultKind::Stall => match incident.stall_ms {
+            Some(stall) => format!("توقف الحزم حتى {}", ms(f64::from(stall))),
+            None => "توقف الحزم للحظات".to_owned(),
+        },
         FaultKind::Dns => return "أسماء المواقع لا تُفتح (DNS)".to_owned(),
     };
     match (&incident.segments[..], incident.level) {
@@ -689,18 +724,38 @@ pub fn moment(moment: &Moment) -> String {
 /// What was measured around that moment, a sentence for each fact worth knowing.
 pub fn facts(verdict: &Explanation) -> Vec<String> {
     let facts = &verdict.facts;
-    let mut lines: Vec<String> = [pings(facts), reply_times(facts)]
+    let mut lines: Vec<String> = [pings(facts), reply_times(facts), game_packets(facts)]
         .into_iter()
         .flatten()
         .collect();
+    lines.extend(facts.direction.map(one_way));
     if let Some(usage) = facts.usage.as_ref().filter(|u| u.part != Part::None) {
         lines.push(format!("كان هناك {}.", flow(usage)));
     }
     lines.extend(facts.load.as_ref().and_then(processors));
     if verdict.cause == Cause::Nothing {
-        lines.push("قد يكون السبب من سيرفر اللعبة أو من اللعبة نفسها. والانقطاع الأقصر من ربع ثانية قد يقع بين بنقين فلا يظهر.".to_owned());
+        lines.push(match facts.receive_gap_ms {
+            Some(_) => "فالأرجح أن السبب داخل السيرفر أو في اللعبة نفسها، لا في خطك.",
+            None => "قد يكون السبب من سيرفر اللعبة أو من اللعبة نفسها. والانقطاع الأقصر من ربع ثانية قد يقع بين بنقين فلا يظهر.",
+        }.to_owned());
     }
     lines
+}
+
+/// What the game's own packets show.
+fn game_packets(facts: &Facts) -> Option<String> {
+    let (receive, send) = (facts.receive_gap_ms?, facts.send_gap_ms?);
+    let long = |gap: u32| ms(f64::from(gap));
+    Some(if send >= moment::HANG_MS {
+        format!(
+            "توقفت اللعبة نفسها عن الإرسال نحو {}، كأنها تجمّدت.",
+            long(send)
+        )
+    } else if receive >= 100 {
+        format!("انتظرت اللعبة حزمة من السيرفر حتى {}.", long(receive))
+    } else {
+        "وصلت حزم السيرفر وخرجت حزم اللعبة بانتظام.".to_owned()
+    })
 }
 
 fn pings(facts: &Facts) -> Option<String> {

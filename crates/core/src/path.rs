@@ -63,7 +63,10 @@ pub fn legs(snapshot: &Snapshot) -> Vec<Leg> {
         links_before(&roles, chain.len()),
         leg(Role::Internet, &servers),
     ));
-    links.push((vec![Segment::Game], leg(Role::Game, &game)));
+    links.push((
+        vec![Segment::Game],
+        game_leg(&game, snapshot.server.is_some()),
+    ));
 
     // A failing name service is no fault of any link.
     let fault = snapshot
@@ -172,6 +175,22 @@ fn leg(role: Role, ends: &[&StationView]) -> Leg {
     }
 }
 
+/// The link to the game server. If the game's own packets are heard, there is no need for pings to
+/// know that it works.
+fn game_leg(ends: &[&StationView], heard: bool) -> Leg {
+    let mut leg = leg(Role::Game, ends);
+    let stand_in = ends.iter().any(|s| s.stand_in && !s.silent);
+    if heard {
+        leg.condition = Condition::Good;
+        leg.says = text_ar::LINK_FINE.to_owned();
+    }
+    if stand_in {
+        leg.name = text_ar::role(Role::Game).to_owned();
+        leg.remark = Some(text_ar::STAND_IN.to_owned());
+    }
+    leg
+}
+
 /// Marks the links where the fault is, and everything behind them.
 fn mark(links: &mut [(Vec<Segment>, Leg)], places: &[Segment], damage: impl Fn(&mut Leg)) {
     let hit = |link: &(Vec<Segment>, Leg)| link.0.iter().any(|s| places.contains(s));
@@ -205,6 +224,7 @@ pub(crate) fn size(finding: &FindingView) -> Option<f64> {
     match finding.kind {
         FaultKind::Outage if finding.restless => Some(finding.share_pct),
         FaultKind::Loss | FaultKind::LargeLoss => Some(finding.share_pct),
+        FaultKind::Stall => finding.stall_ms.map(f64::from),
         FaultKind::Delay => finding.added_ms,
         FaultKind::Outage | FaultKind::Dns => None,
     }

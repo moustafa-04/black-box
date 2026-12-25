@@ -3,14 +3,16 @@
 use crate::engine::{Effect, Engine, Snapshot};
 use crate::model::*;
 use crate::path::{self, Leg};
-use crate::pc::{Counters, Load, Meter};
+use crate::pc::{Counters, Load, Measured, Meter};
 use crate::route::{self, Echo, Route};
 use crate::schedule::Mode;
 use crate::store::{Store, DAY_MS, DNS_TARGET};
+use crate::stream::Packet;
 use crate::text_ar::{self, Headline};
+use crate::window::Shows;
 use crate::{log, logfile};
 use serde::Serialize;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -24,6 +26,8 @@ const LINK_EVERY_MS: i64 = 1_000;
 const LOOK_EVERY_MS: i64 = 2_000;
 const LOOK_OFTEN_MS: i64 = 1_000;
 const TRACE_AGAIN_MS: i64 = 30_000;
+/// How often the log says what the game is connected to.
+const CONNECTIONS_EVERY_MS: i64 = 600_000;
 const ROUTE_CONFIRMED: &str = "route_confirmed";
 
 /// Everything that needs the operating system.
@@ -38,6 +42,9 @@ pub trait Platform: Send + Sync + 'static {
     fn echo(&self, address: Ipv4Addr, ttl: Option<u8>, timeout_ms: u32) -> Echo;
     /// What the programs on this PC have used so far. Also shows whether the game runs.
     fn counters(&self) -> Option<Counters>;
+    /// Begins or ends to listen to the optional service that times the game's packets. How that
+    /// goes, and what it reports, comes back through `Events`.
+    fn listen(&self, _on: bool) {}
     fn web_works(&self) -> bool {
         crate::web::works()
     }
@@ -54,35 +61,100 @@ pub enum Storage {
     Memory(Vec<(Target, u32)>),
 }
 
+/// What the optional service does while the game runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum Listening {
+    /// Nobody plays.
+    #[default]
+    Off,
+    /// It is not installed.
+    Missing,
+    /// It is, but it belongs to another version of the app.
+    Outdated,
+    Works,
+    /// With the number that Windows gives the reason.
+    Fails {
+        error: u32,
+    },
+}
+
+/// What the optional service has noted since its last report. Times are those of `Events::at`.
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    /// The packets of the game.
+    pub packets: Vec<Packet>,
+    /// None is missing up to here.
+    pub until: i64,
+    /// Before that, some could not be noted.
+    pub missed: bool,
+    pub measured: Option<Measured>,
+}
+
 /// How the platform reports back.
 #[derive(Debug, Clone)]
-pub struct Events(Sender<Event>);
+pub struct Events {
+    sender: Sender<Event>,
+    /// Where the monotonic time begins.
+    begin: Instant,
+}
 
 impl Events {
+    fn send(&self, event: Event) -> bool {
+        self.sender.send(event).is_ok()
+    }
+
+    /// The monotonic time in microseconds.
+    pub fn at(&self, time: Instant) -> i64 {
+        match time.checked_duration_since(self.begin) {
+            Some(after) => after.as_micros() as i64,
+            None => -(self.begin.duration_since(time).as_micros() as i64),
+        }
+    }
+
     pub fn probe(&self, token: u64, outcome: Outcome) {
-        let _ = self.0.send(Event::Probe { token, outcome });
+        self.send(Event::Probe { token, outcome });
+    }
+
+    pub fn listening(&self, state: Listening) {
+        self.send(Event::Listening(state));
+    }
+
+    /// Returns whether anybody is still interested.
+    pub fn report(&self, report: Report) -> bool {
+        self.send(Event::Report(report))
     }
 
     /// Returns when everything measured so far is stored, or after half a second.
     pub fn suspend(&self) {
         let (done, wait) = sync_channel(1);
-        if self.0.send(Event::Suspend(done)).is_ok() {
+        if self.send(Event::Suspend(done)) {
             let _ = wait.recv_timeout(Duration::from_millis(500));
         }
     }
 
     pub fn resume(&self) {
-        let _ = self.0.send(Event::Resume);
+        self.send(Event::Resume);
     }
 }
 
 type Query = Box<dyn FnOnce(&mut Store) + Send>;
 
 enum Event {
-    Probe { token: u64, outcome: Outcome },
-    Dns { token: u64, rtt_us: Option<u32> },
+    Probe {
+        token: u64,
+        outcome: Outcome,
+    },
+    Dns {
+        token: u64,
+        rtt_us: Option<u32>,
+    },
     Web(bool),
     Route(Route),
+    /// How a game server can be measured, if at all.
+    Approached(Ipv4Addr, Option<(Target, Shows)>),
+    Listening(Listening),
+    Report(Report),
     Suspend(SyncSender<()>),
     Resume,
     SetMode(Mode),
@@ -114,6 +186,7 @@ pub struct Status {
     pub tracing: bool,
     pub route_confirmed: bool,
     pub game: Option<Game>,
+    pub listening: Listening,
     pub storage_error: Option<String>,
 }
 
@@ -135,15 +208,19 @@ pub struct Monitor {
 
 impl Monitor {
     pub fn start<P: Platform>(storage: Storage, platform: impl FnOnce(Events) -> P) -> Monitor {
-        let (events, inbox) = channel();
-        let platform = Arc::new(platform(Events(events.clone())));
-        let (own_platform, own_events) = (platform.clone(), events.clone());
+        let (sender, inbox) = channel();
+        let events = Events {
+            sender: sender.clone(),
+            begin: Instant::now(),
+        };
+        let platform = Arc::new(platform(events.clone()));
+        let own_platform = platform.clone();
         let thread = Builder::new()
             .name("monitor".into())
-            .spawn(move || supervise(&own_platform, &own_events, &inbox, &storage))
+            .spawn(move || supervise(&own_platform, &events, &inbox, &storage))
             .expect("the system can start a thread");
         Monitor {
-            events,
+            events: sender,
             platform,
             thread: Mutex::new(Some(thread)),
         }
@@ -220,7 +297,7 @@ impl Drop for Monitor {
 /// Restarts the measurements if a bug ever makes them crash. A black box must keep recording.
 fn supervise<P: Platform>(
     platform: &Arc<P>,
-    events: &Sender<Event>,
+    events: &Events,
     inbox: &Receiver<Event>,
     storage: &Storage,
 ) {
@@ -256,7 +333,7 @@ impl Clock {
 
 struct Runner<P> {
     platform: Arc<P>,
-    events: Sender<Event>,
+    events: Events,
     clock: Clock,
     engine: Engine,
     store: Store,
@@ -276,11 +353,15 @@ struct Runner<P> {
     /// The longest that this thread was kept waiting for a processor since the last look.
     late_ms: i64,
     game: Option<Game>,
+    listening: Listening,
+    /// The server that the game talks to, and when to log its connections again.
+    server: Option<SocketAddrV4>,
+    next_connections: i64,
 }
 
 impl<P: Platform> Runner<P> {
-    fn new(platform: &Arc<P>, events: &Sender<Event>, storage: &Storage) -> Self {
-        let clock = Clock(Instant::now());
+    fn new(platform: &Arc<P>, events: &Events, storage: &Storage) -> Self {
+        let clock = Clock(events.begin);
         let now = clock.now();
         let (store, memory_only) = match storage {
             Storage::Folder(folder) => open_store(&folder.join("blackbox.db"), now.wall),
@@ -315,6 +396,9 @@ impl<P: Platform> Runner<P> {
             meter: Meter::default(),
             late_ms: 0,
             game: None,
+            listening: Listening::Off,
+            server: None,
+            next_connections: 0,
         };
         runner.engine.on_link(now, link);
         if known.is_empty() {
@@ -396,6 +480,15 @@ impl<P: Platform> Runner<P> {
                 self.found_route(now, route);
                 Vec::new()
             }
+            Event::Approached(server, found) => {
+                self.approached(now, server, found);
+                Vec::new()
+            }
+            Event::Listening(state) => {
+                self.note_listening(state);
+                Vec::new()
+            }
+            Event::Report(report) => self.take_report(now, report),
             Event::SetMode(mode) => {
                 self.engine.set_mode(now, mode);
                 Vec::new()
@@ -447,6 +540,7 @@ impl<P: Platform> Runner<P> {
             tracing: self.tracing,
             route_confirmed: self.route_confirmed,
             game: self.game,
+            listening: self.listening,
             storage_error: self.memory_only.clone().or(self.write_error.clone()),
         }
     }
@@ -462,6 +556,14 @@ impl<P: Platform> Runner<P> {
                 Effect::CheckWeb => {
                     self.background("web", |platform| Event::Web(platform.web_works()));
                 }
+                Effect::Approach(server) => {
+                    let known: Vec<Ipv4Addr> = self.targets.iter().map(|t| t.address).collect();
+                    self.background("approach", move |platform| {
+                        let echo = |address: Ipv4Addr, ttl, ms| platform.echo(address, ttl, ms);
+                        let found = route::approach(&echo, *server.ip(), &known);
+                        Event::Approached(*server.ip(), found)
+                    });
+                }
                 storage => self.store.apply(storage),
             }
         }
@@ -471,7 +573,7 @@ impl<P: Platform> Runner<P> {
     fn background(&self, name: &str, work: impl FnOnce(&P) -> Event + Send + 'static) {
         let (platform, events) = (self.platform.clone(), self.events.clone());
         let thread = Builder::new().name(name.into()).spawn(move || {
-            let _ = events.send(work(&platform));
+            events.send(work(&platform));
         });
         if let Err(error) = thread {
             log!("could not start a thread for {name}: {error}");
@@ -507,6 +609,64 @@ impl<P: Platform> Runner<P> {
         self.engine.set_mode(now, mode);
         let noted = self.store.note_game(runs, now.wall);
         self.note_storage(noted);
+        self.platform.listen(runs);
+        if !runs {
+            self.note_listening(Listening::Off);
+            let effects = self.engine.end_game(now);
+            self.carry_out(effects);
+        }
+    }
+
+    // ---- the game's own packets -------------------------------------------------------------
+
+    fn note_listening(&mut self, state: Listening) {
+        // The last word of the service may come after the end of the game.
+        let state = self.game.map_or(Listening::Off, |_| state);
+        if state != self.listening {
+            log!("the service that times packets: {state:?}");
+            self.listening = state;
+            if state != Listening::Works {
+                self.engine.on_missed_packets();
+            }
+        }
+    }
+
+    fn take_report(&mut self, now: Now, report: Report) -> Vec<Effect> {
+        if self.game.is_none() {
+            return Vec::new();
+        }
+        if report.missed {
+            log!("some packets of the game were not noted");
+            self.engine.on_missed_packets();
+        }
+        if let Some(measured) = report.measured {
+            self.meter.note(now.mono, measured);
+        }
+        let effects = self.engine.on_packets(now, report.packets, report.until);
+        let server = self.engine.server();
+        if server != self.server || now.mono >= self.next_connections {
+            self.server = server;
+            self.next_connections = now.mono + CONNECTIONS_EVERY_MS;
+            let connections = self.engine.connections();
+            log!("game server {server:?}, connections: {connections}");
+        }
+        effects
+    }
+
+    fn approached(&mut self, now: Now, server: Ipv4Addr, found: Option<(Target, Shows)>) {
+        log!("game server {server} is measured by {found:?}");
+        let Some((target, shows)) = found else {
+            return;
+        };
+        match self.store.remember_target(&target) {
+            Ok(target) => {
+                let medians = readable(self.store.medians(target.id, now.wall - DAY_MS));
+                let id = target.id;
+                self.engine.set_game(now, target, server, shows);
+                self.engine.seed_baseline(id, medians.unwrap_or_default());
+            }
+            Err(error) => self.note_storage(Err(error)),
+        }
     }
 
     // ---- the route ------------------------------------------------------------------------

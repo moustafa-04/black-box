@@ -1,7 +1,7 @@
 //! Data types shared by every part of the app.
 
 use serde::{Deserialize, Serialize};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 pub type TargetId = i64;
 
@@ -107,6 +107,8 @@ pub struct ProbeRequest {
     pub token: u64,
     pub address: Ipv4Addr,
     pub via_ttl: Option<u8>,
+    /// Where a packet is sent that is to expire on its way.
+    pub toward: Ipv4Addr,
     pub payload: u16,
     pub timeout_ms: u32,
 }
@@ -191,4 +193,13 @@ pub struct Gap {
     pub start: i64,
     pub end: i64,
     pub reason: GapReason,
+}
+
+/// One stay on a game server, in wall-clock milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Match {
+    pub start: i64,
+    /// When the server was last heard.
+    pub end: i64,
+    pub server: SocketAddrV4,
 }

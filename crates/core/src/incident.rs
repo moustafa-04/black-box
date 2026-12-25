@@ -3,6 +3,7 @@
 use crate::diagnosis::{FaultKind, Finding, Hint, Level, Segment, DEAD_MS};
 use crate::model::Now;
 use crate::pc::Usage;
+use crate::stream::Direction;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -38,6 +39,9 @@ pub struct Incident {
     pub loss_pct: f64,
     pub added_ms: f64,
     pub hint: Option<Hint>,
+    /// Which way the packets got lost, and the longest that the game waited for one.
+    pub direction: Option<Direction>,
+    pub stall_ms: Option<u32>,
     /// What this PC had to do with it, if it was congestion.
     pub usage: Option<Usage>,
 }
@@ -290,6 +294,8 @@ impl Open {
         if finding.kind >= incident.kind {
             incident.hint = finding.hint;
         }
+        incident.direction = finding.direction.or(incident.direction);
+        incident.stall_ms = incident.stall_ms.max(finding.stall_ms);
 
         if finding.kind == FaultKind::Outage {
             // Single packets that were lost earlier have nothing to do with it.
@@ -604,6 +610,8 @@ impl Tracker {
                 loss_pct: 0.0,
                 added_ms: 0.0,
                 hint: finding.hint,
+                direction: None,
+                stall_ms: None,
                 usage: None,
             },
             course: Course::default(),
@@ -631,6 +639,7 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window::Counts;
 
     fn at(seconds: i64) -> Now {
         Now {
@@ -650,6 +659,9 @@ mod tests {
             rate: 0.5,
             added_us: None,
             hint: None,
+            pings: Counts::default(),
+            direction: None,
+            stall_ms: None,
             first_bad: from * 1_000,
             last_bad: to * 1_000,
             moved: false,

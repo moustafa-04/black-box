@@ -10,9 +10,12 @@ use crate::incident::{Change, Incident, Tracker};
 use crate::model::*;
 use crate::moment::{self, Moment};
 use crate::pc::{History, Load, Part, Usage};
+use crate::route::CLOUDFLARE;
 use crate::schedule::{self, Mode};
-use crate::window::{Entry, Figures, Window};
+use crate::stream::{Direction, Packet, Second, ServerView, Stream};
+use crate::window::{Entry, Figures, Kind, Shows, Window};
 use serde::Serialize;
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 /// The loop runs at least once a second. A longer silence means the PC slept or froze.
 const STALL_MS: i64 = 4_000;
@@ -48,6 +51,12 @@ const SAME_MOMENT_MS: i64 = 3_000;
 const REMEMBER_MOMENT_MS: i64 = 120_000;
 /// Faults that ended this long ago can still explain a moment.
 const REMEMBER_FAULT_MS: i64 = 120_000;
+/// Whoever comes back to the same game server this soon goes on with the same match.
+const SAME_MATCH_MS: i64 = 300_000;
+/// A game server that was heard this lately is there, whatever becomes of the pings.
+const HEARD_MS: i64 = 2_000;
+/// Shorter waits for the game's next packet are not worth a word.
+const STALL_WORTH_MS: u32 = 100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -62,6 +71,8 @@ pub enum Effect {
     Retract {
         since: i64,
     },
+    /// The game talks to this server. Find out how it can be measured, and tell `set_game`.
+    Approach(SocketAddrV4),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +84,10 @@ pub enum Record {
     Load(i64, Load),
     /// Replaces what was stored about the same moment.
     Moment(Box<Moment>),
+    /// What the game and its server did in the second after this.
+    Traffic(i64, Second),
+    /// Replaces the one with the same beginning.
+    Match(Match),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -103,6 +118,10 @@ pub struct FindingView {
     pub share_pct: f64,
     pub added_ms: Option<f64>,
     pub hint: Option<Hint>,
+    /// Which way the packets get lost.
+    pub direction: Option<Direction>,
+    /// The longest that the game waited for a packet.
+    pub stall_ms: Option<u32>,
     /// What this PC has to do with it, if the line is slow.
     pub usage: Option<Usage>,
     /// Wall-clock milliseconds.
@@ -134,6 +153,8 @@ pub struct StationView {
     pub silent: bool,
     /// Not answering right now.
     pub down: bool,
+    /// Whether it only stands in for what lies behind it.
+    pub stand_in: bool,
 }
 
 /// The latest name lookup.
@@ -163,6 +184,8 @@ pub struct Snapshot {
     pub strained: Option<Load>,
     /// The latest moment at which the user felt lag, unless that is long ago.
     pub moment: Option<Moment>,
+    /// The game server, while the game talks to one and somebody listens.
+    pub server: Option<ServerView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -180,6 +203,11 @@ enum Large {
 #[derive(Debug)]
 struct StationState {
     target: Target,
+    /// Where packets go that are to expire at it.
+    toward: Ipv4Addr,
+    /// A router close to the game server answers when it likes. Its delay is of use, its silence is
+    /// not.
+    shows: Shows,
     window: Window,
     baseline: Baseline,
     period: i64,
@@ -193,6 +221,28 @@ struct StationState {
     /// When the latest packet that got an answer was sent.
     answered_at: i64,
     large: Large,
+}
+
+impl StationState {
+    fn new(target: Target) -> StationState {
+        StationState {
+            // Many game servers never answer pings. Until one does, its silence means nothing.
+            silent: !target.answers_ping || target.role == Role::Game,
+            target,
+            toward: CLOUDFLARE,
+            shows: Shows::Everything,
+            window: Window::default(),
+            baseline: Baseline::default(),
+            period: 0,
+            next_due: 0,
+            count: 0,
+            replied: false,
+            lost_in_row: 0,
+            ignored: 0,
+            answered_at: i64::MIN,
+            large: Large::Untested { tries: 0 },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -271,6 +321,10 @@ pub struct Engine {
     finding: Option<FindingView>,
     notes: Vec<Note>,
     loads: History,
+    stream: Stream,
+    /// The match that is on, or else the latest one.
+    game: Option<Match>,
+    playing: bool,
     felt: Vec<Felt>,
     /// The latest one.
     moment: Option<Moment>,
@@ -310,6 +364,9 @@ impl Engine {
             finding: None,
             notes: Vec::new(),
             loads: History::default(),
+            stream: Stream::default(),
+            game: None,
+            playing: false,
             felt: Vec::new(),
             moment: None,
         };
@@ -327,28 +384,45 @@ impl Engine {
                 .map(|i| old.swap_remove(i));
             self.stations.push(match kept {
                 Some(state) => StationState { target, ..state },
-                None => StationState {
-                    // Many game servers never answer pings. Until one does, its silence means
-                    // nothing.
-                    silent: !target.answers_ping || target.role == Role::Game,
-                    target,
-                    window: Window::default(),
-                    baseline: Baseline::default(),
-                    period: 0,
-                    next_due: 0,
-                    count: 0,
-                    replied: false,
-                    lost_in_row: 0,
-                    ignored: 0,
-                    answered_at: i64::MIN,
-                    large: Large::Untested { tries: 0 },
-                },
+                None => StationState::new(target),
             });
+        }
+        // Where the game goes has nothing to do with the devices at home.
+        if self.playing && !self.stations.iter().any(|s| s.target.role == Role::Game) {
+            let game = old.into_iter().find(|s| s.target.role == Role::Game);
+            self.stations.extend(game);
         }
         self.stations.sort_by_key(|s| s.target.role);
         self.floor = now.mono;
         self.reschedule(now);
         self.close_incidents(now)
+    }
+
+    /// Measures the server that the game talks to, or a device close to it. `shows` tells what can
+    /// be learned from that.
+    pub fn set_game(&mut self, now: Now, target: Target, server: Ipv4Addr, shows: Shows) {
+        if self.stream.server().is_none_or(|s| *s.ip() != server) {
+            return;
+        }
+        self.stations.retain(|s| s.target.role != Role::Game);
+        self.stations.push(StationState {
+            toward: server,
+            shows,
+            ..StationState::new(target)
+        });
+        self.reschedule(now);
+    }
+
+    /// The game has been closed.
+    pub fn end_game(&mut self, now: Now) -> Vec<Effect> {
+        let effects = self.end_match().into_iter().collect();
+        self.stream.end();
+        // What else stands for a game server was there before.
+        if self.stations.iter().any(|s| s.toward != CLOUDFLARE) {
+            self.stations.retain(|s| s.toward == CLOUDFLARE);
+            self.reschedule(now);
+        }
+        effects
     }
 
     /// Teaches a target's usual latency from stored per-minute medians, oldest first.
@@ -396,6 +470,7 @@ impl Engine {
                     s.baseline.push_minute(median);
                 }
             }
+            out.extend(self.current_match());
         }
         if now.mono >= self.next_eval {
             self.next_eval = now.mono + self.mode.evaluate_every_ms();
@@ -465,6 +540,34 @@ impl Engine {
         vec![Effect::Store(Record::Load(now.wall, load))]
     }
 
+    /// The game's packets that were reported since the last time. None is missing up to `until`, in
+    /// monotonic microseconds.
+    pub fn on_packets(&mut self, now: Now, packets: Vec<Packet>, until: i64) -> Vec<Effect> {
+        let mut out = Vec::new();
+        self.tick(now, &mut out);
+        for second in self.stream.advance(packets, until) {
+            let record = Record::Traffic(now.wall_at(second.at), second);
+            out.push(Effect::Store(record));
+        }
+        self.follow_match(now, &mut out);
+        out
+    }
+
+    /// Some of the game's packets were not reported.
+    pub fn on_missed_packets(&mut self) {
+        self.stream.skip();
+    }
+
+    /// The server that the game talks to.
+    pub fn server(&self) -> Option<SocketAddrV4> {
+        self.stream.server()
+    }
+
+    /// Everything that the game is connected to, in words.
+    pub fn connections(&self) -> String {
+        self.stream.describe()
+    }
+
     /// The user feels lag right now. It is written down at once and explained a little later.
     pub fn mark(&mut self, now: Now) -> Vec<Effect> {
         let latest = self.felt.last().map(|f| f.at.mono);
@@ -501,6 +604,8 @@ impl Engine {
         };
         effects.extend(self.close_incidents(now));
         self.explain_moments(now, true, &mut effects);
+        effects.extend(self.end_match());
+        self.stream.end();
         self.inflight.clear();
         self.dns.asked = None;
         self.phase = Phase::Asleep {
@@ -556,6 +661,7 @@ impl Engine {
                     baseline_us: s.baseline.value(),
                     silent: s.silent,
                     down: s.lost_in_row >= 3,
+                    stand_in: s.shows == Shows::Delay,
                 })
                 .collect(),
             dns: match self.dns.last {
@@ -574,6 +680,7 @@ impl Engine {
                 .moment
                 .clone()
                 .filter(|m| now.wall - m.at < REMEMBER_MOMENT_MS),
+            server: self.stream.view(),
         }
     }
 
@@ -657,6 +764,7 @@ impl Engine {
         self.live_since = since.mono;
         self.floor = since.mono - 1;
         self.dns.next_due = since.mono;
+        self.stream.forget_results();
         for s in &mut self.stations {
             s.window.clear();
             s.lost_in_row = 0;
@@ -678,7 +786,48 @@ impl Engine {
             .into_iter()
             .filter_map(|faults| faults.progress(self.last))
             .map(incident)
+            .chain(self.current_match())
             .collect()
+    }
+
+    // ---- the match --------------------------------------------------------------------------
+
+    /// Notices when the game begins to talk to a server, or stops doing so.
+    fn follow_match(&mut self, now: Now, out: &mut Vec<Effect>) {
+        let known = self.game.filter(|_| self.playing);
+        let server = self.stream.server();
+        if server != known.map(|m| m.server) {
+            out.extend(self.end_match());
+        }
+        let (Some(server), Some((since, heard))) = (server, self.stream.session()) else {
+            return;
+        };
+        let (start, end) = (now.wall_at(since), now.wall_at(heard));
+        if self.playing {
+            self.game = self.game.map(|m| Match { end, ..m });
+            return;
+        }
+        self.playing = true;
+        let same = |m: &Match| m.server == server && start - m.end < SAME_MATCH_MS;
+        let start = self.game.filter(same).map_or(start, |m| m.start);
+        self.game = Some(Match { start, end, server });
+        out.extend(self.current_match());
+        let mut others = self.stations.iter();
+        let measured = others.any(|s| s.target.address == *server.ip() || s.toward == *server.ip());
+        if !measured {
+            out.push(Effect::Approach(server));
+        }
+    }
+
+    fn current_match(&self) -> Option<Effect> {
+        let current = self.game.filter(|_| self.playing)?;
+        Some(Effect::Store(Record::Match(current)))
+    }
+
+    fn end_match(&mut self) -> Option<Effect> {
+        let last = self.current_match();
+        self.playing = false;
+        last
     }
 
     // ---- sending and receiving ------------------------------------------------------------
@@ -713,7 +862,7 @@ impl Engine {
             // The offset keeps the large packets of different targets apart.
             let turn = (s.count.wrapping_add(i as u32)) % schedule::LARGE_EVERY == 0;
             let refused = matches!(s.large, Large::Refused { again_at } if now.mono < again_at);
-            let large = turn && !refused;
+            let large = turn && !refused && s.shows == Shows::Everything;
             let token = self.next_token;
             self.next_token += 1;
             self.inflight.push(InFlight {
@@ -727,6 +876,7 @@ impl Engine {
                 token,
                 address: s.target.address,
                 via_ttl: s.target.via_ttl,
+                toward: s.toward,
                 payload: if large {
                     schedule::LARGE_PAYLOAD
                 } else {
@@ -813,6 +963,9 @@ impl Engine {
             s.lost_in_row += 1;
             s.ignored += u32::from(passed_on);
         }
+        if s.shows == Shows::Delay && !replied {
+            return;
+        }
         let usual = s.baseline.value();
         let late = matches!((rtt_us, usual), (Some(rtt), Some(b)) if rtt > b + margin);
         if let (Some(rtt), false) = (rtt_us, probe.large) {
@@ -823,7 +976,7 @@ impl Engine {
             rtt_us,
             late,
             large: probe.large,
-            untimed: false,
+            shows: s.shows,
         });
         out.push(Effect::Store(Record::Sample(Sample {
             ts: probe.sent.wall,
@@ -887,27 +1040,30 @@ impl Engine {
         if self.phase != Phase::Live {
             return;
         }
-        self.notice_silent();
+        self.notice_silent(now);
 
         let horizon = self.horizon(now);
         let mut verdict = diagnosis::judge(&self.witnesses(), horizon, self.floor);
         self.floor = verdict.floor;
         self.notes = std::mem::take(&mut verdict.notes);
+        if let Some(finding) = &mut verdict.active {
+            ask_stream(&self.stream, finding, horizon);
+        }
+        for finding in &mut verdict.over {
+            ask_stream(&self.stream, finding, finding.last_bad);
+        }
 
         // Windows knows at once when the cable is out. That beats waiting for lost packets.
-        let unplugged = self.link_down_since.map(|since| Finding {
-            kind: FaultKind::Outage,
-            segments: vec![Segment::PcRouter],
-            p_fault: 1.0,
-            confidence: 1.0,
-            level: Level::High,
-            evidence: f64::INFINITY,
-            rate: 1.0,
-            added_us: None,
-            hint: Some(Hint::Cut),
-            first_bad: since.max(self.live_since),
-            last_bad: now.mono,
-            moved: false,
+        let unplugged = self.link_down_since.map(|since| {
+            let first = since.max(self.live_since);
+            let own_link = Segment::PcRouter;
+            Finding {
+                p_fault: 1.0,
+                confidence: 1.0,
+                evidence: f64::INFINITY,
+                hint: Some(Hint::Cut),
+                ..Finding::stated(FaultKind::Outage, own_link, Level::High, first, now.mono)
+            }
         });
         let disconnected = unplugged.is_some();
         let mut active = unplugged.or(verdict.active);
@@ -966,20 +1122,14 @@ impl Engine {
             self.dns.excused_until = now.mono;
         }
         let names = (self.dns.failures >= 2).then(|| {
-            let sure = self.dns.failures >= 3;
+            let level = match self.dns.failures {
+                2 => Level::Medium,
+                _ => Level::High,
+            };
+            let (first, last) = (self.dns.first_failure, self.dns.last_failure);
             Finding {
-                kind: FaultKind::Dns,
-                segments: vec![Segment::Dns],
-                p_fault: if sure { 0.98 } else { 0.9 },
-                confidence: if sure { 0.98 } else { 0.9 },
-                level: if sure { Level::High } else { Level::Medium },
                 evidence: f64::from(self.dns.failures),
-                rate: 1.0,
-                added_us: None,
-                hint: None,
-                first_bad: self.dns.first_failure,
-                last_bad: self.dns.last_failure,
-                moved: false,
+                ..Finding::stated(FaultKind::Dns, Segment::Dns, level, first, last)
             }
         });
         let changes = self.dns_faults.update(now, names.as_ref(), &[]);
@@ -1025,23 +1175,25 @@ impl Engine {
         let waiting = |p: &&InFlight| {
             self.stations
                 .iter()
-                .any(|s| s.target.id == p.target && !s.silent)
+                .any(|s| s.target.id == p.target && !s.silent && s.shows == Shows::Everything)
         };
         let sent = self.inflight.iter().filter(waiting).map(|p| p.sent.mono);
         sent.min().map_or(now.mono, |first| first - 1)
     }
 
-    fn witnesses(&self) -> Vec<diagnosis::Station<'_>> {
-        self.stations
-            .iter()
-            .map(|s| diagnosis::Station {
-                id: s.target.id,
-                role: s.target.role,
-                window: &s.window,
-                baseline_us: s.baseline.value(),
-                silent: s.silent,
-            })
-            .collect()
+    fn witnesses(&self) -> diagnosis::Witnesses<'_> {
+        let stations = self.stations.iter().map(|s| diagnosis::Station {
+            id: s.target.id,
+            role: s.target.role,
+            window: &s.window,
+            baseline_us: s.baseline.value(),
+            silent: s.silent,
+            shows: s.shows,
+        });
+        diagnosis::Witnesses {
+            stations: stations.collect(),
+            stream: self.stream.server().map(|_| self.stream.window()),
+        }
     }
 
     /// Keeps the faults that are over for a while, because they may explain a moment.
@@ -1098,12 +1250,13 @@ impl Engine {
 
     fn explain(&self, at: Now, horizon: i64) -> moment::Explanation {
         // Lost pings mean nothing where pings are blocked.
-        let stations = match self.state {
-            State::PingBlocked => Vec::new(),
+        let witnesses = match self.state {
+            State::PingBlocked => diagnosis::Witnesses::default(),
             _ => self.witnesses(),
         };
         let evidence = moment::Evidence {
-            stations: &stations,
+            witnesses: &witnesses,
+            stream: &self.stream,
             loads: &self.loads,
             incidents: &self.past_faults,
         };
@@ -1128,15 +1281,21 @@ impl Engine {
             settled.segments.clone_from(&incident.segments);
             settled.level = incident.level;
             settled.confidence = incident.confidence;
+            settled.direction = incident.direction;
+            settled.stall_ms = incident.stall_ms;
             settled.usage.clone_from(&incident.usage);
         }
         settled
     }
 
-    /// A device that never answers while later ones do is ignoring pings.
-    fn notice_silent(&mut self) {
+    /// A device that never answers while later ones do is ignoring pings, and so is a game server
+    /// that goes on sending.
+    fn notice_silent(&mut self, now: Now) {
+        let session = self.stream.session();
+        let sends = session.is_some_and(|(_, heard)| now.mono - heard < HEARD_MS);
         for s in &mut self.stations {
-            s.silent |= s.target.role.is_chain() && s.ignored >= SILENT_AFTER;
+            let stopped = sends && s.target.role == Role::Game && s.lost_in_row >= SILENT_AFTER;
+            s.silent |= stopped || (s.target.role.is_chain() && s.ignored >= SILENT_AFTER);
         }
     }
 
@@ -1160,6 +1319,25 @@ fn incident(change: Change) -> Effect {
     Effect::Store(Record::Incident(change))
 }
 
+/// Adds what the game's own packets tell about a fault, as far as it is known until then.
+fn ask_stream(stream: &Stream, finding: &mut Finding, until: i64) {
+    let lost = matches!(
+        finding.kind,
+        FaultKind::Loss | FaultKind::Stall | FaultKind::Outage
+    );
+    let from = finding.first_bad;
+    let waited = stream.window().counts(Kind::Loss, from - 1, until).bad > 0;
+    if lost && waited {
+        // It ends with the first packet that arrives again.
+        let gaps = stream.longest_gaps(from, until + 1_000);
+        let longest = gaps.map(|(receive, _)| receive);
+        finding.stall_ms = longest.filter(|ms| *ms >= STALL_WORTH_MS);
+    }
+    if finding.kind == FaultKind::Loss {
+        finding.direction = stream.direction(finding.pings, from, until);
+    }
+}
+
 fn view(now: Now, f: &Finding) -> FindingView {
     FindingView {
         kind: f.kind,
@@ -1169,6 +1347,8 @@ fn view(now: Now, f: &Finding) -> FindingView {
         share_pct: f.rate * 100.0,
         added_ms: f.added_us.map(|us| f64::from(us) / 1000.0),
         hint: f.hint,
+        direction: f.direction,
+        stall_ms: f.stall_ms,
         usage: None,
         since: now.wall_at(f.first_bad),
         until: None,
@@ -1186,6 +1366,8 @@ fn looking_back(incident: Incident, restless: bool) -> FindingView {
         share_pct: incident.loss_pct,
         added_ms: (incident.added_ms > 0.0).then_some(incident.added_ms),
         hint: incident.hint,
+        direction: incident.direction,
+        stall_ms: incident.stall_ms,
         usage: incident.usage,
         since: incident.start,
         until: incident.end,

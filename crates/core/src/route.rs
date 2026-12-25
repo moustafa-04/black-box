@@ -1,6 +1,7 @@
 //! Finds the devices between the PC and the internet, and guesses what each one is.
 
 use crate::model::{Role, Target};
+use crate::window::Shows;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
@@ -8,6 +9,8 @@ pub const CLOUDFLARE: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 pub const GOOGLE: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
 
 const MAX_HOPS: u8 = 12;
+/// A game server may be on the other side of the world.
+const MAX_HOPS_TO_SERVER: u8 = 24;
 const TRIES: u32 = 3;
 const TIMEOUT_MS: u32 = 1_000;
 
@@ -43,27 +46,60 @@ pub struct Route {
     pub complete: bool,
 }
 
-/// Follows the path to a public server. All distances are tried at the same time, so this takes a
-/// second or two, not a minute.
-pub fn trace(
-    echo: &(impl Fn(Ipv4Addr, Option<u8>, u32) -> Echo + Sync),
-    gateway: Option<Ipv4Addr>,
-) -> Route {
-    let ask = |address, ttl| {
-        (0..TRIES)
-            .map(|_| echo(address, ttl, TIMEOUT_MS))
-            .find(|answer| *answer != Echo::Nothing)
-            .unwrap_or(Echo::Nothing)
-    };
-    let answers: Vec<(u8, Echo)> = std::thread::scope(|scope| {
-        let asks: Vec<_> = (1..=MAX_HOPS)
-            .map(|ttl| (ttl, scope.spawn(move || ask(CLOUDFLARE, Some(ttl)))))
+type Ping<'a> = &'a (dyn Fn(Ipv4Addr, Option<u8>, u32) -> Echo + Sync);
+
+fn ask(echo: Ping, address: Ipv4Addr, ttl: Option<u8>) -> Echo {
+    (0..TRIES)
+        .map(|_| echo(address, ttl, TIMEOUT_MS))
+        .find(|answer| *answer != Echo::Nothing)
+        .unwrap_or(Echo::Nothing)
+}
+
+/// Who answers at every distance on the way to `address`. All of them are tried at the same time,
+/// so this takes a second or two, not a minute.
+fn probe(echo: Ping, address: Ipv4Addr, hops: u8) -> Vec<(u8, Echo)> {
+    std::thread::scope(|scope| {
+        let asks: Vec<_> = (1..=hops)
+            .map(|ttl| (ttl, scope.spawn(move || ask(echo, address, Some(ttl)))))
             .collect();
         asks.into_iter()
             .map(|(ttl, thread)| (ttl, thread.join().unwrap_or(Echo::Nothing)))
             .collect()
-    });
+    })
+}
 
+/// How a game server can be measured: by itself if it answers pings, and otherwise by the last
+/// device before it that does. `known` are the devices that are measured anyway.
+pub fn approach(echo: Ping, server: Ipv4Addr, known: &[Ipv4Addr]) -> Option<(Target, Shows)> {
+    let game = |address, via_ttl| Target {
+        id: 0,
+        role: Role::Game,
+        name: default_name(Role::Game).to_owned(),
+        address,
+        via_ttl,
+        answers_ping: true,
+    };
+    if let Echo::Reply { .. } = ask(echo, server, None) {
+        return Some((game(server, None), Shows::Everything));
+    }
+    let (ttl, address) = probe(echo, server, MAX_HOPS_TO_SERVER)
+        .into_iter()
+        .filter_map(|(ttl, answer)| match answer {
+            Echo::Expired { from, .. } => Some((ttl, from)),
+            _ => None,
+        })
+        .next_back()?;
+    // Whatever is still at home or at the provider's door says nothing new.
+    if known.contains(&address) || is_private(address) {
+        return None;
+    }
+    let direct = matches!(ask(echo, address, None), Echo::Reply { .. });
+    Some((game(address, (!direct).then_some(ttl)), Shows::Delay))
+}
+
+/// Follows the path to a public server.
+pub fn trace(echo: Ping, gateway: Option<Ipv4Addr>) -> Route {
+    let answers = probe(echo, CLOUDFLARE, MAX_HOPS);
     let end = answers
         .iter()
         .find(|(_, a)| matches!(a, Echo::Reply { .. }))
@@ -104,7 +140,7 @@ pub fn trace(
         for hop in &mut hops {
             if let Some(address) = hop.address {
                 scope.spawn(move || {
-                    if let Echo::Reply { rtt_us } = ask(address, None) {
+                    if let Echo::Reply { rtt_us } = ask(echo, address, None) {
                         hop.answers_ping = true;
                         hop.rtt_us = Some(rtt_us);
                     }

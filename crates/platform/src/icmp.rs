@@ -4,7 +4,7 @@
 //! highest ordinary priority, so a game that keeps all cores busy does not distort the times.
 
 use blackbox_core::model::{LossCause, Outcome, ProbeRequest};
-use blackbox_core::route::{Echo, CLOUDFLARE};
+use blackbox_core::route::Echo;
 use blackbox_core::runner::Events;
 use std::ffi::c_void;
 use std::net::Ipv4Addr;
@@ -284,7 +284,7 @@ struct Pending {
 fn start(icmp: &Icmp, request: &ProbeRequest, events: &Events) {
     // A device that refuses pings still reports a packet that runs out of time on it.
     let (address, ttl, status) = match request.via_ttl {
-        Some(ttl) => (CLOUDFLARE, ttl, IP_TTL_EXPIRED_TRANSIT),
+        Some(ttl) => (request.toward, ttl, IP_TTL_EXPIRED_TRANSIT),
         None => (request.address, DEFAULT_TTL, IP_SUCCESS),
     };
     let options = options(ttl);

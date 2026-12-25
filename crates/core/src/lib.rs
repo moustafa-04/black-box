@@ -19,6 +19,7 @@ pub mod sim;
 pub mod simulation;
 pub mod stats;
 pub mod store;
+pub mod stream;
 pub mod text_ar;
 pub mod web;
 pub mod window;

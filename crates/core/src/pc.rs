@@ -12,6 +12,8 @@ pub const GAME: &str = "Overwatch.exe";
 const KEEP_MS: i64 = 905_000;
 /// Two looks further apart than this say nothing about now.
 const STALE_MS: i64 = 10_000;
+/// What was measured about the programs is renewed every second.
+const FRESH_MS: i64 = 3_000;
 
 /// Less traffic than this is not worth naming a program for.
 const NOTABLE_KBPS: f64 = 500.0;
@@ -106,13 +108,28 @@ impl Load {
     }
 }
 
+/// The network traffic of every program, as the optional service has measured it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Measured {
+    /// How long that took.
+    pub passed_ms: i64,
+    /// The process id of each program, and the bytes that it received and sent.
+    pub programs: Vec<(u32, u64, u64)>,
+}
+
 /// Turns what Windows counts into what happens right now.
 #[derive(Debug, Default)]
 pub struct Meter {
     last: Option<(i64, Counters)>,
+    measured: Option<(i64, Measured)>,
 }
 
 impl Meter {
+    /// Takes over what was measured, which is better than any guess for a while.
+    pub fn note(&mut self, at: i64, measured: Measured) {
+        self.measured = Some((at, measured)).filter(|(_, m)| m.passed_ms > 0);
+    }
+
     /// `None` until there is something to compare with.
     pub fn read(&mut self, at: i64, now: Counters) -> Option<Load> {
         let (then, before) = self.last.replace((at, now))?;
@@ -160,19 +177,35 @@ impl Meter {
             &mut others.map(|(name, (busy, _))| share(name, 100.0 * *busy as f64 / time as f64)),
         );
         let traffic = down_kbps + up_kbps;
-        let heaviest = most(
-            &mut spent
-                .iter()
-                .map(|(name, (_, moved))| share(name, kbps(*moved)))
-                .filter(|s| PLAUSIBLE.contains(&(s.amount / traffic))),
-        );
+        let fresh = self.measured.as_ref();
+        let fresh = fresh.filter(|(noted, _)| at - noted < FRESH_MS);
+        let heaviest = match fresh {
+            Some((_, measured)) => {
+                let programs = now.programs.iter().chain(&before.programs);
+                let names: HashMap<u32, &str> = programs.map(|p| (p.id, &p.name[..])).collect();
+                let mut moved: HashMap<&str, u64> = HashMap::new();
+                for (id, received, sent) in &measured.programs {
+                    if let Some(name) = names.get(id) {
+                        *moved.entry(name).or_default() += received + sent;
+                    }
+                }
+                let kbps = |bytes: u64| bytes as f64 * 8.0 / measured.passed_ms as f64;
+                most(&mut moved.iter().map(|(name, bytes)| share(name, kbps(*bytes))))
+            }
+            None => most(
+                &mut spent
+                    .iter()
+                    .map(|(name, (_, moved))| share(name, kbps(*moved)))
+                    .filter(|s| PLAUSIBLE.contains(&(s.amount / traffic))),
+            ),
+        };
         Some(Load {
             cpu_pct: 100.0 - 100.0 * now.idle.saturating_sub(before.idle) as f64 / time as f64,
             busiest: busiest.filter(|s| s.amount >= 1.0),
             down_kbps,
             up_kbps,
             heaviest: heaviest.filter(|_| traffic >= NOTABLE_KBPS),
-            exact: false,
+            exact: fresh.is_some(),
             late_ms: 0,
         })
     }
