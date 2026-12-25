@@ -66,9 +66,8 @@ impl Waits {
     pub fn due(&mut self, now: Now, last_chance: bool, faults: &[(i64, i64)]) -> Vec<Interruption> {
         let mut due = Vec::new();
         self.waiting.retain(|w| {
-            let covering = |(start, end): &&(i64, i64)| {
-                w.from - NEAR_MS <= *end && w.to + NEAR_MS >= *start
-            };
+            let covering =
+                |(start, end): &&(i64, i64)| w.from - NEAR_MS <= *end && w.to + NEAR_MS >= *start;
             match faults.iter().find(covering) {
                 // It may still turn out to be none.
                 Some((_, end)) if *end == i64::MAX => !last_chance,
@@ -94,7 +93,11 @@ impl Waits {
     ) -> Option<Change> {
         let facts = explanation.facts;
         let (segments, hint) = match explanation.cause {
-            Cause::Line { kind, segments, hint } if kind != FaultKind::Stall => (segments, hint),
+            Cause::Line {
+                kind,
+                segments,
+                hint,
+            } if kind != FaultKind::Stall => (segments, hint),
             _ => return None,
         };
         let incident = Incident {

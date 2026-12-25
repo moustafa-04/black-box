@@ -13,6 +13,7 @@ pub mod moment;
 pub mod path;
 pub mod pc;
 pub mod report;
+pub mod review;
 pub mod route;
 pub mod runner;
 pub mod schedule;

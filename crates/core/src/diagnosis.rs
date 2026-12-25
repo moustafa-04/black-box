@@ -890,16 +890,14 @@ impl<'a> Search<'a> {
         }
 
         let affected = self.affected(&place, kind, start - 1, end);
-        let count = |kind, only_pings: bool| {
+        let count = |kind| {
             let mut sum = Counts::default();
             for station in &affected {
-                if !only_pings || station.shows != Shows::Arrival {
-                    sum.add(station.window.counts(kind, start - 1, end));
-                }
+                sum.add(station.window.counts(kind, start - 1, end));
             }
             sum
         };
-        let (all, pings) = (count(kind, false), count(kind, true));
+        let all = count(kind);
         let bad = all.bad;
         let last_bad = affected
             .iter()
@@ -915,7 +913,7 @@ impl<'a> Search<'a> {
             _ if kind != Kind::LargeLoss && dead.is_some() => FaultKind::Outage,
             _ if place.is_stream_alone() => FaultKind::Stall,
             Kind::LargeLoss => FaultKind::LargeLoss,
-            _ if count(Kind::Loss, false).bad * 2 >= bad => FaultKind::Loss,
+            _ if count(Kind::Loss).bad * 2 >= bad => FaultKind::Loss,
             _ => FaultKind::Delay,
         };
         let level = if place.segments.len() > 1 {
@@ -931,6 +929,12 @@ impl<'a> Search<'a> {
             FaultKind::Delay => Kind::Late,
             _ => Kind::Loss,
         };
+        // Those that got through after the last bad one belong to the time after the trouble. The
+        // first bad one was picked for being bad.
+        let mut pings = Counts::default();
+        for station in affected.iter().filter(|s| s.shows != Shows::Arrival) {
+            pings.add(station.window.counts(kind, start, last_bad));
+        }
         Some(Finding {
             kind: fault,
             segments: place.segments,

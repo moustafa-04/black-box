@@ -209,7 +209,8 @@ pub fn explain(evidence: &Evidence, at: Now, until: i64) -> Explanation {
 }
 
 fn on_the_way(evidence: &Evidence, at: Now, until: i64) -> Option<Line> {
-    let from = at.mono - AROUND_MS;
+    // Nobody means trouble that was over long before.
+    let from = at.mono - BEFORE_MS;
     let found = diagnosis::look_back(evidence.witnesses, from, at.mono, until);
     let found = found.map(|finding| Line::found(finding, evidence, at));
     // A fault that has been going on for a while is known better than half a minute can show it.

@@ -290,6 +290,15 @@ fn a_moment_tells_the_direction() {
     world.run_with(Fault::LossUp(CABLE, 0.35), 15.0);
     let said = felt(&mut world);
     assert_eq!(said.facts.direction, Some(Direction::Upload), "{said:#?}");
+
+    // Nothing gets through either way, so neither can be named.
+    for seconds in [1.0, 1.5, 2.0] {
+        let mut world = on_server(17);
+        world.run_with(Fault::Cut(CABLE), seconds);
+        world.run(1.0);
+        let said = felt(&mut world);
+        assert_eq!(said.facts.direction, None, "{seconds} s: {said:#?}");
+    }
 }
 
 // ---- moments --------------------------------------------------------------------------------

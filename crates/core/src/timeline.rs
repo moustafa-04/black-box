@@ -361,26 +361,33 @@ fn rows(middle: bool, names_failed: bool) -> Vec<Row> {
         .collect()
 }
 
-/// The rows that a place belongs to. The records may be older than what is known about the route.
-fn lanes(segments: &[Segment], middle: bool) -> Vec<Lane> {
-    let lanes = |segment: &Segment| -> &[Lane] {
-        match segment {
-            Segment::PcRouter => &[Lane::PcRouter],
-            Segment::RouterProvider if middle => &[Lane::RouterMiddle, Lane::MiddleProvider],
-            Segment::RouterMiddle if middle => &[Lane::RouterMiddle],
-            Segment::MiddleProvider if middle => &[Lane::MiddleProvider],
-            Segment::RouterProvider | Segment::RouterMiddle | Segment::MiddleProvider => {
-                &[Lane::RouterProvider]
-            }
-            Segment::Provider => &[Lane::Provider],
-            Segment::Game => &[Lane::Game],
-            Segment::Dns => &[Lane::Dns],
-        }
+/// The same places on the route as it is known now, in its order. The records may be older than
+/// what is known about an intermediate router.
+pub(crate) fn on_route(segments: &[Segment], middle: bool) -> Vec<Segment> {
+    use Segment::{MiddleProvider, RouterMiddle, RouterProvider};
+    let now = |segment: Segment| match segment {
+        RouterProvider if middle => vec![RouterMiddle, MiddleProvider],
+        RouterMiddle | MiddleProvider if !middle => vec![RouterProvider],
+        same => vec![same],
     };
-    let mut lanes: Vec<Lane> = segments.iter().flat_map(lanes).copied().collect();
-    lanes.sort_unstable();
-    lanes.dedup();
-    lanes
+    let mut places: Vec<Segment> = segments.iter().copied().flat_map(now).collect();
+    places.sort_unstable();
+    places.dedup();
+    places
+}
+
+/// The rows that a place belongs to.
+fn lanes(segments: &[Segment], middle: bool) -> Vec<Lane> {
+    let lane = |segment| match segment {
+        Segment::PcRouter => Lane::PcRouter,
+        Segment::RouterMiddle => Lane::RouterMiddle,
+        Segment::MiddleProvider => Lane::MiddleProvider,
+        Segment::RouterProvider => Lane::RouterProvider,
+        Segment::Provider => Lane::Provider,
+        Segment::Game => Lane::Game,
+        Segment::Dns => Lane::Dns,
+    };
+    on_route(segments, middle).into_iter().map(lane).collect()
 }
 
 /// Faults in the same place with less than `near` between them become one.

@@ -7,11 +7,12 @@ use crate::model::{GapReason, LinkState, Role, Target, TargetId};
 use crate::moment::{self, Cause, Explanation, Facts, Moment};
 use crate::path;
 use crate::pc::{Load, Part, Usage};
+use crate::review::{Culprit, Origins, Outcome};
 use crate::runner::Listening;
 use crate::schedule::Mode;
 use crate::simulation::Scenario;
 use crate::store::{self, Store};
-use crate::stream::{Direction, ServerView};
+use crate::stream::{Direction, ServerView, FELT_MS};
 use crate::timeline::Lane;
 use serde::Serialize;
 
@@ -722,6 +723,12 @@ fn fault(incident: &Incident) -> String {
         ([place], Level::Medium | Level::High) if incident.kind == FaultKind::Outage => {
             format!("{what} {}", blame(*place))
         }
+        (all, level) => with_place(&what, all, level),
+    }
+}
+
+fn with_place(what: &str, segments: &[Segment], level: Level) -> String {
+    match (segments, level) {
         // Without the comma it would read like a share of the cable.
         ([place], Level::Medium | Level::High) => format!("{what}، {}", blame(*place)),
         (all, _) => format!("{what}، والمكان غير مؤكد. الأقرب {}", places(all)),
@@ -948,6 +955,219 @@ fn processors(load: &Load) -> Option<String> {
     }
     let busy = percent(load.cpu_pct.round());
     (load.cpu_pct >= 90.0).then(|| format!("كان المعالج مشغولًا بنسبة {busy}{culprit}."))
+}
+
+// ---- after a match ----------------------------------------------------------------------------
+
+/// What a felt moment was, where it is clear that it is about one.
+pub fn felt(verdict: Option<&Explanation>) -> String {
+    let Some(verdict) = verdict else {
+        return "لم تُحلَّل بعد".to_owned();
+    };
+    let facts = &verdict.facts;
+    match &verdict.cause {
+        Cause::Line { kind, segments, .. } => {
+            let peak = facts.worst_ms.zip(facts.usual_ms);
+            let peak = peak.filter(|(worst, usual)| worst - usual >= 20.0);
+            let what = match (facts.receive_gap_ms, facts.lost_in_row, peak, kind) {
+                (Some(gap), ..) if gap >= FELT_MS => {
+                    format!("توقف الحزم حتى {}", ms(f64::from(gap)))
+                }
+                (_, 2, ..) => "ضياع حزمتين متتاليتين".to_owned(),
+                (_, 3.., ..) => format!("ضياع {} متتالية", packets(facts.lost_in_row)),
+                (_, _, Some((worst, _)), _) => format!("بنق وصل إلى {}", ms(worst)),
+                (.., FaultKind::Delay) => "بطء للحظة".to_owned(),
+                (.., FaultKind::Stall) => "توقف الحزم للحظة".to_owned(),
+                _ => "ضياع حزم للحظة".to_owned(),
+            };
+            with_place(&what, segments, verdict.level)
+        }
+        Cause::OwnTraffic => {
+            let use_of_line = facts
+                .usage
+                .as_ref()
+                .map_or("تحميل على جهازك".to_owned(), own_use);
+            format!("الخط مزدحم، والأرجح أن السبب {use_of_line}")
+        }
+        Cause::Pc => "الأرجح أن السبب جهازك نفسه".to_owned(),
+        Cause::Nothing => "القياسات كانت سليمة".to_owned(),
+        Cause::Unknown => "لا قياسات كافية".to_owned(),
+    }
+}
+
+/// The one sentence about a match. `name` gives a device the name that the user knows it by.
+pub fn conclusion(total: u32, outcome: &Outcome, name: impl Fn(Role) -> String) -> String {
+    let lags = match total {
+        1 => "لحظة لاق واحدة".to_owned(),
+        2 => "لحظتا لاق".to_owned(),
+        _ => format!("{total} {}", counted(total, "لحظات لاق", "لحظة لاق")),
+    };
+    match outcome {
+        Outcome::Quiet => "لا لحظات لاق".to_owned(),
+        Outcome::Unexplained { measured: true } => {
+            let there = match total {
+                1 => "فيها",
+                2 => "فيهما",
+                _ => "فيها كلها",
+            };
+            format!("{lags}، والقياسات كانت سليمة {there}")
+        }
+        Outcome::Unexplained { measured: false } => format!("{lags}، ولا قياسات كافية لمعرفة السبب"),
+        Outcome::Single(culprits, Level::Low) => {
+            let maybe: Vec<String> = culprits.iter().map(|c| origin(*c, &name)).collect();
+            format!("{lags}، ومكانها غير مؤكد. الأقرب {}", maybe.join("، أو "))
+        }
+        Outcome::Single(culprits, _) => {
+            let known: Vec<String> = culprits.iter().map(|c| origin(*c, &name)).collect();
+            format!("{lags}، {}", known.join("، أو "))
+        }
+        Outcome::Mostly {
+            culprit,
+            count,
+            level,
+            others,
+            ..
+        } => {
+            let origin = origin(*culprit, &name);
+            let all = *count == total;
+            let of_them = if total == 2 { "منهما" } else { "منها" };
+            let most = match (level, all, total) {
+                (Level::Low, true, 2) => format!("{lags}، والأقرب أنهما {origin}"),
+                (Level::Low, true, _) => format!("{lags}، والأقرب أنها كلها {origin}"),
+                (Level::Low, false, _) => {
+                    let some = so_many(*count, false);
+                    format!("{lags}، والأقرب أن {some} {of_them} {origin}")
+                }
+                (_, true, 2) => format!("{lags}، كلتاهما {origin}"),
+                (_, true, _) => format!("{lags}، كلها {origin}"),
+                (_, false, _) => format!("{lags}، {} {of_them} {origin}", so_many(*count, true)),
+            };
+            match others[..] {
+                [(None, rest)] => format!("{most}، و{} {NO_REASON}", so_many(rest, true)),
+                _ => most,
+            }
+        }
+        Outcome::Various(_) => format!("{lags} من أماكن مختلفة"),
+        Outcome::Unclear if total == 2 => format!("{lags}، ومكانهما غير مؤكد"),
+        Outcome::Unclear => format!("{lags}، ومكانها غير مؤكد"),
+    }
+}
+
+/// What helps to understand the conclusion.
+pub fn more_on_lags(
+    outcome: &Outcome,
+    direction: Option<Direction>,
+    name: impl Fn(Role) -> String,
+) -> Vec<String> {
+    const CABLE: Culprit = Culprit::Line(Segment::RouterProvider);
+    let mut details = Vec::new();
+    match outcome {
+        Outcome::Quiet => {
+            details.push("لم يظهر أي عطل في القياسات، ولم تضغط المفتاح.".to_owned());
+        }
+        Outcome::Unexplained { measured: true } => details.push(
+            "قد يكون السبب من اللعبة نفسها أو من سيرفرها، أو انقطاعًا أقصر من أن يُقاس.".to_owned(),
+        ),
+        Outcome::Single(culprits, _) if culprits[..] == [CABLE] => {
+            details.push(CABLE_OR_MIDDLE.to_owned());
+        }
+        Outcome::Mostly {
+            culprit,
+            level,
+            weak,
+            others,
+            ..
+        } => {
+            details.extend((*culprit == CABLE).then(|| CABLE_OR_MIDDLE.to_owned()));
+            if *weak && *level > Level::Low {
+                details.push("قد لا تكفي لحظة وحدها، لكن تكرار المكان نفسه يرجّح السبب.".to_owned());
+            }
+            if others.iter().any(|(culprit, _)| culprit.is_some()) {
+                details.push(format!("والباقي: {}.", origins(others, &name)));
+            }
+        }
+        Outcome::Various(all) => details.push(format!("{}.", origins(all, &name))),
+        _ => {}
+    }
+    details.extend(direction.map(one_way));
+    details
+}
+
+const CABLE_OR_MIDDLE: &str = "أي من الكبل أو الراوتر الوسيط.";
+const NO_REASON: &str = "بلا سبب ظاهر";
+
+fn origins(origins: &Origins, name: &impl Fn(Role) -> String) -> String {
+    let each = origins.iter().map(|(culprit, count)| {
+        let origin = culprit.map_or(NO_REASON.to_owned(), |c| origin(c, name));
+        format!("{} {origin}", so_many(*count, true))
+    });
+    each.collect::<Vec<_>>().join("، و")
+}
+
+pub const WHOLE_SESSION: &str =
+    "حُلّلت جلسة اللعب كلها مرة واحدة، لأن بداية المباراة ونهايتها لا تُعرفان بدون خدمة توقيت الحزم.";
+
+/// The game server fell silent so many times while everything else was fine.
+pub fn silent_server(times: u32) -> String {
+    let times = format!("{times} {}", counted(times, "مرات", "مرة"));
+    format!("سكت السيرفر {times} للحظات والبنق سليم. قد يكون هذا طبعه، فلم يُحسب من اللاق.")
+}
+
+/// The processor was busy for this share of the time.
+pub fn busy_pc(share: f64) -> String {
+    let share = percent((share * 100.0).round());
+    format!("كان المعالج شبه ممتلئ في نحو {share} من الوقت، وهذا وحده قد يبطئ اللعبة.")
+}
+
+pub fn missing(ms: i64) -> String {
+    let minutes = match (ms as f64 / 60_000.0).round() as u32 {
+        0 | 1 => "دقيقة".to_owned(),
+        2 => "دقيقتين".to_owned(),
+        n => format!("{n} {}", counted(n, "دقائق", "دقيقة")),
+    };
+    format!("لا توجد بيانات عن {minutes} من هذا الوقت.")
+}
+
+/// Completes "so many of them are ...".
+fn origin(culprit: Culprit, name: &impl Fn(Role) -> String) -> String {
+    use Segment::{MiddleProvider, PcRouter, RouterMiddle, RouterProvider};
+    let between = |a: String, b: Role| format!("بين {a} و{}", definite(&name(b)));
+    let device = |role| definite(&name(role));
+    match culprit {
+        Culprit::Line(PcRouter) => between(THIS_PC.to_owned(), Role::Router),
+        Culprit::Line(RouterMiddle) => between(device(Role::Router), Role::Middle),
+        Culprit::Line(MiddleProvider) => between(device(Role::Middle), Role::Provider),
+        Culprit::Line(RouterProvider) => between(device(Role::Router), Role::Provider),
+        Culprit::Line(place) => blame(place).to_owned(),
+        Culprit::OwnTraffic => "بسبب تحميل أو رفع على جهازك".to_owned(),
+        Culprit::Pc => "بسبب جهازك نفسه".to_owned(),
+    }
+}
+
+/// A Latin name gets the Arabic article.
+fn definite(name: &str) -> String {
+    match name.starts_with(|c: char| c.is_alphabetic() && !c.is_ascii()) {
+        true => name.to_owned(),
+        false => format!("الـ{}", isolate(name)),
+    }
+}
+
+/// So many moments of lag, which are feminine in Arabic.
+fn so_many(count: u32, subject: bool) -> String {
+    match (count, subject) {
+        (1, _) => "واحدة".to_owned(),
+        (2, true) => "اثنتان".to_owned(),
+        (2, false) => "اثنتين".to_owned(),
+        _ => count.to_string(),
+    }
+}
+
+/// The form of a noun after a number of three and more.
+fn counted(count: u32, few: &'static str, many: &'static str) -> &'static str {
+    match count % 100 {
+        3..=10 => few,
+        _ => many,
+    }
 }
 
 // ---- the list of events -----------------------------------------------------------------------

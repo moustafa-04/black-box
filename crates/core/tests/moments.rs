@@ -325,3 +325,14 @@ fn short_faults_are_located_and_seldom_misplaced() {
         assert!(share >= wanted, "{name} is located too seldom\n{text}");
     }
 }
+
+#[test]
+fn trouble_that_was_over_long_before_is_not_meant() {
+    for seed in 20..30 {
+        let mut world = playing(seed, targets(false, true));
+        world.run_with(Fault::Cut(Segment::PcRouter), 2.0);
+        world.run(20.0);
+        let said = felt(&mut world);
+        assert_eq!(said.cause, Cause::Nothing, "{said:#?}");
+    }
+}
