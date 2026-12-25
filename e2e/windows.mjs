@@ -73,6 +73,47 @@ const NATIVE = `
       GetMenuItemRect(window, MenuIn(window), entry, out area);
       return area;
     }
+
+    // The times that Windows tells count whole ticks of its clock, and most work here is far shorter.
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint id);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenThread(uint access, bool inherit, uint id);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    [DllImport("kernel32.dll")]
+    static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
+    [DllImport("kernel32.dll")]
+    static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
+    [DllImport("kernel32.dll")]
+    static extern int GetThreadDescription(IntPtr thread, out IntPtr text);
+    public static ulong CyclesOfProcess(uint id) {
+      ulong cycles;
+      var process = OpenProcess(0x1000, false, id);
+      QueryProcessCycleTime(process, out cycles);
+      CloseHandle(process);
+      return cycles;
+    }
+    public static ulong CyclesOfThread(uint id) {
+      ulong cycles;
+      var thread = OpenThread(0x800, false, id);
+      QueryThreadCycleTime(thread, out cycles);
+      CloseHandle(thread);
+      return cycles;
+    }
+    public static string NameOfThread(uint id) {
+      IntPtr text;
+      var thread = OpenThread(0x800, false, id);
+      GetThreadDescription(thread, out text);
+      CloseHandle(thread);
+      return Marshal.PtrToStringUni(text);
+    }
+    public static double CyclesPerSecond() {
+      ulong before, after;
+      var clock = System.Diagnostics.Stopwatch.StartNew();
+      QueryThreadCycleTime(GetCurrentThread(), out before);
+      while (clock.ElapsedMilliseconds < 200) { }
+      QueryThreadCycleTime(GetCurrentThread(), out after);
+      return (after - before) / clock.Elapsed.TotalSeconds;
+    }
 '@;`;
 /** The app has invisible helper windows too, so only the title tells which one is meant. */
 const find = (title) => `[Native.Api]::FindWindow([IntPtr]::Zero, '${title}')`;
@@ -295,28 +336,54 @@ export const choose = (entry) =>
 
 export const kill = (name) => powershell(`Stop-Process -Force -Name ${name}`);
 
-/** What Task Manager shows: private memory in MB, and the share of the whole processor. */
-export function usage(names, seconds) {
-  const lines = powershell(`
+/**
+ * Private memory in MB and the share of the whole processor, as in Task Manager, and which threads of
+ * the first program were the busiest.
+ */
+export const usage = (names, seconds) =>
+  powershell(`${NATIVE}
     $names = @(${names.map((n) => `'${n}'`).join(', ')})
-    $spent = { param($name)
-      (Get-Process $name | ForEach-Object { $_.TotalProcessorTime.TotalSeconds } |
-        Measure-Object -Sum).Sum }
-    $before = @($names | ForEach-Object { & $spent $_ })
+    function Spent {
+      $cycles = @{}
+      foreach ($process in Get-Process $names) {
+        $cycles["$($process.Name) $($process.Id)"] = [Native.Api]::CyclesOfProcess($process.Id)
+      }
+      foreach ($thread in (Get-Process $names[0]).Threads) {
+        $cycles["thread $($thread.Id)"] = [Native.Api]::CyclesOfThread($thread.Id)
+      }
+      $cycles
+    }
+    $everything = [Native.Api]::CyclesPerSecond() * $env:NUMBER_OF_PROCESSORS / 100
+    $before = Spent
     $clock = [Diagnostics.Stopwatch]::StartNew()
     Start-Sleep ${seconds}
-    $after = @($names | ForEach-Object { & $spent $_ })
-    $elapsed = $clock.Elapsed.TotalSeconds * $env:NUMBER_OF_PROCESSORS
-    $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process
-    for ($i = 0; $i -lt $names.Count; $i++) {
-      $name = $names[$i]
-      $memory = $all | Where-Object Name -like "$name*" | Measure-Object -Sum WorkingSetPrivate
-      '{0}: {1:n1} MB, {2:n2}% CPU' -f $name, ($memory.Sum / 1MB),
-        (100 * ($after[$i] - $before[$i]) / $elapsed)
+    $after = Spent
+    $everything *= $clock.Elapsed.TotalSeconds
+    $shares = $after.Keys | ForEach-Object {
+      $kind, $id = $_ -split ' '
+      [pscustomobject]@{ Kind = $kind; Id = $id; Share = ($after[$_] - $before[$_]) / $everything }
     }
-  `);
-  return lines.split(/\r?\n/).join('; ');
-}
+    $all = Get-CimInstance Win32_PerfRawData_PerfProc_Process
+    $parts = foreach ($name in $names) {
+      $memory = $all | Where-Object Name -like "$name*" | Measure-Object -Sum WorkingSetPrivate
+      $share = $shares | Where-Object Kind -eq $name | Measure-Object -Sum Share
+      '{0}: {1:n1} MB, {2:n2}% CPU' -f $name, ($memory.Sum / 1MB), $share.Sum
+    }
+    $threads = $shares | Where-Object Kind -eq 'thread' | Sort-Object -Descending Share |
+      Select-Object -First 5 | ForEach-Object {
+        $name = [Native.Api]::NameOfThread($_.Id)
+        '{0} {1:n3}%' -f $(if ($name) { $name } else { 'nameless' }), $_.Share
+      }
+    ($parts -join '; ') + ' (' + ($threads -join ', ') + ')'`);
+
+/** Leaves the mouse on the icon, as after a click. */
+export const pointAtIcon = () =>
+  powershell(`${ICON}
+    $area = $icon.Current.BoundingRectangle
+    1..3 | ForEach-Object {
+      [Native.Api]::SetCursorPos($area.X + $area.Width / 2 + $_, $area.Y + $area.Height / 2) | Out-Null
+      Start-Sleep -Milliseconds 100
+    }`);
 
 export const adapters = () =>
   powershell(`Get-NetAdapter -IncludeHidden | Where-Object Status -ne 'Not Present' |

@@ -437,6 +437,8 @@ await step('the menu of the icon', async () => {
   windows.choose('وضع المباراة');
   await sleep(2_000);
   measure('match mode, in the background', ['blackbox']);
+  windows.pointAtIcon();
+  measure('with the mouse on the icon', ['blackbox']);
 });
 
 await step('the icon brings the window back', async () => {
@@ -473,7 +475,11 @@ await step('started by Windows while the taskbar is busy, it stays in the backgr
   assert.equal(windows.count('msedgewebview2'), 0);
   assert(longestPause(since) < 2.5);
   console.log(lastInLog('in the background'));
+  // A second start by Windows is no reason to open the window either.
+  windows.startInBackground(program, ['--background']);
   await sleep(6_000);
+  assert.equal(windows.count('blackbox'), 1);
+  assert.equal(windows.isVisible(NAME), false, 'nobody asked for the window');
 });
 await checkIcon(`${NAME}: ممتاز`, 'icon-late.png', 40);
 
