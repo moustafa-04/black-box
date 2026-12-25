@@ -321,6 +321,8 @@
   }
   .more {
     display: grid;
+    /* The drawings are as wide as there is room for, and must not claim more when it shrinks. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 2.25rem;
     padding: 1.5rem var(--side) 2.5rem;
     border-block-start: 1px solid var(--line);

@@ -6,7 +6,7 @@
   import Confidence from './Confidence.svelte';
   import { clock, day, duration, hour } from './format';
   import Mark from './Mark.svelte';
-  import { bringUp } from './scroll';
+  import { bringUp, type Element } from './scroll';
 
   /** What was wrong in the latest match, and in the ones before. */
   let {
@@ -20,7 +20,7 @@
     onopen: (at: number, match: Review) => void;
   } = $props();
 
-  let section: HTMLElement;
+  let section: Element = null;
 
   /** Shows the latest one. */
   export async function show() {

@@ -126,14 +126,24 @@ async function pageIsHidden() {
 /** The page as large as the window would like to be, sharp enough to look at closely. */
 async function save(name) {
   const session = await page.context().newCDPSession(page);
-  const screen = { width: 1040, height: 800, deviceScaleFactor: 2, mobile: false };
-  await session.send('Emulation.setDeviceMetricsOverride', screen);
-  await sleep(300);
+  const show = async (width) => {
+    const screen = { width, height: 800, deviceScaleFactor: 2, mobile: false };
+    await session.send('Emulation.setDeviceMetricsOverride', screen);
+    await sleep(300);
+  };
+  // In the smallest window there must be room for everything too.
+  await show(720);
+  const over = await page.evaluate(() => {
+    const { scrollWidth, clientWidth } = document.documentElement;
+    return scrollWidth - clientWidth;
+  });
+  await show(1040);
   // Playwright's own picture would forget about the screen.
   const { data: picture } = await session.send('Page.captureScreenshot');
   writeFileSync(join(pictures, name), picture, 'base64');
   await session.send('Emulation.clearDeviceMetricsOverride');
   await session.detach();
+  assert.equal(over, 0, `${name}: ${over} px stick out of the smallest window`);
 }
 
 /** What the page itself is told. */

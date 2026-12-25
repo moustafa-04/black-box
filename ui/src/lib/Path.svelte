@@ -122,7 +122,8 @@
   .name {
     grid-area: 3 / var(--device);
     justify-self: center;
-    width: 9rem;
+    /* The first and the last one reach to the edges of a narrow window, and not beyond. */
+    width: calc(4.25rem + 2 * 2.25rem);
     margin-inline: -9rem;
     padding-block-start: 0.55rem;
     font-weight: 600;

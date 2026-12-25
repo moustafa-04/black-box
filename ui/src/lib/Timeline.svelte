@@ -4,7 +4,7 @@
   import Chart from './Chart.svelte';
   import { day, hour } from './format';
   import Look from './Look.svelte';
-  import { bringUp, reveal } from './scroll';
+  import { bringUp, reveal, type Element } from './scroll';
   import { View, type Range } from './view.svelte';
 
   let {
@@ -30,7 +30,7 @@
 
   // svelte-ignore state_referenced_locally
   const view = new View({ from: now - 24 * HOUR, to: now }, 24 * HOUR);
-  let section: HTMLElement;
+  let section: Element = null;
   let ready = $state(false);
   let selected = $state<number | null>(null);
   let look = $state.raw<About | null>(null);
