@@ -18,8 +18,9 @@ permissions:
   contents: read
 
 env:
-  # The run that built 0.4.1, to try an upgrade. GitHub keeps what it built for 90 days.
-  OLDER: 51805142671
+  # The run that built an older version, to try an upgrade from it. While there is none, only that
+  # part is left out. GitHub keeps what it built for 90 days.
+  OLDER: ''
 
 jobs:
   try:
@@ -37,6 +38,7 @@ jobs:
           run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v8
+        if: env.OLDER != ''
         continue-on-error: true
         with:
           name: installer
@@ -49,7 +51,9 @@ jobs:
         continue-on-error: true
       - run: npm ci --prefix e2e --no-audit --no-fund
       # If it gets stuck, what it has seen until then is still kept.
-      - run: node e2e/try.mjs (Get-Item installer/*.exe).FullName pictures (Get-Item older/*.exe).FullName
+      - run: |
+          $older = @(Get-ChildItem older -Filter *.exe -ErrorAction Ignore | ForEach-Object FullName)
+          node e2e/try.mjs (Get-Item installer/*.exe).FullName pictures @older
         timeout-minutes: 24
       - uses: actions/upload-artifact@v7
         if: always()
