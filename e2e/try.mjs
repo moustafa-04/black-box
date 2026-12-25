@@ -56,6 +56,21 @@ async function step(name, work) {
     await page?.keyboard.press('Escape').catch(() => {});
   }
 }
+/**
+ * Starts the desktop and waits until it has been there for a while. That of the test machines often
+ * ends by itself about 60 seconds after its start, with an error in the taskbar of Windows.
+ */
+async function startDesktop(tries = 5) {
+  for (let i = 1; ; i++) {
+    console.log(windows.startDesktop());
+    await sleep(65_000);
+    const end = windows.endOfDesktop();
+    if (!end) return;
+    console.log(`the desktop ended by itself while ${windows.count('blackbox')} of ours ran. ${end}`);
+    assert(i < tries, 'the desktop does not last');
+  }
+}
+
 let desktopsLost = 0;
 /**
  * The desktop of a test machine has ended by itself before, and nobody can see an icon without it.
@@ -86,7 +101,7 @@ const checkIcon = (says, picture, seconds = 15) =>
 setTimeout(() => {
   console.log('This takes far too long.');
   process.exit(1);
-}, 20 * 60_000).unref();
+}, 28 * 60_000).unref();
 
 async function until(what, seconds, isTrue) {
   const end = Date.now() + seconds * 1_000;
@@ -260,8 +275,9 @@ async function kill() {
   await until('it is gone', 5, isGone);
 }
 
-await step('an ordinary desktop', () => {
-  console.log(windows.startDesktop());
+// Nothing of the app is on this machine yet.
+await step('an ordinary desktop', async () => {
+  await startDesktop();
   windows.photograph(join(pictures, 'desktop.png'));
 });
 
@@ -351,6 +367,9 @@ await step('everything in English', async () => {
   await calm();
   await save('english-timeline.png');
   const match = part('match');
+  await match.getByRole('button', { name: 'All matches' }).click();
+  await match.locator('.older button').nth(1).click();
+  await sleep(300);
   assert.equal(
     await plain(match.locator('.big')),
     '5 moments of lag, 4 of them between the router and MikroTik',
@@ -407,7 +426,7 @@ await step('killed, and started on a route that answers', async () => {
 
 await checkIcon(`${NAME}: ممتاز`, 'icon.png');
 
-await step('the desktop starts anew', () => console.log(windows.startDesktop()));
+await step('the desktop starts anew', () => startDesktop());
 // The taskbar shows itself long before it takes icons.
 await checkIcon(`${NAME}: ممتاز`, 'icon-again.png', 90);
 

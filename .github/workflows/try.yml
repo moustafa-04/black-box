@@ -25,7 +25,7 @@ env:
 jobs:
   try:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 36
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -54,7 +54,7 @@ jobs:
       - run: |
           $older = @(Get-ChildItem older -Filter *.exe -ErrorAction Ignore | ForEach-Object FullName)
           node e2e/try.mjs (Get-Item installer/*.exe).FullName pictures @older
-        timeout-minutes: 24
+        timeout-minutes: 30
       - uses: actions/upload-artifact@v7
         if: always()
         with:
