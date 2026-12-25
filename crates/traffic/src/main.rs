@@ -17,8 +17,6 @@ mod service;
 mod setup;
 #[cfg(windows)]
 mod trace;
-#[cfg(windows)]
-mod win;
 
 /// The exit code is the error that Windows gave, or zero.
 #[cfg(windows)]

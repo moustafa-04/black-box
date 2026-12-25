@@ -299,6 +299,7 @@ name = "blackbox-platform"
 version = "0.3.0"
 dependencies = [
  "blackbox-core",
+ "blackbox-traffic",
  "windows-sys 0.61.2",
 ]
 

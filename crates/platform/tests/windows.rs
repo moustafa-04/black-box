@@ -6,12 +6,13 @@ use blackbox_core::diagnosis::Note;
 use blackbox_core::engine::State;
 use blackbox_core::model::{LinkState, Outcome, Role, Target};
 use blackbox_core::route::{self, Echo};
-use blackbox_core::runner::{Monitor, Platform, Status, Storage};
+use blackbox_core::runner::{Listening, Monitor, Platform, Status, Storage};
 use blackbox_core::schedule::Mode;
 use blackbox_core::store::Store;
 use blackbox_platform::Windows;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -269,4 +270,36 @@ fn the_work_of_a_program_is_counted() {
     let each = passed / processors;
     assert!((0.8..1.3).contains(&each), "{each} seconds each");
     assert!(after.idle >= before.idle);
+}
+
+/// Stands in for the game, which is known by its name alone.
+#[test]
+#[ignore = "the next test starts it"]
+fn a_game() {
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn during_a_game_the_app_looks_for_the_service() {
+    let folder = Folder::new("game");
+    let program = folder.0.join("Overwatch.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let monitor = start(&folder, &[]);
+    let status = wait_for(&monitor, 5, |_| true);
+    assert_eq!((status.game, status.listening), (None, Listening::Off));
+
+    let mut game = Command::new(&program)
+        .args(["a_game", "--exact", "--ignored"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let status = wait_for(&monitor, 10, |s| s.listening != Listening::Off);
+    let _ = game.kill();
+    let _ = game.wait();
+    // Nobody has installed it here.
+    assert_eq!(status.listening, Listening::Missing);
+    assert_eq!(status.game.map(|g| g.id), Some(game.id()));
+    wait_for(&monitor, 10, |s| {
+        s.game.is_none() && s.listening == Listening::Off
+    });
 }

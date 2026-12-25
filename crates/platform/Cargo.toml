@@ -7,6 +7,7 @@ description = "What Black Box needs from Windows, without administrator rights"
 
 [dependencies]
 blackbox-core = { path = "../core" }
+blackbox-traffic = { path = "../traffic" }
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"

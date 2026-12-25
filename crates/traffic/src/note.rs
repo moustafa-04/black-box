@@ -1,4 +1,5 @@
 //! The notes that Windows takes about network traffic, as its own provider for that writes them.
+#![forbid(unsafe_code)]
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
 

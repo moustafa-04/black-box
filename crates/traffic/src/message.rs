@@ -2,6 +2,7 @@
 //!
 //! It is a one-way street. The app cannot tell the service anything, so there is nothing in the
 //! service that another program could abuse.
+#![forbid(unsafe_code)]
 
 use std::net::{Ipv4Addr, SocketAddrV4};
 

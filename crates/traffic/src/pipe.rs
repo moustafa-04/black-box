@@ -1,12 +1,12 @@
 //! The pipe through which the app listens to the service. Only programs that somebody uses at this
 //! PC can open it, and only to read.
 
-use crate::win::{check, last_error, wide, Event, Handle, Result};
+use blackbox_traffic::win::{check, last_error, wide, End, Event, Handle, Result};
 use blackbox_traffic::PIPE;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED,
-    ERROR_TIMEOUT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    LocalFree, ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_TIMEOUT,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -19,8 +19,6 @@ use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_WAIT,
 };
-use windows_sys::Win32::System::Threading::{ResetEvent, WaitForMultipleObjects};
-use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// Nobody over the network. Windows itself everything. Whoever sits at this PC may read.
 const WHO: &str = "D:P(D;;FA;;;NU)(A;;FA;;;SY)(A;;FR;;;IU)";
@@ -61,11 +59,7 @@ impl Drop for Access {
 }
 
 #[derive(Debug)]
-pub struct Pipe {
-    handle: Handle,
-    /// Set by Windows when what was last asked of the pipe is done.
-    done: Event,
-}
+pub struct Pipe(End);
 
 impl Pipe {
     /// Fails if another program already uses the name.
@@ -92,50 +86,29 @@ impl Pipe {
         if handle == INVALID_HANDLE_VALUE {
             return Err(last_error());
         }
-        Ok(Pipe {
-            handle: Handle(handle),
-            done: Event::new()?,
-        })
+        Ok(Pipe(End::new(Handle(handle))?))
     }
 
     /// Waits until the app opens the pipe. Returns false if it does not do so in this time, or if
     /// `stop` happens first.
-    pub fn wait_for_app(&self, stop: &Event, ms: u32) -> Result<bool> {
-        let mut overlapped = self.overlapped();
-        // SAFETY: `finish` does not return before Windows is done with `overlapped`.
-        let begun = unsafe { ConnectNamedPipe(self.handle.0, &mut overlapped) };
-        match check(begun) {
-            Ok(()) | Err(ERROR_PIPE_CONNECTED) => Ok(true),
-            // It came and went.
-            Err(ERROR_NO_DATA) => Ok(true),
-            Err(ERROR_IO_PENDING) => match self.finish(&overlapped, stop, ms) {
-                Ok(_) => Ok(true),
-                Err(ERROR_OPERATION_ABORTED | ERROR_TIMEOUT) => Ok(false),
-                Err(error) => Err(error),
-            },
+    pub fn wait_for_app(&mut self, stop: &Event, ms: u32) -> Result<bool> {
+        // SAFETY: `ask` does not return before Windows is done.
+        let connect = |pipe, later| unsafe { ConnectNamedPipe(pipe, later) };
+        match self.0.ask(connect, stop, ms) {
+            // It was faster, or it came and went.
+            Ok(_) | Err(ERROR_PIPE_CONNECTED | ERROR_NO_DATA) => Ok(true),
+            Err(ERROR_OPERATION_ABORTED | ERROR_TIMEOUT) => Ok(false),
             Err(error) => Err(error),
         }
     }
 
     /// Fails when the app is gone, or when `stop` happens first.
-    pub fn write(&self, mut bytes: &[u8], stop: &Event) -> Result<()> {
+    pub fn write(&mut self, mut bytes: &[u8], stop: &Event) -> Result<()> {
         while !bytes.is_empty() {
-            let mut overlapped = self.overlapped();
-            // SAFETY: `finish` does not return before Windows is done with both.
-            let begun = unsafe {
-                WriteFile(
-                    self.handle.0,
-                    bytes.as_ptr(),
-                    bytes.len() as u32,
-                    null_mut(),
-                    &mut overlapped,
-                )
-            };
-            match check(begun) {
-                Ok(()) | Err(ERROR_IO_PENDING) => {}
-                Err(error) => return Err(error),
-            }
-            let written = self.finish(&overlapped, stop, PATIENCE_MS)?;
+            let (text, length) = (bytes.as_ptr(), bytes.len() as u32);
+            // SAFETY: the bytes stay until `ask` returns, and by then Windows is done with them.
+            let write = |pipe, later| unsafe { WriteFile(pipe, text, length, null_mut(), later) };
+            let written = self.0.ask(write, stop, PATIENCE_MS)?;
             bytes = &bytes[written..];
         }
         Ok(())
@@ -144,35 +117,6 @@ impl Pipe {
     /// Makes room for the next one.
     pub fn part_with_app(&self) {
         // SAFETY: the handle is open.
-        unsafe { DisconnectNamedPipe(self.handle.0) };
-    }
-
-    fn overlapped(&self) -> OVERLAPPED {
-        // SAFETY: the handle is open.
-        unsafe { ResetEvent(self.done.raw()) };
-        OVERLAPPED {
-            hEvent: self.done.raw(),
-            ..Default::default()
-        }
-    }
-
-    /// Waits for the end of what has begun, and returns how many bytes that moved. If it takes too
-    /// long or `stop` happens, it is given up.
-    fn finish(&self, overlapped: &OVERLAPPED, stop: &Event, ms: u32) -> Result<usize> {
-        let either = [self.done.raw(), stop.raw()];
-        // SAFETY: both handles are open.
-        let first = unsafe { WaitForMultipleObjects(2, either.as_ptr(), 0, ms) };
-        let gave_up = first != WAIT_OBJECT_0;
-        let mut moved = 0;
-        // SAFETY: Windows has begun with this `overlapped`. Waiting for the result makes sure that
-        // it does not write to it any more.
-        let ended = unsafe {
-            if gave_up {
-                CancelIoEx(self.handle.0, overlapped);
-            }
-            GetOverlappedResult(self.handle.0, overlapped, &mut moved, 1)
-        };
-        check(ended)?;
-        Ok(moved as usize)
+        unsafe { DisconnectNamedPipe(self.0.raw()) };
     }
 }

@@ -3,9 +3,9 @@
 
 use crate::pipe::Pipe;
 use crate::trace::Session;
-use crate::win::{check, ticks, ticks_per_second, wide, Event, Handle, Result};
 use blackbox_traffic::message::{Message, Packet, Usage};
 use blackbox_traffic::note::Note;
+use blackbox_traffic::win::{check, ticks, ticks_per_second, wide, Event, Handle, Result};
 use blackbox_traffic::{GAME, SERVICE, VERSION};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -91,10 +91,10 @@ unsafe extern "system" fn told(what: u32, _: u32, _: *mut c_void, context: *mut 
 }
 
 fn serve(stop: &Event) -> Result<()> {
-    let pipe = Pipe::new()?;
+    let mut pipe = Pipe::new()?;
     while pipe.wait_for_app(stop, IDLE_MS)? {
         // It fails when the app stops listening, which is how it always ends.
-        let _ = report(&pipe, stop);
+        let _ = report(&mut pipe, stop);
         pipe.part_with_app();
         if stop.wait(0) {
             break;
@@ -139,7 +139,7 @@ impl Heard {
 }
 
 /// Reports until the app stops listening or `stop` happens.
-fn report(pipe: &Pipe, stop: &Event) -> Result<()> {
+fn report(pipe: &mut Pipe, stop: &Event) -> Result<()> {
     let heard = Arc::new(Mutex::new(Heard::default()));
     let mut session = None;
     let mut out = Vec::new();

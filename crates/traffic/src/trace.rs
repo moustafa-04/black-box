@@ -3,8 +3,8 @@
 //! This is Event Tracing for Windows, on which its own Resource Monitor is built too. It touches
 //! neither the game nor its packets: they are on their way before anybody hears of them.
 
-use crate::win::{check_code, last_error, wide, Result};
 use blackbox_traffic::note::{self, Note, KINDS};
+use blackbox_traffic::win::{check_code, last_error, wide, Result};
 use std::ptr::{null, null_mut};
 use std::thread::JoinHandle;
 use windows_sys::core::GUID;

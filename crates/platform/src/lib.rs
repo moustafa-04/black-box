@@ -9,6 +9,7 @@ mod dns;
 mod icmp;
 mod link;
 mod power;
+mod traffic;
 
 use blackbox_core::model::{LinkInfo, ProbeRequest};
 use blackbox_core::pc::Counters;
@@ -18,16 +19,20 @@ use std::net::Ipv4Addr;
 
 #[derive(Debug)]
 pub struct Windows {
+    events: Events,
     prober: icmp::Prober,
     reader: counters::Reader,
+    listener: traffic::Listener,
 }
 
 impl Windows {
     pub fn new(events: Events) -> Self {
         power::watch(events.clone());
         Windows {
-            prober: icmp::Prober::new(events),
+            prober: icmp::Prober::new(events.clone()),
             reader: counters::Reader::default(),
+            listener: traffic::Listener::default(),
+            events,
         }
     }
 }
@@ -51,5 +56,9 @@ impl Platform for Windows {
 
     fn counters(&self) -> Option<Counters> {
         self.reader.read()
+    }
+
+    fn listen(&self, on: bool) {
+        self.listener.listen(&self.events, on);
     }
 }
