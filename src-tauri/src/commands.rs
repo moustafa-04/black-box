@@ -5,6 +5,7 @@ use crate::system::{self, Service};
 use crate::{window, App};
 use blackbox_core::look::{self, Look};
 use blackbox_core::model::{Role, Target};
+use blackbox_core::pc::TITLES;
 use blackbox_core::review::{self, Review};
 use blackbox_core::route::{self, Hop};
 use blackbox_core::runner::Status;
@@ -40,6 +41,8 @@ pub struct Playing {
     overlay: When,
     /// The name of the key that marks a moment.
     key: String,
+    /// The key and the small window are there for every game, not only for Overwatch.
+    others: bool,
     /// The small window waits to be dragged to another place.
     moving: bool,
 }
@@ -56,6 +59,8 @@ pub struct About {
     version: &'static str,
     starts_with_windows: bool,
     scenarios: Vec<Named>,
+    /// The other games that match mode knows.
+    games: Vec<&'static str>,
 }
 
 /// What the user says about one hop of the route.
@@ -79,6 +84,11 @@ pub fn about() -> About {
                 name: text_ar::scenario(id),
             })
             .collect(),
+        games: TITLES
+            .iter()
+            .filter(|title| !title.is_main())
+            .map(|title| title.name)
+            .collect(),
     }
 }
 
@@ -96,6 +106,7 @@ pub fn status(app: State<App>) -> Option<View> {
         play: Playing {
             overlay: choices.when,
             key: choices.key.to_string(),
+            others: choices.others,
             moving: choices.moving,
         },
     })
@@ -205,6 +216,11 @@ pub fn mark(app: State<App>) {
 #[tauri::command(async)]
 pub fn set_overlay(app: State<App>, when: When) {
     app.choose(|c| c.when = when);
+}
+
+#[tauri::command(async)]
+pub fn set_others(app: State<App>, on: bool) {
+    app.choose(|c| c.others = on);
 }
 
 /// Lets the user drag the small window to another place, or fixes it there.

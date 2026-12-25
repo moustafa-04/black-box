@@ -8,12 +8,17 @@
   }
   let { status, onmark }: Props = $props();
 
+  /** With other games only the button is there, unless the user wants it otherwise. */
+  const keyed = $derived(status.play.others || (status.game?.main ?? true));
   const noted = $derived(status.moment !== null && status.at - status.moment.at < 4000);
 </script>
 
 <button type="button" onclick={onmark}>
   <!-- Both lie on top of each other, so that nothing moves. -->
-  <span class={{ hidden: noted }} aria-hidden={noted}>حسيت بلاق <kbd>{status.play.key}</kbd></span>
+  <span class={{ hidden: noted }} aria-hidden={noted}>
+    حسيت بلاق
+    {#if keyed}<kbd>{status.play.key}</kbd>{/if}
+  </span>
   <span class={{ hidden: !noted }} aria-live="polite">
     {#if noted}<Mark tone="good" size={18} />سُجّلت اللحظة{/if}
   </span>

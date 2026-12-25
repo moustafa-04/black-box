@@ -250,7 +250,7 @@ fn the_work_of_a_program_is_counted() {
         (before, windows.counters().unwrap(), asked)
     });
     println!("{} programs, asked within {asked:?}", before.programs.len());
-    assert!(before.game().is_empty());
+    assert!(before.game().is_none());
     let own = |counters: &blackbox_core::pc::Counters| {
         let id = std::process::id();
         counters.programs.iter().find(|p| p.id == id).cloned()

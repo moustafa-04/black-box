@@ -3,7 +3,7 @@
 use crate::engine::{Effect, Engine, Snapshot};
 use crate::model::*;
 use crate::path::{self, Leg};
-use crate::pc::{Counters, Load, Measured, Meter};
+use crate::pc::{Counters, Load, Measured, Meter, Title};
 use crate::route::{self, Echo, Route};
 use crate::schedule::Mode;
 use crate::store::{Store, DAY_MS, DNS_TARGET};
@@ -67,6 +67,8 @@ pub enum Listening {
     /// Nobody plays.
     #[default]
     Off,
+    /// It is not made for the game that runs.
+    Unsupported,
     /// It is not installed.
     Missing,
     /// It is, but it belongs to another version of the app.
@@ -192,6 +194,9 @@ pub struct Status {
 /// The game that match mode is for, while it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Game {
+    pub name: &'static str,
+    /// The one that the app is made for. With another one only the line is measured.
+    pub main: bool,
     /// Its process ids. There can be more than one while an older one hangs.
     pub ids: Vec<u32>,
     /// Wall-clock milliseconds.
@@ -602,18 +607,23 @@ impl<P: Platform> Runner<P> {
         let Some(counters) = self.platform.counters() else {
             return;
         };
-        let ids = counters.game();
-        match &mut self.game {
+        match (&mut self.game, counters.game()) {
+            (None, None) => {}
             // The next one began before this one had ended, or the other way round.
-            Some(game) if !ids.is_empty() => {
+            (Some(game), Some((title, ids))) if game.name == title.name => {
                 let again = ids.iter().any(|id| !game.ids.contains(id));
                 game.ids = ids;
                 if again {
                     self.engine.set_mode(now, Mode::Match);
                 }
             }
-            None if ids.is_empty() => {}
-            _ => self.game_changed(now, ids),
+            (before, game) => {
+                // From one game right to another.
+                if before.is_some() && game.is_some() {
+                    self.game_changed(now, None);
+                }
+                self.game_changed(now, game);
+            }
         }
         if let Some(load) = self.meter.read(now.mono, counters) {
             let effects = self.engine.on_load(now, Load { late_ms, ..load });
@@ -622,10 +632,15 @@ impl<P: Platform> Runner<P> {
     }
 
     /// Match mode comes and goes with the game. In between, the user can change it.
-    fn game_changed(&mut self, now: Now, ids: Vec<u32>) {
-        let runs = !ids.is_empty();
-        log!("the game {}", if runs { "has started" } else { "is over" });
-        self.game = runs.then_some(Game {
+    fn game_changed(&mut self, now: Now, game: Option<(&'static Title, Vec<u32>)>) {
+        let runs = game.is_some();
+        match &game {
+            Some((title, _)) => log!("the game has started: {}", title.name),
+            None => log!("the game is over"),
+        }
+        self.game = game.map(|(title, ids)| Game {
+            name: title.name,
+            main: title.is_main(),
             ids,
             since: now.wall,
         });
@@ -633,9 +648,9 @@ impl<P: Platform> Runner<P> {
         self.engine.set_mode(now, mode);
         let noted = self.store.note_game(runs, now.wall);
         self.note_storage(noted);
-        self.platform.listen(runs);
+        self.platform.listen(self.is_heard());
+        self.note_listening(Listening::Off);
         if !runs {
-            self.note_listening(Listening::Off);
             let effects = self.engine.end_game(now);
             self.carry_out(effects);
         }
@@ -643,9 +658,18 @@ impl<P: Platform> Runner<P> {
 
     // ---- the game's own packets -------------------------------------------------------------
 
+    /// The game that runs is one whose packets the service times.
+    fn is_heard(&self) -> bool {
+        self.game.as_ref().is_some_and(|game| game.main)
+    }
+
     fn note_listening(&mut self, state: Listening) {
         // The last word of the service may come after the end of the game.
-        let state = self.game.as_ref().map_or(Listening::Off, |_| state);
+        let state = match &self.game {
+            None => Listening::Off,
+            Some(game) if !game.main => Listening::Unsupported,
+            Some(_) => state,
+        };
         if state != self.listening {
             log!("the service that times packets: {state:?}");
             self.listening = state;
@@ -656,7 +680,7 @@ impl<P: Platform> Runner<P> {
     }
 
     fn take_report(&mut self, now: Now, report: Report) -> Vec<Effect> {
-        if self.game.is_none() {
+        if !self.is_heard() {
             return Vec::new();
         }
         if report.missed {

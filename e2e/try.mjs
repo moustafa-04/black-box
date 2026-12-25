@@ -391,6 +391,7 @@ await step('use of the machine', async () => {
 });
 
 const GAME = join(process.env.PUBLIC, 'Overwatch.exe');
+const OTHER = join(process.env.PUBLIC, 'cs2.exe');
 const F8 = 0x77;
 const inTheMiddle = ({ x, y, width, height }) => ({ x: x + (width >> 1), y: y + (height >> 1) });
 /** Where a window of any size stands between the left edge of the screen and the right one. */
@@ -475,6 +476,25 @@ await step('a game that lets nobody have hotkeys', async () => {
   await browser.close();
   measure('during play');
   await connect();
+});
+
+await step('over another game there is nothing', async () => {
+  windows.kill('Overwatch');
+  await page.getByText('Overwatch تعمل الآن').waitFor({ state: 'hidden', timeout: 15_000 });
+  copyFileSync(GAME, OTHER);
+  windows.startGame(OTHER);
+  await page.getByText('Counter-Strike 2 تعمل الآن').waitFor({ timeout: 15_000 });
+  await page.getByText('يُقاس النت وحده').waitFor({ timeout: 5_000 });
+  await sleep(4_000);
+  assert(await toggle('وضع المباراة').isChecked(), 'match mode did not come');
+  assert.equal(windows.overlay(), null);
+  assert.equal(await pressed(), false, 'the key is not wanted here');
+  await save('other-game.png');
+  windows.kill('cs2');
+  await page.getByText('Counter-Strike 2 تعمل الآن').waitFor({ state: 'hidden', timeout: 15_000 });
+  windows.startGame(GAME, ['greedy']);
+  await page.getByText('Overwatch تعمل الآن').waitFor({ timeout: 15_000 });
+  await sleep(3_000);
 });
 
 await step('the small window waits for trouble if one wants', async () => {

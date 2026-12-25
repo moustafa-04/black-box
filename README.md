@@ -85,7 +85,12 @@ behind it, with trouble of all kinds and three matches, so there is something to
 ## During play
 
 Match mode begins when `Overwatch.exe` shows up in the list of running programs and ends when it is
-gone. A small window over the game shows the state and the reply time and grows only when something
+gone. It also knows some other games: Valorant, Call of Duty, Counter-Strike 2, Fortnite, Apex
+Legends, Marvel Rivals, Rainbow Six Siege, PUBG, Battlefield 6, League of Legends, Dota 2, Rocket
+League and EA Sports FC 26. With these it only measures the line and reviews it afterwards. The
+small window and the key stay away unless the settings say otherwise, and the service does not listen
+to them. Nobody has tried the app with these games yet, and each has its own rules.
+ A small window over the game shows the state and the reply time and grows only when something
 is wrong. A key, F8 unless one chooses another, marks a moment of lag.
 
 Without administrator rights nobody can see which server the game talks to. The optional service

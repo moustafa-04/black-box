@@ -633,6 +633,8 @@ impl World {
     }
 }
 
+const OTHER_GAME: &str = "cs2.exe";
+
 /// What the pretend PC does.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
@@ -645,6 +647,8 @@ pub struct Activity {
     pub loads: &'static str,
     /// How often the game runs. An older one may still hang while the next one is played.
     pub games: usize,
+    /// How often another game runs.
+    pub others: usize,
 }
 
 impl Activity {
@@ -655,6 +659,7 @@ impl Activity {
         up_kbps: 8.0,
         loads: "OneDrive.exe",
         games: 0,
+        others: 0,
     };
     /// The game and little else.
     pub const PLAYING: Activity = Activity {
@@ -664,6 +669,7 @@ impl Activity {
         up_kbps: 95.0,
         loads: GAME_PROGRAM,
         games: 1,
+        others: 0,
     };
 }
 
@@ -708,8 +714,12 @@ impl Desk {
         counted.idle += (time - busy) as u64;
         counted.received += bytes(did.down_kbps);
         counted.sent += bytes(did.up_kbps);
-        for name in [did.busy, did.loads, GAME_PROGRAM] {
-            let wanted = if name == GAME_PROGRAM { did.games } else { 1 };
+        for name in [did.busy, did.loads, GAME_PROGRAM, OTHER_GAME] {
+            let wanted = match name {
+                GAME_PROGRAM => did.games,
+                OTHER_GAME => did.others,
+                _ => 1,
+            };
             let programs = &mut counted.programs;
             let running = programs.iter().filter(|p| p.name == name).count();
             // The oldest ones end first.

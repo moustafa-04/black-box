@@ -160,6 +160,7 @@ fn main() {
             commands::set_match_mode,
             commands::mark,
             commands::set_overlay,
+            commands::set_others,
             commands::move_overlay,
             commands::set_key,
             commands::start_with_windows,

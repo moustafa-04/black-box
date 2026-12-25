@@ -312,6 +312,7 @@ mod tests {
         let snapshot = after(targets(false, false), &[], 10.0);
         for (listening, says) in [
             (Listening::Off, "لا يُقاس الآن"),
+            (Listening::Unsupported, "لا يُقاس"),
             (Listening::Missing, "لا يُقاس"),
             (Listening::Fails { error: 5 }, "لا يُقاس"),
             (Listening::Works, "لا مباراة الآن"),

@@ -5,8 +5,52 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 
-/// The program that match mode is for.
+/// The program of the game that the app is made for.
 pub const GAME: &str = "Overwatch.exe";
+
+/// A game that match mode knows.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Title {
+    pub name: &'static str,
+    /// Its programs, any of which means that it runs.
+    pub programs: &'static [&'static str],
+}
+
+/// Overwatch comes first, so it counts if another one runs too. With the others only the line is
+/// measured: nobody has tried the service with them, and some guard themselves strictly.
+pub const TITLES: &[Title] = &[
+    title("Overwatch", &[GAME]),
+    title("Valorant", &["VALORANT-Win64-Shipping.exe"]),
+    title("Call of Duty", &["cod.exe"]),
+    title("Counter-Strike 2", &["cs2.exe"]),
+    title("Fortnite", &["FortniteClient-Win64-Shipping.exe"]),
+    title("Apex Legends", &["r5apex.exe", "r5apex_dx12.exe"]),
+    title("Marvel Rivals", &["Marvel-Win64-Shipping.exe"]),
+    title("Rainbow Six Siege", &["RainbowSix.exe"]),
+    title("PUBG", &["TslGame.exe"]),
+    title("Battlefield 6", &["bf6.exe"]),
+    title("League of Legends", &["League of Legends.exe"]),
+    title("Dota 2", &["dota2.exe"]),
+    title("Rocket League", &["RocketLeague.exe"]),
+    title("EA Sports FC 26", &["FC26.exe"]),
+];
+
+const fn title(name: &'static str, programs: &'static [&'static str]) -> Title {
+    Title { name, programs }
+}
+
+impl Title {
+    fn is(&self, program: &str) -> bool {
+        self.programs
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(program))
+    }
+
+    /// The service, the small window and the key are made for this one.
+    pub fn is_main(&self) -> bool {
+        self.is(GAME)
+    }
+}
 
 /// As long as the longest diagnosis window.
 const KEEP_MS: i64 = 905_000;
@@ -64,10 +108,14 @@ pub struct Program {
 }
 
 impl Counters {
-    /// The process ids of the game. One that hangs may still be there when the next one begins.
-    pub fn game(&self) -> Vec<u32> {
-        let is_game = |p: &&Program| p.name.eq_ignore_ascii_case(GAME);
-        self.programs.iter().filter(is_game).map(|p| p.id).collect()
+    /// The game that runs, and its process ids. One that hangs may still be there when the next one
+    /// begins.
+    pub fn game(&self) -> Option<(&'static Title, Vec<u32>)> {
+        TITLES.iter().find_map(|title| {
+            let programs = self.programs.iter().filter(|p| title.is(&p.name));
+            let ids: Vec<u32> = programs.map(|p| p.id).collect();
+            (!ids.is_empty()).then_some((title, ids))
+        })
     }
 }
 
@@ -172,7 +220,7 @@ impl Meter {
         };
         let others = spent
             .iter()
-            .filter(|(name, _)| !name.eq_ignore_ascii_case(GAME));
+            .filter(|(name, _)| !TITLES.iter().any(|t| t.is(name)));
         let busiest = most(
             &mut others.map(|(name, (busy, _))| share(name, 100.0 * *busy as f64 / time as f64)),
         );
@@ -507,14 +555,21 @@ mod tests {
         let running = |names: &[&str]| {
             let ids = 77..;
             let programs = ids.zip(names).map(|(id, name)| program(id, name, 0, 0));
-            look(1, 0.1, 0, programs.collect()).1.game()
+            let game = look(1, 0.1, 0, programs.collect()).1.game();
+            game.map(|(title, ids)| (title.name, ids))
         };
-        assert_eq!(running(&["Overwatch.exe"]), [77]);
-        assert_eq!(running(&["overwatch.EXE"]), [77]);
-        assert!(running(&["Overwatch Launcher.exe"]).is_empty());
+        assert_eq!(running(&["Overwatch.exe"]), Some(("Overwatch", vec![77])));
+        assert_eq!(running(&["overwatch.EXE"]), Some(("Overwatch", vec![77])));
+        assert_eq!(running(&["Overwatch Launcher.exe"]), None);
+        assert_eq!(running(&["VALORANT.exe"]), None);
+        let other = running(&["steam.exe", "r5apex_dx12.exe"]);
+        assert_eq!(other, Some(("Apex Legends", vec![78])));
+        // The one that the app is made for comes first.
+        let two = running(&["cs2.exe", "Overwatch.exe"]);
+        assert_eq!(two, Some(("Overwatch", vec![78])));
         // One that hangs, and the one that is played.
         let both = ["Overwatch.exe", "steam.exe", "Overwatch.exe"];
-        assert_eq!(running(&both), [77, 79]);
+        assert_eq!(running(&both), Some(("Overwatch", vec![77, 79])));
     }
 
     fn history(before: (f64, f64), during: (f64, f64)) -> History {

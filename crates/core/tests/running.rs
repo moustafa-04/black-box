@@ -168,6 +168,44 @@ fn a_game_that_hangs_does_not_stand_in_the_way_of_the_next_one() {
 }
 
 #[test]
+fn with_another_game_only_the_line_is_measured() {
+    let folder = Folder::new("other");
+    let (monitor, pc) = start(&folder);
+    let other = Activity {
+        others: 1,
+        ..Activity::IDLE
+    };
+    pc.set_activity(other.clone());
+    let status = wait_for(&monitor, 10, |s| s.game.is_some());
+    let game = status.game.unwrap();
+    assert_eq!((game.name, game.main), ("Counter-Strike 2", false));
+    assert_eq!(status.snapshot.mode, Mode::Match);
+    // The service would have reported a server by now.
+    std::thread::sleep(Duration::from_secs(8));
+    let status = monitor.status().unwrap();
+    assert_eq!(status.listening, Listening::Unsupported);
+    assert_eq!(status.snapshot.server, None);
+
+    // The one that the app is made for takes over, and gives way again.
+    pc.set_activity(Activity {
+        others: 1,
+        ..Activity::PLAYING
+    });
+    let status = wait_for(&monitor, 15, |s| s.snapshot.server.is_some());
+    assert!(status.game.unwrap().main);
+    assert_eq!(status.listening, Listening::Works);
+    pc.set_activity(other);
+    let status = wait_for(&monitor, 10, |s| s.listening == Listening::Unsupported);
+    assert_eq!(status.snapshot.server, None);
+    assert_eq!(status.snapshot.mode, Mode::Match);
+    pc.set_activity(Activity::IDLE);
+    let status = wait_for(&monitor, 10, |s| s.game.is_none());
+    assert_eq!(status.snapshot.mode, Mode::Normal);
+    let games = monitor.query(|store| store.games(10).unwrap()).unwrap();
+    assert_eq!(games.len(), 3, "{games:?}");
+}
+
+#[test]
 fn the_game_server_is_found_and_measured_while_the_game_runs() {
     let folder = Folder::new("server");
     let (monitor, pc) = start(&folder);

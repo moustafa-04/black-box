@@ -465,7 +465,10 @@ pub const NAMES_FAIL: &str = "الـDNS لا يرد";
 pub fn not_measured(listening: Listening) -> &'static str {
     match listening {
         Listening::Off => "لا يُقاس الآن",
-        Listening::Missing | Listening::Outdated | Listening::Fails { .. } => "لا يُقاس",
+        Listening::Unsupported
+        | Listening::Missing
+        | Listening::Outdated
+        | Listening::Fails { .. } => "لا يُقاس",
         // The game runs, but it exchanges no packets with a server.
         Listening::Works => "لا مباراة الآن",
     }

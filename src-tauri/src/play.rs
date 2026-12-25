@@ -19,6 +19,7 @@ use tauri::{AppHandle, Manager};
 const WHEN: &str = "overlay";
 const SPOT: &str = "overlay_spot";
 const KEY: &str = "lag_key";
+const OTHERS: &str = "other_games";
 
 /// When the small window is there.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +38,9 @@ pub struct Choices {
     pub when: When,
     pub spot: Spot,
     pub key: Key,
+    /// The small window and the key are there for games other than Overwatch too. Not unless the
+    /// user wants it, because some of these games guard themselves strictly.
+    pub others: bool,
     /// The user is about to drag the small window to another place. That is not remembered.
     pub moving: bool,
 }
@@ -53,6 +57,7 @@ impl Choices {
         if let Some(code) = store.setting(KEY)? {
             choices.key = Key::from_code(&code).unwrap_or_default();
         }
+        choices.others = store.setting(OTHERS)?.as_deref() == Some("true");
         Ok(choices)
     }
 
@@ -60,7 +65,14 @@ impl Choices {
         let json = |value: Result<String, _>| value.expect("it consists of plain values");
         store.set_setting(WHEN, &json(serde_json::to_string(&self.when)))?;
         store.set_setting(SPOT, &json(serde_json::to_string(&self.spot)))?;
+        store.set_setting(OTHERS, &self.others.to_string())?;
         store.set_setting(KEY, self.key.code())
+    }
+
+    /// Whether anything of this belongs to what is played now.
+    pub fn apply(&self, status: &Status) -> bool {
+        let playing = status.snapshot.mode == Mode::Match;
+        playing && (self.others || status.game.as_ref().is_none_or(|game| game.main))
     }
 }
 
@@ -116,8 +128,9 @@ impl App {
 /// window shows, and whenever the user begins to move the small window.
 pub fn keep(handle: &AppHandle, status: Option<&Status>) {
     let app = handle.state::<App>();
-    let playing = status.is_some_and(|s| s.snapshot.mode == Mode::Match);
-    if !playing && !app.play.choices().moving || app.play.on.swap(true, Ordering::AcqRel) {
+    let choices = *app.play.choices();
+    let playing = status.is_some_and(|s| choices.apply(s));
+    if !playing && !choices.moving || app.play.on.swap(true, Ordering::AcqRel) {
         return;
     }
     let companion = Companion {
@@ -165,7 +178,7 @@ impl Host for Companion {
         let choices = *app.play.choices();
         let (monitor, simulated) = app.played();
         let status = monitor.status()?;
-        let playing = status.snapshot.mode == Mode::Match;
+        let playing = choices.apply(&status);
         if !playing && !choices.moving {
             return None;
         }

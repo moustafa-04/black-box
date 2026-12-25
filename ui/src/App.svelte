@@ -177,7 +177,7 @@
           />
           <span>
             وضع المباراة
-            {#if status.game}<small>Overwatch تعمل الآن</small>{/if}
+            {#if status.game}<small><bdi>{status.game.name}</bdi> تعمل الآن</small>{/if}
           </span>
         </label>
       {/if}
@@ -267,7 +267,13 @@
           <button type="button" onclick={() => (postponed = false)}>تأكيد المسار</button>
         </p>
       {/if}
-      {#if unheard}
+      {#if status?.listening.state === 'unsupported'}
+        <p class="aside">
+          <span>
+            مع <bdi>{status.game?.name}</bdi> يُقاس النت وحده، لا الطريق إلى سيرفر اللعبة.
+          </span>
+        </p>
+      {:else if unheard}
         <p class="aside">
           {unheard[0]}
           <button type="button" onclick={() => service.show()}>{unheard[1]}</button>

@@ -90,7 +90,24 @@
 
 <div id="settings" popover bind:this={panel} ontoggle={toggled}>
   <h2 id="playing">أثناء اللعب</h2>
-  <p>يبدأ وضع المباراة وحده مع <bdi>Overwatch</bdi>، وينتهي عند إغلاقها.</p>
+  <p>يبدأ وضع المباراة وحده مع <bdi>Overwatch</bdi> ومع الألعاب التالية، وينتهي عند إغلاق اللعبة.</p>
+  <p class="games" dir="ltr">{about.games.join(' · ')}</p>
+  <label class="switch row">
+    <span>
+      النافذة والمفتاح مع هذه الألعاب أيضًا
+      <small>
+        بدونهما يُقاس النت فقط ولا يظهر شيء فوق اللعبة. هذا أسلم مع ألعاب حمايتها متشددة، مثل
+        <bdi>Valorant</bdi> و<bdi>Call of Duty</bdi>. لم تُجرَّب أي منها بعد.
+      </small>
+    </span>
+    <input
+      type="checkbox"
+      role="switch"
+      checked={play?.others ?? false}
+      disabled={!play}
+      onchange={(e) => api.setOthers(e.currentTarget.checked).then(onchange)}
+    />
+  </label>
   <div class="row still">
     <span id="overlay">
       النافذة الصغيرة فوق اللعبة
@@ -242,6 +259,9 @@
       position-anchor: --settings;
       inset: calc(anchor(bottom) + 0.5rem) auto auto anchor(left);
     }
+  }
+  .games {
+    line-height: 1.7;
   }
   h2 {
     margin: 0.4rem 0.75rem 0;
