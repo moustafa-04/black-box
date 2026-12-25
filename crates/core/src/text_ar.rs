@@ -409,28 +409,41 @@ pub fn scenario(scenario: Scenario) -> &'static str {
 }
 
 /// What the pretend network does, so that it can be compared with what the app makes of it.
-pub fn pretends(scenario: Scenario) -> &'static str {
+pub fn pretends(scenario: Scenario) -> String {
+    let lost = percent(40.0);
     match scenario {
         Scenario::Fine => "كل الوصلات سليمة.",
-        Scenario::RouterLoss => "يضيع نحو 40% من الحزم بين جهازك والراوتر.",
-        Scenario::CableWeak => "يضيع نحو 40% من الحزم بين الراوتر وجهاز المزوّد.",
-        Scenario::CableBusy => "يتأخر كل رد نحو 90 ms بعد الراوتر، كأن أحدًا يحمّل ملفات.",
+        Scenario::RouterLoss => {
+            return format!("يضيع نحو {lost} من الحزم بين جهازك والراوتر.");
+        }
+        Scenario::CableWeak => {
+            return format!("يضيع نحو {lost} من الحزم بين الراوتر وجهاز المزوّد.");
+        }
+        Scenario::CableBusy => {
+            let late = ms(90.0);
+            return format!("يتأخر كل رد نحو {late} بعد الراوتر، كأن أحدًا يحمّل ملفات.");
+        }
         Scenario::CableFlaps => "ينقطع الكبل بين الراوتر وجهاز المزوّد نحو 3 ثوانٍ، كل 9 ثوانٍ.",
         Scenario::CableCut => "لا يمر شيء بين الراوتر وجهاز المزوّد.",
-        Scenario::ProviderSlow => "يتأخر كل رد نحو 120 ms بعد جهاز المزوّد.",
+        Scenario::ProviderSlow => {
+            return format!("يتأخر كل رد نحو {} بعد جهاز المزوّد.", ms(120.0));
+        }
         Scenario::ProviderCut => "لا يمر شيء بعد جهاز المزوّد.",
-        Scenario::GameSlow => "يتأخر سيرفر اللعبة وحده نحو 110 ms.",
+        Scenario::GameSlow => {
+            return format!("يتأخر سيرفر اللعبة وحده نحو {}.", ms(110.0));
+        }
         Scenario::Unplugged => "كبل الشبكة مفصول من جهازك.",
         Scenario::NamesFail => "الخط سليم، لكن خادم الأسماء لا يرد.",
         Scenario::PingsBlocked => "البنق محجوب، وكل ما عداه يعمل.",
         Scenario::SilentDevice => "جهاز المزوّد يمرّر الحزم ولا يرد على البنق.",
         Scenario::UnclearPlace => {
-            "يضيع نحو 40% من الحزم بعد الراوتر، وجهاز المزوّد لا يرد على البنق."
+            return format!("يضيع نحو {lost} من الحزم بعد الراوتر، وجهاز المزوّد لا يرد على البنق.");
         }
         Scenario::WeakEvidence => "تضيع حزمة من كل 14 بعد جهاز المزوّد، وهذا قليل على حكم سريع.",
         Scenario::Sleep => "الجهاز نائم لثوانٍ. الفترة تُسجَّل بلا بيانات، لا انقطاعًا.",
         Scenario::FirstRun => "البرنامج يعمل لأول مرة ولا يعرف المسار بعد.",
     }
+    .to_owned()
 }
 
 /// One line for the list of events.

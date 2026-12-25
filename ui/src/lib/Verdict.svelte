@@ -38,7 +38,7 @@
     flex-direction: column;
     justify-content: center;
     /* Room for the longest sentences, so that the path below never moves. */
-    min-height: 17rem;
+    min-height: 17.75rem;
   }
   h1 {
     display: flex;
@@ -66,7 +66,6 @@
   }
   .second {
     display: block;
-    margin-block-start: -0.12em;
     font-size: clamp(1.625rem, 4vw, 2.375rem);
   }
   .details {

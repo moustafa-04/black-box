@@ -12,6 +12,9 @@ use tauri::{AppHandle, Manager};
 /// A doubt has to last this many seconds before the icon shows it. Otherwise it would flash with
 /// every few lost packets.
 const DOUBT_LASTS: u32 = 3;
+/// After this many seconds the icon is shown again, even if nothing changed. The taskbar may have
+/// started anew since, and refused the icon without a word.
+const SHOW_AGAIN: u32 = 60;
 
 /// What the icon says.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +63,8 @@ pub fn create(handle: &AppHandle) -> tauri::Result<()> {
 fn follow(handle: &AppHandle, tray: &TrayIcon, mut shown: Face) {
     let app = handle.state::<App>();
     let mut doubtful = 0;
+    // Seconds since the taskbar last took the icon.
+    let mut unchanged = 0;
     // For how many seconds the taskbar has not taken the icon. It refuses icons while it is busy,
     // above all right after logon.
     let mut missing = Some(0);
@@ -68,15 +73,19 @@ fn follow(handle: &AppHandle, tray: &TrayIcon, mut shown: Face) {
         if let Some(simulation) = app.simulation() {
             simulation.tick(Instant::now());
         }
-        let next = face(&app);
+        let mut next = face(&app);
         doubtful = if next.tone == Tone::Doubt {
             doubtful + 1
         } else {
             0
         };
         let too_early = shown.tone == Tone::Good && (1..DOUBT_LASTS).contains(&doubtful);
+        if too_early && next.simulated == shown.simulated {
+            next = shown.clone();
+        }
+        unchanged += 1;
         let due = match missing {
-            None => next != shown && !(too_early && next.simulated == shown.simulated),
+            None => next != shown || unchanged >= SHOW_AGAIN,
             Some(seconds) => seconds < 10 || seconds % 30 == 0,
         };
         missing = missing.map(|seconds: u32| seconds.saturating_add(1));
@@ -89,6 +98,7 @@ fn follow(handle: &AppHandle, tray: &TrayIcon, mut shown: Face) {
                     log!("the icon is beside the clock now");
                 }
                 shown = next;
+                unchanged = 0;
             }
             Err(error) => {
                 if matches!(missing, None | Some(1)) {

@@ -209,7 +209,7 @@
     --side: max(2.25rem, (100vw - 60rem) / 2);
   }
   .stage {
-    padding: 1.25rem var(--side) 2.25rem;
+    padding: 1.25rem var(--side) 1.75rem;
     transition: background-color 160ms ease-out;
   }
   .outage {

@@ -127,7 +127,7 @@ const NAP: Duration = Duration::from_secs(6);
 pub struct View {
     pub scenario: Scenario,
     /// What is being pretended, in words.
-    pub pretends: &'static str,
+    pub pretends: String,
     pub tour: bool,
 }
 
