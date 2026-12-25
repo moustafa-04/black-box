@@ -263,7 +263,7 @@
   function words(found: Found): string[] {
     const texts = [...new Set([...found.flags, ...found.spans].map((it) => it.text))];
     const said = texts.slice(0, 3);
-    if (texts.length > 3) said.push(`و${texts.length - 3} غيرها. كبّر لتراها.`);
+    if (texts.length > 3) said.push('وغيرها. كبّر لتراها كلها.');
     if (found.empty) said.push(found.empty);
     else if (found.ping) said.push(reply(found.ping));
     if (found.played) said.push('أثناء اللعب');
@@ -279,9 +279,12 @@
   let byKey = $state(false);
   let hint = $state(false);
   let drag = $state<{ from: number; moved: boolean } | null>(null);
-  const here = $derived(
-    cursor !== null && data && view.includes(cursor) && !drag?.moved ? find(cursor) : null,
-  );
+  const here = $derived.by(() => {
+    if (cursor === null || !data || drag?.moved) return null;
+    // What it was set to by a key goes along with the latest time.
+    const at = byKey ? Math.max(view.from, Math.min(cursor, view.to)) : cursor;
+    return view.includes(at) ? find(at) : null;
+  });
 
   const place = (e: MouseEvent) => {
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -352,8 +355,8 @@
     const keys: Record<string, () => void> = {
       ArrowLeft: () => go(at + by),
       ArrowRight: () => go(at - by),
-      PageUp: () => view.move(-view.length / 2),
-      PageDown: () => view.move(view.length / 2),
+      PageUp: () => go(at + view.length / 4),
+      PageDown: () => go(at - view.length / 4),
       Home: () => go(view.from),
       End: () => go(view.to),
       '+': () => view.zoom(0.5, at),

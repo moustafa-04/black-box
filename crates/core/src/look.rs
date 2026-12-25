@@ -274,6 +274,16 @@ fn devices(store: &Store, from: i64, to: i64) -> Result<Vec<Device>> {
 
 fn in_detail(target: &Target, samples: &[&Sample], slow: Option<u32>) -> Device {
     let small = || samples.iter().filter(|s| !s.large);
+    let over = |s: &Sample| {
+        let rtt_us = s.outcome.rtt_us();
+        rtt_us.zip(slow).is_some_and(|(rtt, slow)| rtt > slow)
+    };
+    // Long packets take longer on slow lines anyway, so one of them alone tells nothing.
+    let late = |index: usize| {
+        let around = &samples[index.saturating_sub(1)..samples.len().min(index + 2)];
+        let others = around.iter().any(|s| !s.large && over(s));
+        over(samples[index]) && (!samples[index].large || others)
+    };
     let mut replies: Vec<u32> = small().filter_map(|s| s.outcome.rtt_us()).collect();
     let lost = samples.iter().filter(|s| s.outcome.rtt_us().is_none());
     Device {
@@ -285,15 +295,11 @@ fn in_detail(target: &Target, samples: &[&Sample], slow: Option<u32>) -> Device 
         median_ms: stats::median(&mut replies).map(to_ms),
         pings: samples
             .iter()
-            .map(|sample| {
-                let rtt_us = sample.outcome.rtt_us();
-                // Long packets take longer on slow lines anyway.
-                let late = !sample.large && rtt_us.zip(slow).is_some_and(|(rtt, slow)| rtt > slow);
-                Ping {
-                    at: sample.ts,
-                    ms: rtt_us.map(to_ms),
-                    late,
-                }
+            .enumerate()
+            .map(|(index, sample)| Ping {
+                at: sample.ts,
+                ms: sample.outcome.rtt_us().map(to_ms),
+                late: late(index),
             })
             .collect(),
     }

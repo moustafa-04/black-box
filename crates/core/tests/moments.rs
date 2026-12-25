@@ -99,7 +99,6 @@ fn the_facts_tell_how_bad_it_was() {
 
 #[test]
 fn a_silent_game_server_is_no_reason() {
-    let mut world = playing(4, targets(false, true));
     let mut silent = World::new(4, targets(false, true));
     silent.net.faults.push(Fault::IgnoresPing(Role::Game));
     let now = silent.now;
@@ -107,8 +106,9 @@ fn a_silent_game_server_is_no_reason() {
     silent.run(90.0);
     let said = felt(&mut silent);
     assert_eq!(said.cause, Cause::Nothing);
-    // Then the internet is the far end.
-    assert!(said.facts.usual_ms.unwrap() < felt(&mut world).facts.usual_ms.unwrap());
+    // Then the internet is the far end, and the ping is that of the nearest server there.
+    let usual = said.facts.usual_ms.unwrap();
+    assert!((40.0..42.0).contains(&usual), "{usual}");
 }
 
 #[test]

@@ -83,6 +83,7 @@ pub struct Facts {
     pub sent: u32,
     pub lost: u32,
     pub lost_in_row: u32,
+    /// Of several public servers, the nearest one.
     pub usual_ms: Option<f64>,
     pub worst_ms: Option<f64>,
     pub jitter_ms: Option<f64>,
@@ -270,18 +271,14 @@ fn facts(evidence: &Evidence, from: i64, to: i64) -> Facts {
             }
         }
     }
-    for station in far_end(stations, |_| true) {
+    // Of the public servers, the nearest one gives the ping everywhere else as well.
+    let nearest = far_end(stations, |_| true).min_by_key(|s| s.baseline_us);
+    if let Some(station) = nearest {
         let pings = pings(station);
         let replies = || pings.iter().filter_map(|e| e.rtt_us);
-        let worst = replies().max().map(ms);
-        if worst > facts.worst_ms {
-            facts.worst_ms = worst;
-            facts.usual_ms = station.baseline_us.map(ms);
-        }
-        let jitter = stats::jitter(replies()).map(ms);
-        if jitter > facts.jitter_ms {
-            facts.jitter_ms = jitter;
-        }
+        facts.usual_ms = station.baseline_us.map(ms);
+        facts.worst_ms = replies().max().map(ms);
+        facts.jitter_ms = stats::jitter(replies()).map(ms);
     }
     facts
 }

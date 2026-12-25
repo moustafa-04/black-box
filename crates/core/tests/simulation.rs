@@ -17,23 +17,35 @@ fn route_with_names() -> Vec<Target> {
     route
 }
 
-/// A simulation that has begun. It makes up a day first, which takes a while on a busy machine.
+/// Every monitor of a simulation makes up a day first, which takes a while on a busy machine.
+#[track_caller]
+fn answer(simulation: &Simulation) -> Status {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = simulation.monitor().status() {
+            return status;
+        }
+        assert!(Instant::now() < end, "it never answers");
+    }
+}
+
+/// A simulation that has begun.
 fn start(route: &[Target]) -> Simulation {
     let simulation = Simulation::start(route);
-    let end = Instant::now() + Duration::from_secs(60);
-    while simulation.monitor().status().is_none() {
-        assert!(Instant::now() < end, "it never began");
-    }
+    answer(&simulation);
     simulation
 }
 
 /// Keeps the show going until something is true, as the shell does.
 #[track_caller]
 fn wait_for(simulation: &Simulation, seconds: u64, what: impl Fn(&Status) -> bool) -> Status {
-    let end = Instant::now() + Duration::from_secs(seconds);
+    let mut end = Instant::now() + Duration::from_secs(seconds);
     loop {
         simulation.tick(Instant::now());
-        let status = simulation.monitor().status().expect("it answers");
+        // Some scenarios begin with a new monitor.
+        let asked = Instant::now();
+        let status = answer(simulation);
+        end += asked.elapsed();
         if what(&status) {
             return status;
         }

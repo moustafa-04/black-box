@@ -516,6 +516,24 @@ fn a_look_at_a_fault_shows_where_the_answers_stop() {
 }
 
 #[test]
+fn a_look_at_a_slow_time_shows_every_ping_that_came_late() {
+    let mut home = usual();
+    home.world.run(300.0);
+    home.world
+        .run_with(Fault::Delay(Segment::Provider, 100.0), 90.0);
+    let at = home.now() - 45 * SECOND;
+    home.save();
+    let devices = home.look(at).devices;
+    let late = |d: &blackbox_core::look::Device| d.pings.iter().filter(|p| p.late).count();
+    for device in &devices {
+        let behind = matches!(device.role, Role::Internet | Role::Game);
+        // The long ones, too.
+        let all = if behind { device.pings.len() } else { 0 };
+        assert_eq!(late(device), all, "{}", device.name);
+    }
+}
+
+#[test]
 fn a_look_at_a_quiet_moment_says_so() {
     let mut home = usual();
     home.world.run(300.0);
