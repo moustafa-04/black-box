@@ -1,6 +1,11 @@
 ﻿; Added to the installer that Tauri makes. The encoding mark at the start of this file tells the
 ; compiler that it is UTF-8.
 
+!macro NSIS_HOOK_POSTINSTALL
+  ; Otherwise the uninstaller asks for the language when the app was installed without a window.
+  WriteRegStr "${MUI_LANGDLL_REGISTRY_ROOT}" "${MUI_LANGDLL_REGISTRY_KEY}" "${MUI_LANGDLL_REGISTRY_VALUENAME}" $LANGUAGE
+!macroend
+
 !macro NSIS_HOOK_POSTUNINSTALL
   ; The optional service was installed separately, by an administrator. This uninstaller has no such
   ; rights, but the service can ask for them itself.

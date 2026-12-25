@@ -372,7 +372,7 @@ await step('everything in English', async () => {
   await sleep(300);
   assert.equal(
     await plain(match.locator('.big')),
-    '5 moments of lag, 4 of them between the router and MikroTik',
+    "5 moments of lag, 4 of them between the router and the provider's device",
   );
   await match.scrollIntoViewIfNeeded();
   await calm();
