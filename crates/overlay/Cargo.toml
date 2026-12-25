@@ -1,0 +1,24 @@
+[package]
+name = "blackbox-overlay"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "The small window over the game, and the key that marks a moment of lag"
+
+[dependencies]
+blackbox-core = { path = "../core" }
+ab_glyph_rasterizer = "0.1"
+rustybuzz = "0.20"
+serde.workspace = true
+unicode-bidi = "0.3"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]

@@ -2,14 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
-mod icon;
+mod play;
 mod system;
 mod tray;
 mod window;
 
 use blackbox_core::runner::{Monitor, Storage};
 use blackbox_core::simulation::Simulation;
-use blackbox_core::{log, logfile};
+use blackbox_core::{log, logfile, store};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,6 +29,7 @@ struct App {
     /// The user knows that closing the window does not end the measurements.
     close_explained: AtomicBool,
     bounds: Mutex<Option<window::Bounds>>,
+    play: play::Play,
 }
 
 impl App {
@@ -75,13 +76,21 @@ impl App {
         });
     }
 
-    /// Does not keep the window waiting for the answer.
-    fn recall_close_explained(handle: tauri::AppHandle) {
+    /// Reads what the user has chosen before. Does not keep the window waiting for it.
+    fn recall(handle: tauri::AppHandle) {
         std::thread::spawn(move || {
             let app = handle.state::<App>();
-            let known = app.real.query(|store| store.setting(CLOSE_EXPLAINED));
-            if let Some(Ok(Some(_))) = known {
-                app.close_explained.store(true, Ordering::Relaxed);
+            let known = app.real.query(|store| {
+                let explained = store.setting(CLOSE_EXPLAINED)?.is_some();
+                store::Result::Ok((explained, play::Choices::load(store)?))
+            });
+            match known {
+                Some(Ok((explained, choices))) => {
+                    app.close_explained.store(explained, Ordering::Relaxed);
+                    *app.play.choices() = choices;
+                }
+                Some(Err(error)) => log!("the settings cannot be read: {error}"),
+                None => log!("the settings cannot be read"),
             }
         });
     }
@@ -123,6 +132,7 @@ fn main() {
                 minimized: AtomicBool::new(false),
                 close_explained: AtomicBool::new(false),
                 bounds: Mutex::default(),
+                play: play::Play::default(),
             });
             let ms = started.elapsed().as_millis();
             if in_background {
@@ -134,7 +144,7 @@ fn main() {
             if let Err(error) = tray::create(app.handle()) {
                 log!("no icon beside the clock: {error}");
             }
-            App::recall_close_explained(app.handle().clone());
+            App::recall(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -145,6 +155,10 @@ fn main() {
             commands::trace,
             commands::answers,
             commands::set_match_mode,
+            commands::mark,
+            commands::set_overlay,
+            commands::move_overlay,
+            commands::set_key,
             commands::start_with_windows,
             commands::simulate,
             commands::set_tour,

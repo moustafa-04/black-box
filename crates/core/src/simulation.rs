@@ -19,11 +19,13 @@ pub enum Scenario {
     RouterLoss,
     CableWeak,
     CableBusy,
+    OwnDownload,
     CableFlaps,
     CableCut,
     ProviderSlow,
     ProviderCut,
     GameSlow,
+    BusyPc,
     Unplugged,
     NamesFail,
     PingsBlocked,
@@ -35,16 +37,18 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 17] = [
+    pub const ALL: [Scenario; 19] = [
         Scenario::Fine,
         Scenario::RouterLoss,
         Scenario::CableWeak,
         Scenario::CableBusy,
+        Scenario::OwnDownload,
         Scenario::CableFlaps,
         Scenario::CableCut,
         Scenario::ProviderSlow,
         Scenario::ProviderCut,
         Scenario::GameSlow,
+        Scenario::BusyPc,
         Scenario::Unplugged,
         Scenario::NamesFail,
         Scenario::PingsBlocked,
@@ -63,10 +67,10 @@ impl Scenario {
             Segment::RouterProvider
         };
         match self {
-            Scenario::Fine | Scenario::Sleep | Scenario::FirstRun => vec![],
+            Scenario::Fine | Scenario::BusyPc | Scenario::Sleep | Scenario::FirstRun => vec![],
             Scenario::RouterLoss => vec![Fault::Loss(Segment::PcRouter, 0.4)],
             Scenario::CableWeak => vec![Fault::Loss(cable, 0.4)],
-            Scenario::CableBusy => vec![Fault::Delay(cable, 90.0)],
+            Scenario::CableBusy | Scenario::OwnDownload => vec![Fault::Delay(cable, 90.0)],
             // About ten packets a second cross the cable.
             Scenario::CableFlaps => vec![Fault::Hiccups(cable, 35, 90)],
             Scenario::CableCut => vec![Fault::Cut(cable)],
@@ -81,6 +85,24 @@ impl Scenario {
                 vec![Fault::IgnoresPing(Role::Provider), Fault::Loss(cable, 0.4)]
             }
             Scenario::WeakEvidence => vec![Fault::Hiccups(Segment::Provider, 1, 14)],
+        }
+    }
+
+    /// What the pretend PC does meanwhile.
+    pub fn activity(self) -> Activity {
+        match self {
+            Scenario::OwnDownload => Activity {
+                down_kbps: 46_000.0,
+                up_kbps: 900.0,
+                loads: "steam.exe",
+                ..Activity::PLAYING
+            },
+            Scenario::BusyPc => Activity {
+                cpu_pct: 99.0,
+                busy: "chrome.exe",
+                ..Activity::PLAYING
+            },
+            _ => Activity::PLAYING,
         }
     }
 
@@ -103,11 +125,13 @@ enum Setup {
 }
 
 /// The faults worth seeing, one after the other, each followed by a healthy pause.
-const TOUR: [Scenario; 9] = [
+const TOUR: [Scenario; 11] = [
     Scenario::CableWeak,
     Scenario::CableCut,
+    Scenario::OwnDownload,
     Scenario::ProviderSlow,
     Scenario::GameSlow,
+    Scenario::BusyPc,
     Scenario::RouterLoss,
     Scenario::ProviderCut,
     Scenario::Unplugged,
@@ -252,6 +276,7 @@ impl Stage {
         } else {
             self.faults_at = None;
             self.network.network().faults = scenario.faults(has_middle(names));
+            self.network.set_activity(scenario.activity());
             // Whoever tries one fault after the other does not mean one that moves.
             if scenario != Scenario::Fine {
                 self.monitor.start_over();
@@ -344,12 +369,14 @@ mod tests {
             true => "النت يتقطع، والمشكلة بين الراوتر الوسيط وجهاز المزوّد",
         };
         match scenario {
-            Scenario::Fine | Scenario::Sleep | Scenario::FirstRun | Scenario::SilentDevice => {
-                ("ممتاز", 0.0)
-            }
+            Scenario::Fine
+            | Scenario::BusyPc
+            | Scenario::Sleep
+            | Scenario::FirstRun
+            | Scenario::SilentDevice => ("ممتاز", 0.0),
             Scenario::RouterLoss => ("المشكلة بين جهازك والراوتر", 10.0),
             Scenario::CableWeak => (cable(false), 12.0),
-            Scenario::CableBusy => (cable(false), 3.0),
+            Scenario::CableBusy | Scenario::OwnDownload => (cable(false), 3.0),
             // Cut at first, and then once more and once more.
             Scenario::CableFlaps => (flapping, 12.0),
             Scenario::CableCut => (cable(true), 5.0),
@@ -406,5 +433,25 @@ mod tests {
                 assert!(missed <= SEEDS / 10, "{scenario:?}: {missed} times");
             }
         }
+    }
+
+    #[test]
+    fn what_this_pc_does_is_part_of_the_show() {
+        let simulation = Simulation::start(&targets(false, true));
+        let details = |scenario, wanted: &str| {
+            simulation.play(scenario);
+            let end = Instant::now() + Duration::from_secs(25);
+            loop {
+                let status = simulation.monitor().status().unwrap();
+                assert!(status.game.is_some() || Instant::now() < end);
+                if status.headline.details.iter().any(|d| d.contains(wanted)) {
+                    return;
+                }
+                assert!(Instant::now() < end, "{:#?}", status.headline);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        details(Scenario::OwnDownload, "steam.exe");
+        details(Scenario::BusyPc, "chrome.exe");
     }
 }

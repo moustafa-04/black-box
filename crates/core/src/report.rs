@@ -54,6 +54,8 @@ fn describe(text: &mut String, status: &Status) {
         s.link, s.gateway_changed
     );
     let _ = writeln!(text, "dns: {:?}", s.dns);
+    let _ = writeln!(text, "game: {:?}", status.game);
+    let _ = writeln!(text, "load: {:?}", s.load);
     if let Some(error) = &status.storage_error {
         let _ = writeln!(text, "storage error: {error}");
     }
@@ -102,7 +104,7 @@ fn history(text: &mut String, store: &mut Store) -> crate::store::Result<()> {
     for i in store.incidents(EVENTS)? {
         let _ = writeln!(
             text,
-            "  {}..{:?} {:?} {:?} {:?} p={:.3} loss={:.1}% +{:.0}ms {:?}",
+            "  {}..{:?} {:?} {:?} {:?} p={:.3} loss={:.1}% +{:.0}ms {:?} {:?}",
             i.start,
             i.end,
             i.kind,
@@ -111,8 +113,17 @@ fn history(text: &mut String, store: &mut Store) -> crate::store::Result<()> {
             i.confidence,
             i.loss_pct,
             i.added_ms,
-            i.hint
+            i.hint,
+            i.usage
         );
+    }
+    text.push_str("\nmoments of lag:\n");
+    for moment in store.moments(EVENTS)? {
+        let _ = writeln!(text, "  {} {:?}", moment.at, moment.verdict);
+    }
+    text.push_str("\ngames:\n");
+    for (start, end) in store.games(EVENTS)? {
+        let _ = writeln!(text, "  {start}..{end:?}");
     }
     text.push_str("\ngaps:\n");
     for gap in store.gaps(EVENTS)? {

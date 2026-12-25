@@ -1,5 +1,6 @@
 //! Everything the page can ask for.
 
+use crate::play::{self, When};
 use crate::{system, window, App};
 use blackbox_core::model::{Role, Target};
 use blackbox_core::route::{self, Hop};
@@ -8,6 +9,7 @@ use blackbox_core::schedule::Mode;
 use blackbox_core::simulation::{self, Scenario};
 use blackbox_core::text_ar::{self, EventRow};
 use blackbox_core::{log, report};
+use blackbox_overlay::key::Key;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
@@ -21,6 +23,8 @@ pub struct View {
     #[serde(flatten)]
     status: Status,
     simulation: Option<simulation::View>,
+    /// The small window waits to be dragged to another place.
+    moving: bool,
 }
 
 #[derive(Serialize)]
@@ -35,6 +39,8 @@ pub struct About {
     version: &'static str,
     starts_with_windows: bool,
     scenarios: Vec<Named>,
+    overlay: When,
+    key: String,
 }
 
 /// What the user says about one hop of the route.
@@ -47,7 +53,8 @@ pub struct Choice {
 }
 
 #[tauri::command(async)]
-pub fn about() -> About {
+pub fn about(app: State<App>) -> About {
+    let choices = *app.play.choices();
     About {
         version: env!("CARGO_PKG_VERSION"),
         starts_with_windows: system::starts_with_windows(),
@@ -58,6 +65,8 @@ pub fn about() -> About {
                 name: text_ar::scenario(id),
             })
             .collect(),
+        overlay: choices.when,
+        key: choices.key.to_string(),
     }
 }
 
@@ -71,6 +80,7 @@ pub fn status(app: State<App>) -> Option<View> {
     Some(View {
         status: status?,
         simulation: simulation.map(|s| s.view()),
+        moving: app.play.choices().moving,
     })
 }
 
@@ -130,6 +140,33 @@ pub fn answers(app: State<App>, address: Ipv4Addr) -> bool {
 pub fn set_match_mode(app: State<App>, on: bool) {
     app.real
         .set_mode(if on { Mode::Match } else { Mode::Normal });
+}
+
+/// The user felt lag, and has no hand on the key.
+#[tauri::command(async)]
+pub fn mark(app: State<App>) {
+    app.mark();
+}
+
+#[tauri::command(async)]
+pub fn set_overlay(app: State<App>, when: When) {
+    app.choose(|c| c.when = when);
+}
+
+/// Lets the user drag the small window to another place, or fixes it there.
+#[tauri::command(async)]
+pub fn move_overlay(app: State<App>, handle: AppHandle, on: bool) {
+    app.play.choices().moving = on;
+    play::keep(&handle, None);
+}
+
+/// `code` is what the browser calls the key. Returns the name of the key that counts from now on,
+/// or nothing if this one cannot be had.
+#[tauri::command(async)]
+pub fn set_key(app: State<App>, code: String) -> Option<String> {
+    let key = Key::from_code(&code)?;
+    app.choose(|c| c.key = key);
+    Some(key.to_string())
 }
 
 /// Returns whether the app starts with Windows from now on.

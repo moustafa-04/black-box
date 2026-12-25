@@ -260,7 +260,8 @@ mod tests {
 
     #[test]
     fn a_short_doubt_does_not_open_it() {
-        let mut play = Play::with(vec![Fault::Loss(Segment::Provider, 0.05)]);
+        let mut play = Play::new();
+        play.world.net.faults = vec![Fault::Loss(Segment::Provider, 0.05)];
         let doubtful = |s: &Snapshot| s.state == State::Uncertain;
         let mut snapshot = play.world.engine.snapshot();
         while !doubtful(&snapshot) {

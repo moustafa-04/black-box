@@ -7,6 +7,7 @@ use crate::model::{GapReason, LinkState, Role, TargetId};
 use crate::moment::{Cause, Explanation, Facts, Moment};
 use crate::path;
 use crate::pc::{Load, Part, Usage};
+use crate::schedule::Mode;
 use crate::simulation::Scenario;
 use crate::store::{self, Store};
 use serde::Serialize;
@@ -97,6 +98,10 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
             vec!["نحتاج بضع ثوانٍ قبل الحكم.".to_owned()],
         ),
     };
+    let playing = snapshot.mode == Mode::Match;
+    if let Some(load) = snapshot.strained.as_ref().filter(|_| playing) {
+        details.push(strained(load));
+    }
     if snapshot.gateway_changed && snapshot.state != State::Disconnected {
         details.push(
             "جهازك يستخدم الآن راوترًا أو VPN غير الذي حفظته، فأعد فحص المسار إذا كان التغيير دائمًا."
@@ -114,6 +119,17 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
         details,
         tone,
     }
+}
+
+fn strained(load: &Load) -> String {
+    let culprit = load.culprit().map_or(String::new(), |name| {
+        format!("، وأكثر ما يشغله غير اللعبة {}", isolate(name))
+    });
+    if load.stood_still() {
+        return format!("تجمّد جهازك نفسه قبل لحظات{culprit}، وهذا يبدو كاللاق.");
+    }
+    let busy = percent(load.cpu_pct.round());
+    format!("المعالج في جهازك مشغول بنسبة {busy}{culprit}، وقد تحس بلاق بسببه حتى والنت سليم.")
 }
 
 fn problem(finding: &FindingView) -> String {
@@ -515,11 +531,13 @@ pub fn scenario(scenario: Scenario) -> &'static str {
         Scenario::RouterLoss => "ضعف قبل الراوتر",
         Scenario::CableWeak => "كبل ضعيف",
         Scenario::CableBusy => "ضغط على الخط",
+        Scenario::OwnDownload => "تحميل من جهازك",
         Scenario::CableFlaps => "كبل مرتخٍ",
         Scenario::CableCut => "كبل مقطوع",
         Scenario::ProviderSlow => "بطء عند المزوّد",
         Scenario::ProviderCut => "انقطاع عند المزوّد",
         Scenario::GameSlow => "بطء سيرفر اللعبة",
+        Scenario::BusyPc => "معالج ممتلئ",
         Scenario::Unplugged => "كبل الجهاز مفصول",
         Scenario::NamesFail => "تعطّل الـDNS",
         Scenario::PingsBlocked => "البنق محجوب",
@@ -544,7 +562,16 @@ pub fn pretends(scenario: Scenario) -> String {
         }
         Scenario::CableBusy => {
             let late = ms(90.0);
-            return format!("يتأخر كل رد نحو {late} بعد الراوتر، كأن أحدًا يحمّل ملفات.");
+            return format!(
+                "يتأخر كل رد نحو {late} بعد الراوتر، كأن جهازًا آخر في البيت يحمّل ملفات."
+            );
+        }
+        Scenario::OwnDownload => {
+            return format!(
+                "يتأخر كل رد نحو {} بعد الراوتر، بينما يحمّل {} على جهازك.",
+                ms(90.0),
+                isolate("steam.exe")
+            );
         }
         Scenario::CableFlaps => "ينقطع الكبل بين الراوتر وجهاز المزوّد نحو 3 ثوانٍ، كل 9 ثوانٍ.",
         Scenario::CableCut => "لا يمر شيء بين الراوتر وجهاز المزوّد.",
@@ -555,6 +582,7 @@ pub fn pretends(scenario: Scenario) -> String {
         Scenario::GameSlow => {
             return format!("يتأخر سيرفر اللعبة وحده نحو {}.", ms(110.0));
         }
+        Scenario::BusyPc => "الشبكة سليمة، لكن المعالج ممتلئ ولا يترك وقتًا للعبة.",
         Scenario::Unplugged => "كبل الشبكة مفصول من جهازك.",
         Scenario::NamesFail => "الخط سليم، لكن خادم الأسماء لا يرد.",
         Scenario::PingsBlocked => "البنق محجوب، وكل ما عداه يعمل.",

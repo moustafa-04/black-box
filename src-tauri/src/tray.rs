@@ -1,9 +1,11 @@
 //! The icon beside the clock. It follows the monitor whether the window is open or not.
 
 use crate::system::NAME;
-use crate::{icon, window, App};
+use crate::{play, window, App};
 use blackbox_core::log;
+use blackbox_core::runner::Status;
 use blackbox_core::text_ar::Tone;
+use blackbox_overlay::icon;
 use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -59,7 +61,7 @@ pub fn create(handle: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Keeps the icon and the simulation up to date.
+/// Keeps the icon, the simulation and the small window up to date.
 fn follow(handle: &AppHandle, tray: &TrayIcon, mut shown: Face) {
     let app = handle.state::<App>();
     let mut doubtful = 0;
@@ -73,7 +75,9 @@ fn follow(handle: &AppHandle, tray: &TrayIcon, mut shown: Face) {
         if let Some(simulation) = app.simulation() {
             simulation.tick(Instant::now());
         }
-        let mut next = face(&app);
+        let status = app.shown().status();
+        play::keep(handle, status.as_ref());
+        let mut next = face(&app, status);
         doubtful = if next.tone == Tone::Doubt {
             doubtful + 1
         } else {
@@ -124,8 +128,8 @@ fn offer_again(tray: &TrayIcon) {
     let _ = tray;
 }
 
-fn face(app: &App) -> Face {
-    let (tone, sentence) = match app.shown().status() {
+fn face(app: &App, status: Option<Status>) -> Face {
+    let (tone, sentence) = match status {
         Some(status) => (status.headline.tone, status.headline.title),
         None => (Tone::Waiting, "القياس لا يرد".to_owned()),
     };
@@ -152,6 +156,7 @@ fn tooltip(face: &Face) -> String {
 /// The menu is made anew each time, so it always shows how things are now.
 #[cfg(windows)]
 fn open_menu(handle: &AppHandle) {
+    use crate::play::When;
     use crate::system::{self, Entry};
     use blackbox_core::schedule::Mode;
 
@@ -163,6 +168,7 @@ fn open_menu(handle: &AppHandle) {
             .real
             .status()
             .is_some_and(|s| s.snapshot.mode == Mode::Match);
+        let overlay = app.play.choices().when != When::Never;
         let starts = system::starts_with_windows();
         let item = |text: &str| Entry {
             text: Some(text.to_owned()),
@@ -171,7 +177,7 @@ fn open_menu(handle: &AppHandle) {
         let mut entries = vec![
             Entry {
                 disabled: true,
-                ..item(&tooltip(&face(&app)))
+                ..item(&tooltip(&face(&app, app.shown().status())))
             },
             Entry::default(),
             Entry {
@@ -181,6 +187,10 @@ fn open_menu(handle: &AppHandle) {
             Entry {
                 checked: match_mode,
                 ..item("وضع المباراة")
+            },
+            Entry {
+                checked: overlay,
+                ..item("النافذة الصغيرة فوق اللعبة")
             },
             Entry {
                 checked: starts,
@@ -205,10 +215,13 @@ fn open_menu(handle: &AppHandle) {
             } else {
                 Mode::Match
             }),
-            5 => {
+            5 => app.choose(|c| {
+                c.when = if overlay { When::Never } else { When::Always };
+            }),
+            6 => {
                 system::start_with_windows(!starts);
             }
-            7 => handle.exit(0),
+            8 => handle.exit(0),
             other => log!("there is no entry {other} in the menu"),
         }
     });

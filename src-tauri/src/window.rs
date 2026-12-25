@@ -96,6 +96,8 @@ pub fn on_close(handle: &AppHandle) -> bool {
         return true;
     }
     *app.bounds.lock().unwrap() = bounds_of(&window).ok();
+    // Nobody could fix it in its place any more.
+    app.play.choices().moving = false;
     false
 }
 

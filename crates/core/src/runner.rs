@@ -113,9 +113,17 @@ pub struct Status {
     pub route: Option<Route>,
     pub tracing: bool,
     pub route_confirmed: bool,
-    /// Since when the game runs, in wall-clock milliseconds.
-    pub game: Option<i64>,
+    pub game: Option<Game>,
     pub storage_error: Option<String>,
+}
+
+/// The game that match mode is for, while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Game {
+    /// Its process id.
+    pub id: u32,
+    /// Wall-clock milliseconds.
+    pub since: i64,
 }
 
 /// The running monitor. Dropping it stops the measurements and stores what is left.
@@ -267,8 +275,7 @@ struct Runner<P> {
     meter: Meter,
     /// The longest that this thread was kept waiting for a processor since the last look.
     late_ms: i64,
-    /// Since when the game runs.
-    game: Option<i64>,
+    game: Option<Game>,
 }
 
 impl<P: Platform> Runner<P> {
@@ -478,9 +485,9 @@ impl<P: Platform> Runner<P> {
         let Some(counters) = self.platform.counters() else {
             return;
         };
-        let runs = counters.game().is_some();
-        if runs != self.game.is_some() {
-            self.game_changed(now, runs);
+        let game = counters.game();
+        if game != self.game.map(|g| g.id) {
+            self.game_changed(now, game);
         }
         if let Some(load) = self.meter.read(now.mono, counters) {
             let effects = self.engine.on_load(now, Load { late_ms, ..load });
@@ -489,9 +496,13 @@ impl<P: Platform> Runner<P> {
     }
 
     /// Match mode comes and goes with the game. In between, the user can change it.
-    fn game_changed(&mut self, now: Now, runs: bool) {
+    fn game_changed(&mut self, now: Now, id: Option<u32>) {
+        let runs = id.is_some();
         log!("the game {}", if runs { "has started" } else { "is over" });
-        self.game = runs.then_some(now.wall);
+        self.game = id.map(|id| Game {
+            id,
+            since: now.wall,
+        });
         let mode = if runs { Mode::Match } else { Mode::Normal };
         self.engine.set_mode(now, mode);
         let noted = self.store.note_game(runs, now.wall);
