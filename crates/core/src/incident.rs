@@ -2,7 +2,7 @@
 
 use crate::diagnosis::{FaultKind, Finding, Hint, Level, Segment, DEAD_MS};
 use crate::model::Now;
-use crate::pc::Usage;
+use crate::pc::{self, Usage};
 use crate::stream::Direction;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -47,6 +47,21 @@ pub struct Incident {
 }
 
 impl Incident {
+    /// One that is not longer than this can be looked at as a whole.
+    pub const FITS_MS: i64 = 40_000;
+
+    /// The moment to look at: the middle, or the beginning if it is too long.
+    pub fn focus(&self) -> i64 {
+        let whole = self.end.filter(|end| end - self.start <= Self::FITS_MS);
+        whole.map_or(self.start, |end| (self.start + end) / 2)
+    }
+
+    /// Whether something that this PC did was the reason.
+    pub fn is_homemade(&self) -> bool {
+        let usage = self.usage.as_ref();
+        usage.is_some_and(|u| u.part == pc::Part::Cause)
+    }
+
     /// What the user is told about it, apart from the numbers.
     fn statement(&self) -> (FaultKind, Vec<Segment>, Level) {
         (self.kind, self.segments.clone(), self.level)

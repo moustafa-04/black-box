@@ -245,7 +245,7 @@ fn on_the_way(evidence: &Evidence, at: Now, until: i64) -> Option<Line> {
 fn facts(evidence: &Evidence, from: i64, to: i64) -> Facts {
     let gaps = evidence.stream.longest_gaps(from, to);
     let mut facts = Facts {
-        load: most(evidence.loads, from, to),
+        load: pc::most(evidence.loads.between(from, to)),
         receive_gap_ms: gaps.map(|(receive, _)| receive),
         send_gap_ms: gaps.map(|(_, send)| send),
         ..Facts::default()
@@ -298,19 +298,4 @@ fn far_end<'a>(
     let game = stations.iter().any(|s| answers(s, Role::Game));
     let role = if game { Role::Game } else { Role::Internet };
     stations.iter().filter(move |s| answers(s, role))
-}
-
-/// The worst of each thing that this PC did in this time.
-fn most(loads: &History, from: i64, to: i64) -> Option<Load> {
-    let looks = || loads.between(from, to);
-    let busiest = looks().max_by(|a, b| a.cpu_pct.total_cmp(&b.cpu_pct))?;
-    let heaviest = pc::heaviest(looks());
-    Some(Load {
-        late_ms: looks().map(|l| l.late_ms).max().unwrap_or(0),
-        down_kbps: looks().map(|l| l.down_kbps).fold(0.0, f64::max),
-        up_kbps: looks().map(|l| l.up_kbps).fold(0.0, f64::max),
-        heaviest: heaviest.and_then(|l| l.heaviest.clone()),
-        exact: heaviest.is_some_and(|l| l.exact),
-        ..busiest.clone()
-    })
 }

@@ -338,6 +338,21 @@ pub fn heaviest<'a>(loads: impl Iterator<Item = &'a Load>) -> Option<&'a Load> {
         .max_by(|a, b| amount(a).total_cmp(&amount(b)))
 }
 
+/// The worst of each thing that this PC did at any of these looks.
+pub fn most<'a>(looks: impl Iterator<Item = &'a Load> + Clone) -> Option<Load> {
+    let busiest = looks.clone();
+    let busiest = busiest.max_by(|a, b| a.cpu_pct.total_cmp(&b.cpu_pct))?;
+    let heaviest = heaviest(looks.clone());
+    Some(Load {
+        late_ms: looks.clone().map(|l| l.late_ms).max().unwrap_or(0),
+        down_kbps: looks.clone().map(|l| l.down_kbps).fold(0.0, f64::max),
+        up_kbps: looks.map(|l| l.up_kbps).fold(0.0, f64::max),
+        heaviest: heaviest.and_then(|l| l.heaviest.clone()),
+        exact: heaviest.is_some_and(|l| l.exact),
+        ..busiest.clone()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

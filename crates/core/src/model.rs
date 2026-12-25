@@ -106,6 +106,15 @@ pub enum Outcome {
     Lost(LossCause),
 }
 
+impl Outcome {
+    pub fn rtt_us(self) -> Option<u32> {
+        match self {
+            Outcome::Reply { rtt_us } => Some(rtt_us),
+            Outcome::Lost(_) => None,
+        }
+    }
+}
+
 /// What the platform layer is asked to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeRequest {

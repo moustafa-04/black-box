@@ -274,6 +274,18 @@ impl Monitor {
         wait.recv_timeout(Duration::from_secs(10)).ok()
     }
 
+    /// The same for a question that takes a while. The measurements go on meanwhile.
+    pub fn read<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&Store) -> T + Send + 'static,
+    ) -> Option<T> {
+        match self.query(|store| store.file())? {
+            Some(file) => readable(Store::read_only(&file)).map(|store| ask(&store)),
+            // There is no way past the monitor to what it only keeps in memory.
+            None => self.query(move |store| ask(store)),
+        }
+    }
+
     /// Whether a device answers pings, for one the user adds by its address.
     pub fn answers(&self, address: Ipv4Addr) -> bool {
         (0..3).any(|_| matches!(self.platform.echo(address, None, 1_000), Echo::Reply { .. }))
@@ -669,10 +681,10 @@ impl<P: Platform> Runner<P> {
         };
         match self.store.remember_target(&target) {
             Ok(target) => {
-                let medians = readable(self.store.medians(target.id, now.wall - DAY_MS));
+                let medians = self.usual_day(now, target.id);
                 let id = target.id;
                 self.engine.set_game(now, target, server, shows);
-                self.engine.seed_baseline(id, medians.unwrap_or_default());
+                self.engine.seed_baseline(id, medians);
             }
             Err(error) => self.note_storage(Err(error)),
         }
@@ -731,11 +743,16 @@ impl<P: Platform> Runner<P> {
         let effects = self.engine.set_targets(now, targets.clone());
         self.carry_out(effects);
         for target in &targets {
-            let medians = readable(self.store.medians(target.id, now.wall - DAY_MS));
-            self.engine
-                .seed_baseline(target.id, medians.unwrap_or_default());
+            let medians = self.usual_day(now, target.id);
+            self.engine.seed_baseline(target.id, medians);
         }
         self.targets = targets;
+    }
+
+    /// How fast this target answered in every minute of the last day.
+    fn usual_day(&self, now: Now, target: TargetId) -> Vec<u32> {
+        let day = now.wall - DAY_MS;
+        readable(self.store.medians(target, day, now.wall)).unwrap_or_default()
     }
 
     // ---- storage --------------------------------------------------------------------------

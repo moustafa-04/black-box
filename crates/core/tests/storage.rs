@@ -7,7 +7,7 @@ use blackbox_core::model::*;
 use blackbox_core::moment::{Cause, Explanation, Facts, Moment};
 use blackbox_core::pc::{Load, Part, Share, Usage};
 use blackbox_core::sim;
-use blackbox_core::store::{Store, DAY_MS, KEEP_RAW_MS, KEEP_SUMMARY_MS};
+use blackbox_core::store::{Store, DAY_MS, DNS_TARGET, KEEP_RAW_MS, KEEP_SUMMARY_MS};
 use blackbox_core::stream::{Direction, Second};
 use std::path::PathBuf;
 
@@ -116,7 +116,7 @@ fn a_minute_is_summarized_once_it_is_over() {
     assert_eq!(m.p50_us, Some(69_000));
     // 48 steps of 1 ms, and 5 of 2 ms across a lost packet.
     assert_eq!(m.jitter_us, Some((48 * 1_000 + 5 * 2_000) / 53));
-    assert_eq!(store.medians(5, T0).unwrap(), vec![69_000]);
+    assert_eq!(store.medians(5, T0, i64::MAX).unwrap(), vec![69_000]);
 }
 
 #[test]
@@ -605,4 +605,128 @@ fn a_simulated_evening_reaches_the_disk_completely() {
     let stored = store.incidents(10).unwrap();
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].segments, vec![Segment::Provider]);
+}
+
+#[test]
+fn what_lies_between_two_times_includes_what_reaches_into_them() {
+    let mut store = Store::in_memory().unwrap();
+    let hour = |n: i64| T0 + n * 60 * MINUTE;
+    write(&mut store, incident(1, hour(1), Some(hour(3))));
+    write(&mut store, incident(2, hour(5), Some(hour(5) + 1_000)));
+    write(&mut store, incident(3, hour(9), None));
+    for (start, end) in [(hour(1), hour(3)), (hour(4), hour(5))] {
+        store.apply(Effect::Store(Record::Gap(Gap {
+            start,
+            end,
+            reason: GapReason::Sleep,
+        })));
+    }
+    for n in [2, 5, 7] {
+        mark(&mut store, moment(hour(n), None));
+    }
+    store.note_game(true, hour(4)).unwrap();
+    store.note_game(false, hour(6)).unwrap();
+    store.note_game(true, hour(8)).unwrap();
+    store.flush(hour(10)).unwrap();
+
+    let starts = |from, to| -> Vec<i64> {
+        let found = store.incidents_between(from, to).unwrap();
+        found.iter().map(|i| i.start).collect()
+    };
+    // Oldest first. The one that goes on has no end, so it belongs to every later time.
+    assert_eq!(starts(hour(0), hour(12)), [hour(1), hour(5), hour(9)]);
+    assert_eq!(starts(hour(2), hour(2)), [hour(1)]);
+    assert_eq!(starts(hour(4), hour(5)), [0; 0], "it begins just then");
+    assert_eq!(starts(hour(11), hour(12)), [hour(9)]);
+
+    let gaps = store.gaps_between(hour(2), hour(4)).unwrap();
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0].start, hour(1));
+    let felt = store.moments_between(hour(2), hour(5)).unwrap();
+    assert_eq!(felt.len(), 1);
+    assert_eq!(felt[0].at, hour(2));
+    let games = store.games_between(hour(5), hour(9)).unwrap();
+    assert_eq!(games, [(hour(4), Some(hour(6))), (hour(8), None)]);
+}
+
+#[test]
+fn it_is_known_how_far_back_the_records_go() {
+    let mut store = Store::in_memory().unwrap();
+    assert_eq!(store.first_seen().unwrap(), None);
+    assert_eq!(store.raw_since().unwrap(), i64::MIN);
+    for i in 0..180 {
+        put(&mut store, sample(T0 + i * 1_000, 5, Some(40_000)));
+    }
+    store.flush(T0 + 3 * MINUTE + 15_000).unwrap();
+    assert_eq!(store.first_seen().unwrap(), Some(T0));
+    assert_eq!(store.summarized_to().unwrap(), T0 + 3 * MINUTE);
+
+    store.flush(T0 + 2 * MINUTE + KEEP_RAW_MS).unwrap();
+    assert_eq!(store.raw_since().unwrap(), T0 + 2 * MINUTE);
+    assert_eq!(store.samples(0, i64::MAX).unwrap()[0].ts, T0 + 2 * MINUTE);
+    // The summaries still reach back to the beginning.
+    assert_eq!(store.first_seen().unwrap(), Some(T0));
+    let medians = |from, to| store.medians(5, from, to).unwrap().len();
+    assert_eq!(medians(T0, T0 + 2 * MINUTE), 2);
+    assert_eq!(medians(T0 + MINUTE, i64::MAX), 2);
+}
+
+#[test]
+fn a_device_that_is_no_longer_measured_is_still_known() {
+    let mut store = Store::in_memory().unwrap();
+    store.set_targets(&sim::targets(true, false)).unwrap();
+    store.set_targets(&sim::targets(false, false)).unwrap();
+    let is_middle = |t: &Target| t.role == Role::Middle;
+    assert!(!store.targets().unwrap().iter().any(is_middle));
+    let known = store.known_targets().unwrap();
+    assert!(known.iter().any(is_middle));
+    // Looking up names is measured too, but it is no device.
+    assert!(known.iter().all(|t| t.id != DNS_TARGET));
+}
+
+#[test]
+fn whoever_only_reads_changes_nothing() {
+    let folder = Folder::new("read-only");
+    let mut store = Store::open(&folder.database()).unwrap();
+    write(&mut store, incident(1, T0, None));
+    put(&mut store, sample(T0 + 5_000, 5, Some(40_000)));
+    store.flush(T0 + 6_000).unwrap();
+    assert_eq!(store.file(), Some(folder.database()));
+
+    let reader = Store::read_only(&folder.database()).unwrap();
+    // It does not take the running incident for one that a crash left open.
+    assert_eq!(reader.incidents(10).unwrap()[0].end, None);
+    assert!(reader.set_setting("a", "b").is_err());
+    // The writer goes on, and the reader sees it.
+    write(&mut store, incident(1, T0, Some(T0 + 9_000)));
+    store.flush(T0 + 10_000).unwrap();
+    assert_eq!(reader.incidents(10).unwrap()[0].end, Some(T0 + 9_000));
+    assert_eq!(Store::in_memory().unwrap().file(), None);
+}
+
+#[test]
+fn the_nearest_trouble_is_found_on_both_sides() {
+    let mut store = Store::in_memory().unwrap();
+    let fits = Incident::FITS_MS;
+    write(&mut store, incident(1, T0, Some(T0 + 10_000)));
+    write(&mut store, incident(2, T0 + MINUTE, Some(T0 + 5 * MINUTE)));
+    write(&mut store, incident(3, T0 + 20 * MINUTE, None));
+    mark(&mut store, moment(T0 + 10 * MINUTE, None));
+    store.flush(T0 + 30 * MINUTE).unwrap();
+    let near = |at| store.neighbours(at, fits).unwrap();
+    let (short, long) = (T0 + 5_000, T0 + MINUTE);
+    let (felt, running) = (T0 + 10 * MINUTE, T0 + 20 * MINUTE);
+    assert_eq!(near(T0 - 1), (None, Some(short)));
+    assert_eq!(near(short), (None, Some(long)));
+    assert_eq!(near(T0 + 3 * MINUTE), (Some(long), Some(felt)));
+    assert_eq!(near(felt), (Some(long), Some(running)));
+    assert_eq!(near(T0 + 25 * MINUTE), (Some(running), None));
+    // Those are the places that the incidents themselves name.
+    let places: Vec<i64> = store
+        .incidents(9)
+        .unwrap()
+        .iter()
+        .map(Incident::focus)
+        .collect();
+    assert_eq!(places, [running, long, short]);
 }

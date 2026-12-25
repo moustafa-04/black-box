@@ -115,6 +115,12 @@ impl Window {
         self.entries.clear();
     }
 
+    /// Drops what was sent from `from` up to `to` and got lost.
+    pub fn forget_lost(&mut self, from: i64, to: i64) {
+        self.entries
+            .retain(|e| e.rtt_us.is_some() || !(from..=to).contains(&e.at));
+    }
+
     /// Entries sent after `from` and no later than `to`, oldest first.
     pub fn between(&self, from: i64, to: i64) -> impl DoubleEndedIterator<Item = &Entry> + Clone {
         let start = self.entries.partition_point(|e| e.at <= from);

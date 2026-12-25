@@ -11,6 +11,20 @@ const KEEP_EARLY: usize = 200;
 /// A low percentile: hours of congestion must not teach the app that congestion is normal.
 const FRACTION: f64 = 0.2;
 
+/// The usual latency of a target, from its medians of whole minutes.
+pub fn usual(medians: &mut [u32]) -> Option<u32> {
+    stats::percentile(medians, FRACTION)
+}
+
+/// How far above its usual latency a reply must be to count as late. It is the same for every
+/// target, because a delay on one link adds the same time to everything behind it. `outside` are
+/// the usual latencies of the public servers.
+pub fn late_margin_us(outside: impl Iterator<Item = u32>) -> u32 {
+    outside
+        .min()
+        .map_or(20_000, |b| (b / 4).clamp(20_000, 50_000))
+}
+
 #[derive(Debug, Default)]
 pub struct Baseline {
     minutes: VecDeque<u32>,
@@ -35,7 +49,7 @@ impl Baseline {
         if self.minutes.len() < ENOUGH_MINUTES && self.early.len() < KEEP_EARLY {
             self.early.push(rtt_us);
             if self.early.len() >= ENOUGH_EARLY {
-                self.value = stats::percentile(&mut self.early.clone(), FRACTION);
+                self.value = usual(&mut self.early.clone());
             }
         }
     }
@@ -48,7 +62,7 @@ impl Baseline {
         if self.minutes.len() >= ENOUGH_MINUTES {
             self.early = Vec::new();
             let mut minutes: Vec<u32> = self.minutes.iter().copied().collect();
-            self.value = stats::percentile(&mut minutes, FRACTION);
+            self.value = usual(&mut minutes);
         }
     }
 

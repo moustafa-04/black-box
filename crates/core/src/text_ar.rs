@@ -12,6 +12,7 @@ use crate::schedule::Mode;
 use crate::simulation::Scenario;
 use crate::store::{self, Store};
 use crate::stream::{Direction, ServerView};
+use crate::timeline::Lane;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -695,7 +696,7 @@ pub fn pretends(scenario: Scenario) -> String {
 
 /// One line for the list of events, and how sure it is.
 pub fn incident(incident: &Incident) -> (String, Level) {
-    let own = incident.usage.as_ref().filter(|u| u.part == Part::Cause);
+    let own = incident.usage.as_ref().filter(|_| incident.is_homemade());
     match own {
         Some(usage) => (
             format!("بطء بنحو {}، والسبب {}", ms(incident.added_ms), flow(usage)),
@@ -727,6 +728,48 @@ fn fault(incident: &Incident) -> String {
     }
 }
 
+/// What else is known about a fault that is over.
+pub fn aftermath(incident: &Incident) -> Vec<String> {
+    use Segment::{Game, MiddleProvider, PcRouter, Provider, RouterProvider};
+    let mut details: Vec<String> = incident.direction.map(one_way).into_iter().collect();
+    if let Some(usage) = incident.usage.as_ref() {
+        match usage.part {
+            Part::Cause => {}
+            Part::Unclear => details.push(format!(
+                "كان هناك {}، ولا يظهر إن كان هو السبب.",
+                flow(usage)
+            )),
+            Part::None => details.push(
+                "لم يكن جهازك يستخدم النت تقريبًا، فقد يكون السبب جهازًا آخر في البيت.".to_owned(),
+            ),
+        }
+        details.push(OTHERS.to_owned());
+        return details;
+    }
+    if incident.level == Level::Low {
+        return details;
+    }
+    let hint = match (incident.hint, &incident.segments[..]) {
+        (Some(Hint::Wifi), _) => "كان جهازك على الواي فاي، وقد تكون الإشارة هي السبب.",
+        (Some(Hint::Cut), [PcRouter]) => "الأقرب أن كبل جهازك انفصل، أو أن الراوتر انطفأ.",
+        (Some(Hint::Cut), [RouterProvider | MiddleProvider]) => {
+            "قد يكون الكبل انفصل، أو انطفأ الراوتر الوسيط أو جهاز المزوّد."
+        }
+        (Some(Hint::WeakLink), segments) if !matches!(segments, [Provider | Game]) => {
+            "ضاعت الحزم دون أن يرتفع البنق، وهذا يشبه كبلًا أو طرف كبل ضعيفًا."
+        }
+        (Some(Hint::Congestion), [Provider]) => {
+            "ارتفع البنق، وهذا يشبه ازدحامًا عند المزوّد أو تحميلًا كبيرًا في البيت."
+        }
+        (Some(Hint::Congestion), segments) if segments != [Game] => {
+            "ارتفع البنق، وهذا يشبه ضغطًا على الخط من تحميل أو من أجهزة أخرى في البيت."
+        }
+        _ => return details,
+    };
+    details.push(hint.to_owned());
+    details
+}
+
 pub fn gap(reason: GapReason) -> &'static str {
     match reason {
         GapReason::AppClosed => "لا توجد بيانات: البرنامج أو الجهاز كان مغلقًا",
@@ -734,6 +777,68 @@ pub fn gap(reason: GapReason) -> &'static str {
         GapReason::Paused => "لا توجد بيانات: الجهاز كان متوقفًا",
         GapReason::ClockChange => "لا توجد بيانات: تغيّر وقت الجهاز",
     }
+}
+
+// ---- the timeline -----------------------------------------------------------------------------
+
+pub const NOT_YET: &str = "لم يكن البرنامج قد بدأ التسجيل";
+pub const NO_DATA: &str = "لا توجد بيانات";
+pub const BLOCKED_THEN: &str = "كان القياس محجوبًا، وهذا ليس انقطاعًا";
+pub const WAS_FINE: &str = "كان النت سليمًا";
+pub const NO_CLEAR_FAULT: &str = "لا عطل واضحًا في هذه اللحظة";
+pub const NOT_COUNTED: &str = "هذه الفترة لا تُحسب عطلًا.";
+
+/// The name of a row.
+pub fn lane(lane: Lane) -> &'static str {
+    match lane {
+        Lane::Pc => THIS_PC,
+        Lane::PcRouter => word(Segment::PcRouter),
+        Lane::RouterMiddle => word(Segment::RouterMiddle),
+        Lane::MiddleProvider => word(Segment::MiddleProvider),
+        Lane::RouterProvider => word(Segment::RouterProvider),
+        Lane::Provider => word(Segment::Provider),
+        Lane::Game => word(Segment::Game),
+        Lane::Dns => word(Segment::Dns),
+    }
+}
+
+/// Faults that are too close together to be shown one by one.
+pub fn several_faults(count: u32, longest: &str) -> String {
+    let faults = match count {
+        2 => "عطلان متقاربان".to_owned(),
+        3..=10 => format!("{count} أعطال متقاربة"),
+        _ => format!("{count} عطلًا متقاربًا"),
+    };
+    format!("{faults}. أطولها: {longest}")
+}
+
+/// How a minute without a fault went.
+pub fn quiet_minute(sent: u32, lost: u32, median_ms: Option<f64>) -> String {
+    let median = median_ms.map_or(String::new(), |median| format!("البنق {}، و", ms(median)));
+    match lost {
+        0 => format!("{median}لم تضع أي حزمة."),
+        _ => format!(
+            "{median}ضاعت {} من {sent} في هذه الدقيقة، وهذا لا يكفي للحكم.",
+            packets(lost)
+        ),
+    }
+}
+
+/// What this PC did at that time.
+pub fn pc_then(load: &Load) -> String {
+    /// Below that, it does not matter which program it was.
+    const NOTABLE_KBPS: f64 = 1_000.0;
+    let heaviest = load.heaviest.as_ref();
+    let heaviest = heaviest.filter(|s| s.amount >= NOTABLE_KBPS);
+    let program = heaviest.map_or(String::new(), |share| {
+        format!("، وأكثر من استخدم النت {}", isolate(&share.program))
+    });
+    format!(
+        "المعالج {}، والتحميل {}، والرفع {}{program}.",
+        percent(load.cpu_pct.round()),
+        rate(load.down_kbps),
+        rate(load.up_kbps)
+    )
 }
 
 // ---- moments of lag ---------------------------------------------------------------------------
@@ -760,6 +865,12 @@ pub fn moment(moment: &Moment) -> String {
         Cause::Nothing => "لحظة لاق، والقياسات كانت سليمة".to_owned(),
         Cause::Unknown => "لحظة لاق بلا قياسات كافية".to_owned(),
     }
+}
+
+/// How sure that is, where it is a question.
+pub fn sureness_of_moment(verdict: &Explanation) -> Option<Level> {
+    let said = !matches!(verdict.cause, Cause::Nothing | Cause::Unknown);
+    said.then_some(verdict.level)
 }
 
 /// What was measured around that moment, a sentence for each fact worth knowing.
@@ -893,9 +1004,7 @@ pub fn events(store: &Store, limit: u32) -> store::Result<Vec<EventRow>> {
             end: Some(m.at),
             text: moment(&m),
             details: verdict.map(facts).unwrap_or_default(),
-            level: verdict
-                .filter(|v| !matches!(v.cause, Cause::Nothing | Cause::Unknown))
-                .map(|v| v.level),
+            level: verdict.and_then(sureness_of_moment),
         }
     });
     let mut rows: Vec<EventRow> = faults.chain(gaps).chain(moments).collect();

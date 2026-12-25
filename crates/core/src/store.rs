@@ -2,6 +2,7 @@
 //!
 //! Records are collected in memory and written together every few seconds, so the disk can rest.
 
+use crate::diagnosis::FaultKind;
 use crate::engine::{Effect, Record};
 use crate::incident::{Change, Incident};
 use crate::model::*;
@@ -9,7 +10,7 @@ use crate::moment::{self, Explanation, Moment};
 use crate::pc::{Load, Share};
 use crate::stats;
 use crate::stream::Second;
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Params, Row, Transaction};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -225,6 +226,24 @@ impl Store {
         Store::prepare(Connection::open_in_memory()?)
     }
 
+    /// Only for reading, beside the one that writes. What is asked of it keeps nobody waiting.
+    pub fn read_only(path: &Path) -> Result<Store> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        Ok(Store::on(conn))
+    }
+
+    fn on(conn: Connection) -> Store {
+        Store {
+            conn,
+            pending: Vec::new(),
+            rows: HashMap::new(),
+            unfinished: BTreeSet::new(),
+            last_prune: 0,
+        }
+    }
+
     fn prepare(mut conn: Connection) -> Result<Store> {
         conn.busy_timeout(Duration::from_secs(5))?;
         // NORMAL cannot corrupt a WAL database. A power cut may only cost the last few seconds.
@@ -238,13 +257,7 @@ impl Store {
             tx.pragma_update(None, "user_version", i + 1)?;
             tx.commit()?;
         }
-        Ok(Store {
-            conn,
-            pending: Vec::new(),
-            rows: HashMap::new(),
-            unfinished: BTreeSet::new(),
-            last_prune: 0,
-        })
+        Ok(Store::on(conn))
     }
 
     /// Finishes what a crash or a power cut left open.
@@ -496,6 +509,23 @@ impl Store {
 
     // ---- reading --------------------------------------------------------------------------
 
+    /// Where the records are, unless they are only in memory.
+    pub fn file(&self) -> Option<PathBuf> {
+        let path = self.conn.path().filter(|p| !p.is_empty());
+        path.map(PathBuf::from)
+    }
+
+    fn list<T>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        read: impl FnMut(&Row) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let rows = statement.query_map(params, read)?;
+        rows.collect()
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         self.conn
             .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
@@ -504,29 +534,55 @@ impl Store {
             .optional()
     }
 
+    /// Those that are measured now.
     pub fn targets(&self) -> Result<Vec<Target>> {
-        self.conn
-            .prepare(
-                "SELECT id, role, name, address, via_ttl, answers_ping FROM targets
-                 WHERE active = 1 ORDER BY position",
-            )?
-            .query_map([], |r| {
-                Ok(Target {
-                    id: r.get(0)?,
-                    role: parsed(r, 1, Role::parse)?,
-                    name: r.get(2)?,
-                    address: parsed(r, 3, |t| t.parse().ok())?,
-                    via_ttl: r.get(4)?,
-                    answers_ping: r.get(5)?,
-                })
-            })?
-            .collect()
+        self.targets_where("active = 1")
+    }
+
+    /// Everything that was ever measured.
+    pub fn known_targets(&self) -> Result<Vec<Target>> {
+        self.targets_where("role <> 'dns'")
+    }
+
+    fn targets_where(&self, which: &str) -> Result<Vec<Target>> {
+        let sql = format!(
+            "SELECT id, role, name, address, via_ttl, answers_ping FROM targets
+             WHERE {which} ORDER BY position, id"
+        );
+        self.list(&sql, [], |r| {
+            Ok(Target {
+                id: r.get(0)?,
+                role: parsed(r, 1, Role::parse)?,
+                name: r.get(2)?,
+                address: parsed(r, 3, |t| t.parse().ok())?,
+                via_ttl: r.get(4)?,
+                answers_ping: r.get(5)?,
+            })
+        })
     }
 
     /// Time of the newest stored sample.
     pub fn last_seen(&self) -> Result<Option<i64>> {
         self.conn
             .query_row("SELECT max(ts) FROM samples", [], |r| r.get(0))
+    }
+
+    /// When the records begin.
+    pub fn first_seen(&self) -> Result<Option<i64>> {
+        let first = |sql| self.conn.query_row(sql, [], |r| r.get::<_, Option<i64>>(0));
+        let minute = first("SELECT min(minute) FROM minutes")?.map(|m| m * MINUTE_MS);
+        // The first minute was not a whole one, as long as its samples are still there.
+        let sample = first("SELECT min(ts) FROM samples")?;
+        Ok(match (minute, sample) {
+            (Some(minute), Some(sample)) if sample >= minute + MINUTE_MS => Some(minute),
+            (minute, sample) => sample.or(minute),
+        })
+    }
+
+    /// Every sample since then is still there. Of those before, only some are.
+    pub fn raw_since(&self) -> Result<i64> {
+        let pruned = self.setting(PRUNED_TO)?.and_then(|text| text.parse().ok());
+        Ok(pruned.unwrap_or(i64::MIN))
     }
 
     /// Writes summaries of the last minutes, as if this target had been measured and had always
@@ -543,184 +599,263 @@ impl Store {
         Ok(())
     }
 
-    /// Per-minute medians of a target since `from`, oldest first.
-    pub fn medians(&self, target: TargetId, from: i64) -> Result<Vec<u32>> {
-        self.conn
-            .prepare(
-                "SELECT p50_us FROM minutes
-                 WHERE minute >= ?1 AND target = ?2 AND p50_us IS NOT NULL ORDER BY minute",
-            )?
-            .query_map([from.div_euclid(MINUTE_MS), target], |r| r.get(0))?
-            .collect()
+    /// Per-minute medians of a target from `from` up to `to`, oldest first.
+    pub fn medians(&self, target: TargetId, from: i64, to: i64) -> Result<Vec<u32>> {
+        self.list(
+            "SELECT p50_us FROM minutes
+             WHERE minute >= ?1 AND minute < ?2 AND target = ?3 AND p50_us IS NOT NULL
+             ORDER BY minute",
+            [from.div_euclid(MINUTE_MS), to.div_euclid(MINUTE_MS), target],
+            |r| r.get(0),
+        )
+    }
+
+    /// Minutes from this one on have no summary yet.
+    pub fn summarized_to(&self) -> Result<i64> {
+        let last = "SELECT max(minute) FROM minutes";
+        let last: Option<i64> = self.conn.query_row(last, [], |r| r.get(0))?;
+        Ok(last.map_or(i64::MIN, |minute| (minute + 1) * MINUTE_MS))
     }
 
     pub fn samples(&self, from: i64, to: i64) -> Result<Vec<Sample>> {
-        self.conn
-            .prepare(
-                "SELECT ts, target, rtt_us, cause, large FROM samples
-                 WHERE ts >= ?1 AND ts < ?2 ORDER BY ts, target",
-            )?
-            .query_map([from, to], |r| {
-                Ok(Sample {
-                    ts: r.get(0)?,
-                    target: r.get(1)?,
-                    outcome: match r.get(2)? {
-                        Some(rtt_us) => Outcome::Reply { rtt_us },
-                        None => Outcome::Lost(cause_from(r.get(3)?)),
-                    },
-                    large: r.get(4)?,
-                })
-            })?
-            .collect()
+        let mut samples = Vec::new();
+        self.each_sample(None, from, to, |sample| samples.push(sample))?;
+        Ok(samples)
+    }
+
+    /// Goes through the samples of these targets, or of all, in the order of their times.
+    pub fn each_sample(
+        &self,
+        targets: Option<&[TargetId]>,
+        from: i64,
+        to: i64,
+        mut visit: impl FnMut(Sample),
+    ) -> Result<()> {
+        let only = targets.map_or(String::new(), |ids| {
+            let ids: Vec<String> = ids.iter().map(TargetId::to_string).collect();
+            format!("AND target IN ({})", ids.join(", "))
+        });
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT ts, target, rtt_us, cause, large FROM samples
+             WHERE ts >= ?1 AND ts < ?2 {only} ORDER BY ts, target"
+        ))?;
+        let mut rows = statement.query([from, to])?;
+        while let Some(r) = rows.next()? {
+            visit(Sample {
+                ts: r.get(0)?,
+                target: r.get(1)?,
+                outcome: match r.get(2)? {
+                    Some(rtt_us) => Outcome::Reply { rtt_us },
+                    None => Outcome::Lost(cause_from(r.get(3)?)),
+                },
+                large: r.get(4)?,
+            });
+        }
+        Ok(())
     }
 
     /// Summaries of the minutes from `from` up to `to` (Unix milliseconds).
     pub fn minutes(&self, from: i64, to: i64) -> Result<Vec<MinuteSummary>> {
-        self.conn
-            .prepare(
-                "SELECT minute, target, sent, lost, large_sent, large_lost,
-                        min_us, avg_us, p50_us, p95_us, max_us, jitter_us
-                 FROM minutes WHERE minute >= ?1 AND minute < ?2 ORDER BY minute, target",
-            )?
-            .query_map(
-                [from.div_euclid(MINUTE_MS), to.div_euclid(MINUTE_MS)],
-                |r| {
-                    Ok(MinuteSummary {
-                        minute: r.get(0)?,
-                        target: r.get(1)?,
-                        sent: r.get(2)?,
-                        lost: r.get(3)?,
-                        large_sent: r.get(4)?,
-                        large_lost: r.get(5)?,
-                        min_us: r.get(6)?,
-                        avg_us: r.get(7)?,
-                        p50_us: r.get(8)?,
-                        p95_us: r.get(9)?,
-                        max_us: r.get(10)?,
-                        jitter_us: r.get(11)?,
-                    })
-                },
-            )?
-            .collect()
+        self.list(
+            "SELECT minute, target, sent, lost, large_sent, large_lost,
+                    min_us, avg_us, p50_us, p95_us, max_us, jitter_us
+             FROM minutes WHERE minute >= ?1 AND minute < ?2 ORDER BY minute, target",
+            [from.div_euclid(MINUTE_MS), to.div_euclid(MINUTE_MS)],
+            |r| {
+                Ok(MinuteSummary {
+                    minute: r.get(0)?,
+                    target: r.get(1)?,
+                    sent: r.get(2)?,
+                    lost: r.get(3)?,
+                    large_sent: r.get(4)?,
+                    large_lost: r.get(5)?,
+                    min_us: r.get(6)?,
+                    avg_us: r.get(7)?,
+                    p50_us: r.get(8)?,
+                    p95_us: r.get(9)?,
+                    max_us: r.get(10)?,
+                    jitter_us: r.get(11)?,
+                })
+            },
+        )
     }
 
     /// The newest incidents, latest first. The key of a stored incident is its row.
     pub fn incidents(&self, limit: u32) -> Result<Vec<Incident>> {
-        self.conn
-            .prepare(
-                "SELECT id, start, end, kind, segments, level, confidence, loss_pct, added_ms,
-                        hint, usage, direction, stall_ms
-                 FROM incidents ORDER BY start DESC LIMIT ?1",
-            )?
-            .query_map([limit], |r| {
-                Ok(Incident {
-                    key: r.get::<_, i64>(0)? as u64,
-                    start: r.get(1)?,
-                    end: r.get(2)?,
-                    kind: parsed(r, 3, from_json)?,
-                    segments: parsed(r, 4, from_json)?,
-                    level: parsed(r, 5, from_json)?,
-                    confidence: r.get(6)?,
-                    loss_pct: r.get(7)?,
-                    added_ms: r.get(8)?,
-                    hint: parsed_if_any(r, 9)?,
-                    usage: parsed_if_any(r, 10)?,
-                    direction: parsed_if_any(r, 11)?,
-                    stall_ms: r.get(12)?,
-                })
-            })?
-            .collect()
+        self.incidents_where("true ORDER BY start DESC LIMIT ?1", [limit])
+    }
+
+    /// Those of which some part lies between these times, oldest first.
+    pub fn incidents_between(&self, from: i64, to: i64) -> Result<Vec<Incident>> {
+        let which = "start < ?2 AND ifnull(end, ?2) >= ?1 ORDER BY start";
+        self.incidents_where(which, [from, to])
+    }
+
+    /// The latest fault or felt moment before `at`, and the first one after it. A fault that is not
+    /// longer than `fits` is where its middle is, and a longer one where it begins.
+    pub fn neighbours(&self, at: i64, fits: i64) -> Result<(Option<i64>, Option<i64>)> {
+        let find = |which: &str, side: &str| {
+            let sql = format!(
+                "SELECT {which}(place) FROM (
+                     SELECT at AS place FROM moments
+                     UNION ALL
+                     SELECT iif(end - start <= ?2, (start + end) / 2, start) FROM incidents
+                 ) WHERE place {side} ?1"
+            );
+            let mut statement = self.conn.prepare_cached(&sql)?;
+            statement.query_row([at, fits], |r| r.get(0))
+        };
+        Ok((find("max", "<")?, find("min", ">")?))
+    }
+
+    /// Whether names could not be looked up since this time, though the line was fine.
+    pub fn names_failed(&self, since: i64) -> Result<bool> {
+        self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM incidents WHERE start >= ?1 AND kind = ?2)",
+            params![since, to_json(&FaultKind::Dns)],
+            |r| r.get(0),
+        )
+    }
+
+    fn incidents_where(&self, which: &str, params: impl Params) -> Result<Vec<Incident>> {
+        let sql = format!(
+            "SELECT id, start, end, kind, segments, level, confidence, loss_pct, added_ms, hint,
+                    usage, direction, stall_ms
+             FROM incidents WHERE {which}"
+        );
+        self.list(&sql, params, |r| {
+            Ok(Incident {
+                key: r.get::<_, i64>(0)? as u64,
+                start: r.get(1)?,
+                end: r.get(2)?,
+                kind: parsed(r, 3, from_json)?,
+                segments: parsed(r, 4, from_json)?,
+                level: parsed(r, 5, from_json)?,
+                confidence: r.get(6)?,
+                loss_pct: r.get(7)?,
+                added_ms: r.get(8)?,
+                hint: parsed_if_any(r, 9)?,
+                usage: parsed_if_any(r, 10)?,
+                direction: parsed_if_any(r, 11)?,
+                stall_ms: r.get(12)?,
+            })
+        })
     }
 
     /// The newest moments at which the user felt lag, latest first.
     pub fn moments(&self, limit: u32) -> Result<Vec<Moment>> {
-        self.conn
-            .prepare("SELECT at, verdict FROM moments ORDER BY at DESC LIMIT ?1")?
-            .query_map([limit], |r| {
-                Ok(Moment {
-                    at: r.get(0)?,
-                    verdict: parsed_if_any(r, 1)?,
-                })
-            })?
-            .collect()
+        self.moments_where("true ORDER BY at DESC LIMIT ?1", [limit])
+    }
+
+    /// Oldest first.
+    pub fn moments_between(&self, from: i64, to: i64) -> Result<Vec<Moment>> {
+        self.moments_where("at >= ?1 AND at < ?2 ORDER BY at", [from, to])
+    }
+
+    fn moments_where(&self, which: &str, params: impl Params) -> Result<Vec<Moment>> {
+        let sql = format!("SELECT at, verdict FROM moments WHERE {which}");
+        self.list(&sql, params, |r| {
+            Ok(Moment {
+                at: r.get(0)?,
+                verdict: parsed_if_any(r, 1)?,
+            })
+        })
     }
 
     /// What this PC did, with the time of each look.
     pub fn loads(&self, from: i64, to: i64) -> Result<Vec<(i64, Load)>> {
-        self.conn
-            .prepare("SELECT * FROM loads WHERE ts >= ?1 AND ts < ?2 ORDER BY ts")?
-            .query_map([from, to], |r| {
-                let share = |name, amount| -> Result<Option<Share>> {
-                    let program: Option<String> = r.get(name)?;
-                    let amount: Option<f64> = r.get(amount)?;
-                    Ok(program
-                        .zip(amount)
-                        .map(|(program, amount)| Share { program, amount }))
-                };
-                let load = Load {
-                    cpu_pct: r.get("cpu_pct")?,
-                    busiest: share("busiest", "busiest_pct")?,
-                    down_kbps: r.get("down_kbps")?,
-                    up_kbps: r.get("up_kbps")?,
-                    heaviest: share("heaviest", "heaviest_kbps")?,
-                    exact: r.get("exact")?,
-                    late_ms: r.get("late_ms")?,
-                };
-                Ok((r.get("ts")?, load))
-            })?
-            .collect()
+        let sql = "SELECT * FROM loads WHERE ts >= ?1 AND ts < ?2 ORDER BY ts";
+        self.list(sql, [from, to], |r| {
+            let share = |name, amount| -> Result<Option<Share>> {
+                let program: Option<String> = r.get(name)?;
+                let amount: Option<f64> = r.get(amount)?;
+                Ok(program
+                    .zip(amount)
+                    .map(|(program, amount)| Share { program, amount }))
+            };
+            let load = Load {
+                cpu_pct: r.get("cpu_pct")?,
+                busiest: share("busiest", "busiest_pct")?,
+                down_kbps: r.get("down_kbps")?,
+                up_kbps: r.get("up_kbps")?,
+                heaviest: share("heaviest", "heaviest_kbps")?,
+                exact: r.get("exact")?,
+                late_ms: r.get("late_ms")?,
+            };
+            Ok((r.get("ts")?, load))
+        })
     }
 
     /// The newest times when the game ran, latest first. The last one may still go on.
     pub fn games(&self, limit: u32) -> Result<Vec<(i64, Option<i64>)>> {
-        self.conn
-            .prepare("SELECT start, end FROM games ORDER BY start DESC LIMIT ?1")?
-            .query_map([limit], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect()
+        self.games_where("true ORDER BY start DESC LIMIT ?1", [limit])
+    }
+
+    /// Those of which some part lies between these times, oldest first.
+    pub fn games_between(&self, from: i64, to: i64) -> Result<Vec<(i64, Option<i64>)>> {
+        let which = "start < ?2 AND ifnull(end, ?2) >= ?1 ORDER BY start";
+        self.games_where(which, [from, to])
+    }
+
+    fn games_where(&self, which: &str, params: impl Params) -> Result<Vec<(i64, Option<i64>)>> {
+        let sql = format!("SELECT start, end FROM games WHERE {which}");
+        self.list(&sql, params, |r| Ok((r.get(0)?, r.get(1)?)))
     }
 
     /// The newest stays on a game server, latest first.
     pub fn matches(&self, limit: u32) -> Result<Vec<Match>> {
-        self.conn
-            .prepare("SELECT start, end, server FROM matches ORDER BY start DESC LIMIT ?1")?
-            .query_map([limit], |r| {
-                Ok(Match {
-                    start: r.get(0)?,
-                    end: r.get(1)?,
-                    server: parsed(r, 2, |t| t.parse().ok())?,
-                })
-            })?
-            .collect()
+        self.matches_where("true ORDER BY start DESC LIMIT ?1", [limit])
+    }
+
+    /// Those of which some part lies between these times, oldest first.
+    pub fn matches_between(&self, from: i64, to: i64) -> Result<Vec<Match>> {
+        self.matches_where("start < ?2 AND end >= ?1 ORDER BY start", [from, to])
+    }
+
+    fn matches_where(&self, which: &str, params: impl Params) -> Result<Vec<Match>> {
+        let sql = format!("SELECT start, end, server FROM matches WHERE {which}");
+        self.list(&sql, params, |r| {
+            Ok(Match {
+                start: r.get(0)?,
+                end: r.get(1)?,
+                server: parsed(r, 2, |t| t.parse().ok())?,
+            })
+        })
     }
 
     /// What the game and its server did in each second, with the time at which it began.
     pub fn traffic(&self, from: i64, to: i64) -> Result<Vec<Second>> {
-        self.conn
-            .prepare("SELECT * FROM traffic WHERE ts >= ?1 AND ts < ?2 ORDER BY ts")?
-            .query_map([from, to], |r| {
-                Ok(Second {
-                    at: r.get("ts")?,
-                    received: r.get("received")?,
-                    sent: r.get("sent")?,
-                    receive_gap_ms: r.get("receive_gap_ms")?,
-                    send_gap_ms: r.get("send_gap_ms")?,
-                })
-            })?
-            .collect()
+        let sql = "SELECT * FROM traffic WHERE ts >= ?1 AND ts < ?2 ORDER BY ts";
+        self.list(sql, [from, to], |r| {
+            Ok(Second {
+                at: r.get("ts")?,
+                received: r.get("received")?,
+                sent: r.get("sent")?,
+                receive_gap_ms: r.get("receive_gap_ms")?,
+                send_gap_ms: r.get("send_gap_ms")?,
+            })
+        })
     }
 
     /// The newest gaps, latest first.
     pub fn gaps(&self, limit: u32) -> Result<Vec<Gap>> {
-        self.conn
-            .prepare("SELECT start, end, reason FROM gaps ORDER BY end DESC LIMIT ?1")?
-            .query_map([limit], |r| {
-                Ok(Gap {
-                    start: r.get(0)?,
-                    end: r.get(1)?,
-                    reason: parsed(r, 2, GapReason::parse)?,
-                })
-            })?
-            .collect()
+        self.gaps_where("true ORDER BY end DESC LIMIT ?1", [limit])
+    }
+
+    /// Those of which some part lies between these times, oldest first.
+    pub fn gaps_between(&self, from: i64, to: i64) -> Result<Vec<Gap>> {
+        self.gaps_where("start < ?2 AND end >= ?1 ORDER BY start", [from, to])
+    }
+
+    fn gaps_where(&self, which: &str, params: impl Params) -> Result<Vec<Gap>> {
+        let sql = format!("SELECT start, end, reason FROM gaps WHERE {which}");
+        self.list(&sql, params, |r| {
+            Ok(Gap {
+                start: r.get(0)?,
+                end: r.get(1)?,
+                reason: parsed(r, 2, GapReason::parse)?,
+            })
+        })
     }
 }
 

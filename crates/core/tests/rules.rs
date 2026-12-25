@@ -333,6 +333,41 @@ fn pings_that_get_blocked_later_are_told_apart_from_an_outage() {
 }
 
 #[test]
+fn pings_that_get_through_again_do_not_become_a_fault_afterwards() {
+    for seconds in [20.0, 45.0, 90.0, 600.0] {
+        let mut world = after(Fault::PingsBlocked, seconds);
+        assert_eq!(world.engine.snapshot().state, State::PingBlocked);
+        world.net.faults.clear();
+        world.net.stray_loss = 0.0;
+        for _ in 0..240 {
+            world.run(0.25);
+            let snapshot = world.engine.snapshot();
+            assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+            assert!(snapshot.finding.is_none(), "{snapshot:#?}");
+        }
+        let snapshot = world.engine.snapshot();
+        assert_eq!(snapshot.state, State::Healthy);
+        // Nor do they count in the numbers.
+        for station in &snapshot.stations {
+            assert_eq!(station.figures.lost, 0, "{station:#?}");
+        }
+    }
+}
+
+#[test]
+fn an_outage_while_pings_are_blocked_begins_when_the_web_stops() {
+    let mut world = after(Fault::PingsBlocked, 120.0);
+    let cut = world.now.wall;
+    world.net.faults.push(Fault::Cut(Segment::Provider));
+    world.run(60.0);
+    let incident = only_incident(&world);
+    assert_eq!(incident.kind, FaultKind::Outage);
+    // The web is only asked now and then.
+    let late = incident.start - cut;
+    assert!((-31_000..1_000).contains(&late), "{late}: {incident:#?}");
+}
+
+#[test]
 fn a_loose_cable_is_not_mistaken_for_blocked_pings() {
     // The line comes back for a moment: enough for a web page, too short for most pings.
     let mut slipped_through = 0;

@@ -220,3 +220,37 @@ fn a_download_shows_up_with_its_program() {
     let loads = monitor.query(|store| store.loads(0, i64::MAX).unwrap());
     assert!(!loads.unwrap().is_empty());
 }
+
+#[test]
+fn long_questions_are_answered_beside_the_measurements() {
+    let folder = Folder::new("beside");
+    let (monitor, _network) = start(&folder);
+    let status = wait_for(&monitor, 15, |s| s.snapshot.state == State::Healthy);
+    let id = status.snapshot.stations[0].target.id;
+    let before = monitor
+        .read(move |store| {
+            std::thread::sleep(Duration::from_millis(1_500));
+            assert!(store.set_setting("written", "by the reader").is_err());
+            store.samples(0, i64::MAX).unwrap()
+        })
+        .unwrap();
+    assert!(before.iter().any(|s| s.target == id));
+    // Nobody waited for it, and nothing was missed.
+    let status = monitor.status().unwrap();
+    assert_eq!(status.snapshot.state, State::Healthy);
+    let gaps = monitor.query(|store| store.gaps(10).unwrap()).unwrap();
+    assert!(gaps.is_empty(), "{gaps:?}");
+    let recent = before.iter().map(|s| s.ts).max().unwrap();
+    let after = monitor.read(move |store| store.samples(recent, i64::MAX).unwrap());
+    assert!(after.unwrap().len() > 3);
+}
+
+#[test]
+fn what_is_only_in_memory_can_be_asked_too() {
+    let monitor = Monitor::start(Storage::Memory(Vec::new()), |events| {
+        Pretend::new(2, events)
+    });
+    wait_for(&monitor, 15, |s| s.snapshot.state == State::Healthy);
+    let samples = monitor.read(|store| store.samples(0, i64::MAX).unwrap());
+    assert!(!samples.unwrap().is_empty());
+}

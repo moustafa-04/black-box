@@ -4,7 +4,7 @@
 //! The engine does no I/O and never reads a clock. The caller passes the time in and carries out
 //! the returned effects, so tests can push days of traffic through it in seconds.
 
-use crate::baseline::Baseline;
+use crate::baseline::{self, Baseline};
 use crate::diagnosis::{self, FaultKind, Finding, Hint, Level, Note, Segment};
 use crate::incident::{self, Change, Incident, Tracker};
 use crate::model::*;
@@ -295,6 +295,8 @@ struct Web {
     answer: Option<(i64, bool)>,
     /// The last two checks agree.
     confirmed: bool,
+    /// The last time that it worked.
+    worked_at: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -312,6 +314,8 @@ pub struct Engine {
     next_minute: i64,
     dns: Dns,
     web: Web,
+    /// The first ping that got lost because pings are blocked, while they are.
+    blocked_since: Option<i64>,
     link: LinkInfo,
     link_down_since: Option<i64>,
     path_faults: Tracker,
@@ -356,6 +360,7 @@ impl Engine {
             next_minute: now.mono + 60_000,
             dns: Dns::default(),
             web: Web::default(),
+            blocked_since: None,
             link: LinkInfo::default(),
             link_down_since: None,
             path_faults: Tracker::new(0),
@@ -522,6 +527,9 @@ impl Engine {
         self.web.confirmed = self.web.answer.is_some_and(|(_, before)| before == worked);
         if !self.web.confirmed {
             self.web.answer = Some((now.mono, worked));
+        }
+        if worked {
+            self.web.worked_at = Some(now.mono);
         }
     }
 
@@ -736,6 +744,7 @@ impl Engine {
             ..Dns::default()
         };
         self.web = Web::default();
+        self.blocked_since = None;
         self.phase = Phase::Waking {
             until: now.mono + WAKE_LIMIT_MS,
             gap,
@@ -912,7 +921,9 @@ impl Engine {
         if probe.sent.mono < self.live_since {
             return;
         }
-        let margin = self.late_margin_us();
+        let outside = self.stations.iter();
+        let outside = outside.filter(|s| s.target.role == Role::Internet);
+        let margin = baseline::late_margin_us(outside.filter_map(|s| s.baseline.value()));
         let Some(i) = self
             .stations
             .iter()
@@ -986,17 +997,6 @@ impl Engine {
             outcome,
             large: probe.large,
         })));
-    }
-
-    /// How far above its usual latency a reply must be to count as late. It is the same for
-    /// every target, because a delay on one link adds the same time to everything behind it.
-    fn late_margin_us(&self) -> u32 {
-        self.stations
-            .iter()
-            .filter(|s| s.target.role == Role::Internet)
-            .filter_map(|s| s.baseline.value())
-            .min()
-            .map_or(20_000, |b| (b / 4).clamp(20_000, 50_000))
     }
 
     fn dns_due(&mut self, now: Now, out: &mut Vec<Effect>) {
@@ -1104,8 +1104,21 @@ impl Engine {
                     && matches!(self.web.answer, Some((at, true)) if at > f.first_bad && horizon > at)
             }
         };
+        let silent_since = silence.map(|f| f.first_bad);
+        match (blocked, self.blocked_since) {
+            (true, None) => self.blocked_since = silent_since,
+            (false, Some(since)) => {
+                // They get through again, or now the line is dead as well. What was lost before
+                // that says nothing about the line.
+                let until = self.web.worked_at.filter(|_| silent_since.is_some());
+                self.forget_lost(since, until.unwrap_or(horizon));
+                self.blocked_since = None;
+                return self.evaluate(now, out);
+            }
+            _ => {}
+        }
         let web_failed = matches!(self.web.answer, Some((_, false)));
-        let undecided = silence.is_some() && !heard && !blocked && !web_failed;
+        let undecided = silent_since.is_some() && !heard && !blocked && !web_failed;
         if blocked || undecided {
             active = None;
         }
@@ -1305,6 +1318,12 @@ impl Engine {
         for s in &mut self.stations {
             let stopped = sends && s.target.role == Role::Game && s.lost_in_row >= SILENT_AFTER;
             s.silent |= stopped || (s.target.role.is_chain() && s.ignored >= SILENT_AFTER);
+        }
+    }
+
+    fn forget_lost(&mut self, from: i64, to: i64) {
+        for s in &mut self.stations {
+            s.window.forget_lost(from, to);
         }
     }
 

@@ -12,6 +12,7 @@ use crate::pc::{Counters, Load, Program, GAME as GAME_PROGRAM};
 use crate::route::Echo;
 use crate::runner::{Events, Listening, Platform, Report};
 use crate::schedule::LARGE_PAYLOAD;
+use crate::store::Store;
 use crate::stream::{Packet, Second};
 use crate::window::Shows;
 use std::cmp::Reverse;
@@ -367,6 +368,7 @@ pub struct World {
     pub moments: BTreeMap<i64, Moment>,
     /// What the PC does all the time. The engine hears of it once a second.
     pub load: Option<Load>,
+    pub loads: Vec<(i64, Load)>,
     next_load: i64,
     talk: Option<Talk>,
     next_report: i64,
@@ -402,6 +404,7 @@ impl World {
             incidents: BTreeMap::new(),
             moments: BTreeMap::new(),
             load: None,
+            loads: Vec::new(),
             next_load: now.mono,
             talk: None,
             next_report: i64::MAX,
@@ -421,6 +424,27 @@ impl World {
             let effects = self.engine.end_game(self.now);
             self.apply(effects);
         }
+    }
+
+    /// Writes everything that has been recorded so far into a database.
+    pub fn save(&self, store: &mut Store) -> crate::store::Result<()> {
+        let samples = self.samples.iter().map(|s| Record::Sample(*s));
+        let gaps = self.gaps.iter().map(|g| Record::Gap(*g));
+        let incidents = self.incidents.values().cloned();
+        let incidents = incidents.map(|i| Record::Incident(Change::Write(i)));
+        let moments = self.moments.values().cloned();
+        let moments = moments.map(|m| Record::Moment(Box::new(m)));
+        let loads = self
+            .loads
+            .iter()
+            .map(|(at, l)| Record::Load(*at, l.clone()));
+        let traffic = self.traffic.iter().map(|s| Record::Traffic(s.at, *s));
+        let matches = self.matches.values().map(|m| Record::Match(*m));
+        let records = samples.chain(gaps).chain(incidents).chain(moments);
+        for record in records.chain(loads).chain(traffic).chain(matches) {
+            store.apply(Effect::Store(record));
+        }
+        store.flush(self.now.wall)
     }
 
     /// What becomes of an approach to the game server.
@@ -552,8 +576,10 @@ impl World {
                 Effect::Store(Record::Moment(moment)) => {
                     self.moments.insert(moment.at, *moment);
                 }
-                Effect::Store(Record::Load(..)) => {}
-                Effect::Store(Record::Traffic(_, second)) => self.traffic.push(second),
+                Effect::Store(Record::Load(at, load)) => self.loads.push((at, load)),
+                Effect::Store(Record::Traffic(at, second)) => {
+                    self.traffic.push(Second { at, ..second });
+                }
                 Effect::Store(Record::Match(game)) => {
                     self.matches.insert(game.start, game);
                 }
