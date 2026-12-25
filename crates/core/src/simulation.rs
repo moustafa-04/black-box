@@ -471,11 +471,14 @@ mod tests {
     #[test]
     fn what_this_pc_does_is_part_of_the_show() {
         let simulation = Simulation::start(&targets(false, true));
+        // It makes up a day first, which takes a while on a busy machine.
+        let begun = (0..30).any(|_| simulation.monitor().status().is_some());
+        assert!(begun);
         let details = |scenario, wanted: &str| {
             simulation.play(scenario);
             let end = Instant::now() + Duration::from_secs(25);
             loop {
-                let status = simulation.monitor().status().unwrap();
+                let status = simulation.monitor().status().expect("it answers");
                 assert!(status.game.is_some() || Instant::now() < end);
                 if status.headline.details.iter().any(|d| d.contains(wanted)) {
                     return;

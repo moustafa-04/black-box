@@ -111,6 +111,8 @@ pub struct Network {
     pub stray_loss: f64,
     /// How long it takes to look at one hop of the route.
     pub hop_takes: Duration,
+    /// How far away the nearer one of the public servers is.
+    pub nearest_ms: f64,
 }
 
 /// How far along the path a link or a target is.
@@ -121,18 +123,6 @@ fn depth(segment: Segment) -> u8 {
         Segment::MiddleProvider => 2,
         Segment::Provider => 3,
         Segment::Game | Segment::Dns => 4,
-    }
-}
-
-/// The round trip in the pretend network when nothing gets in its way.
-fn fastest_ms(role: Role, address: Ipv4Addr) -> f64 {
-    match (role, address) {
-        (Role::Router, _) => 0.5,
-        (Role::Middle, _) => 0.8,
-        (Role::Provider, _) => 1.6,
-        (Role::Game, _) => 65.0,
-        (_, SERVER_B) => 48.0,
-        _ => 40.0,
     }
 }
 
@@ -160,12 +150,25 @@ impl Network {
             passed: 0,
             stray_loss: 0.0005,
             hop_takes: Duration::ZERO,
+            nearest_ms: 40.0,
+        }
+    }
+
+    /// The round trip when nothing gets in its way.
+    fn fastest_ms(&self, role: Role, address: Ipv4Addr) -> f64 {
+        match (role, address) {
+            (Role::Router, _) => 0.5,
+            (Role::Middle, _) => 0.8,
+            (Role::Provider, _) => 1.6,
+            (Role::Game, _) => 65.0,
+            (_, SERVER_B) => 48.0,
+            _ => self.nearest_ms,
         }
     }
 
     /// Round-trip time in microseconds, or `None` when the packet is lost.
     pub fn ping(&mut self, role: Role, address: Ipv4Addr, large: bool) -> Option<u32> {
-        let base = fastest_ms(role, address);
+        let base = self.fastest_ms(role, address);
         let mut ms = base + self.rng.exponential(wavers_ms(base));
         let mut lost = self.rng.unit() < self.stray_loss;
         for fault in self.faults.clone() {

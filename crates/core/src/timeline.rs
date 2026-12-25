@@ -9,6 +9,7 @@ use crate::stats;
 use crate::store::{Result, Store, DAY_MS};
 use crate::text_ar;
 use serde::Serialize;
+use std::collections::HashMap;
 
 const MINUTE_MS: i64 = 60_000;
 /// Steps of a minute or more are put together from the summaries of the minutes.
@@ -28,8 +29,8 @@ const HOLE_MS: i64 = 15_000;
 /// If nothing at all comes back for so long, and it was no fault, then pings were blocked.
 const BLOCKED_MS: i64 = 60_000;
 
-/// One step of the time. Of the public servers, the better one counts, because trouble that only
-/// one of them has is not a fault of the line.
+/// One step of the time. The reply times are those of the nearest public server. Of the losses,
+/// the least count, because trouble that only one server has is not a fault of the line.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Point {
     /// When the step begins.
@@ -142,7 +143,8 @@ pub fn read(store: &Store, from: i64, to: i64, wanted: i64, now: i64) -> Result<
         ceil(to, step).max(floor(from, step) + step),
     );
     let outside = outside(store)?;
-    let points = points(store, &outside, from, to, step)?;
+    let usual = usual(store, &outside, to)?;
+    let points = points(store, &outside, &usual, from, to, step)?;
     let faults = store.incidents_between(from, to)?;
     let middle = store.targets()?.iter().any(|t| t.role == Role::Middle);
     let period = |(start, end)| Period { start, end };
@@ -153,7 +155,7 @@ pub fn read(store: &Store, from: i64, to: i64, wanted: i64, now: i64) -> Result<
         from,
         to,
         step_ms: step,
-        usual_ms: usual(store, &outside, to)?,
+        usual_ms: usual.values().min().copied().map(to_ms),
         rows: rows(middle, store.names_failed(now - 7 * DAY_MS)?),
         // Two steps are about as many points on the screen.
         spans: spans(&faults, middle, 2 * step),
@@ -215,16 +217,37 @@ struct Tally {
 }
 
 impl Tally {
+    fn close(mut self) -> Part {
+        let high = self.high.max(stats::percentile(&mut self.replies, 0.95));
+        let worst = self.worst.max(self.replies.iter().max().copied());
+        self.medians.extend(stats::median(&mut self.replies));
+        Part {
+            ms: stats::median(&mut self.medians),
+            high,
+            worst,
+            sent: self.sent,
+            lost: self.lost,
+        }
+    }
+}
+
+/// The same when the step is over. The times are in microseconds.
+#[derive(Debug, Clone, Copy)]
+struct Part {
+    ms: Option<u32>,
+    high: Option<u32>,
+    worst: Option<u32>,
+    sent: u32,
+    lost: u32,
+}
+
+impl Part {
     fn share_lost(&self) -> f64 {
         f64::from(self.lost) / f64::from(self.sent.max(1))
     }
-
-    fn close(&mut self) {
-        self.high = self.high.max(stats::percentile(&mut self.replies, 0.95));
-        self.worst = self.worst.max(self.replies.iter().max().copied());
-        self.medians.extend(stats::median(&mut self.replies));
-    }
 }
+
+type Parts = Vec<(TargetId, Part)>;
 
 /// Puts together what comes in the order of the times.
 #[derive(Debug)]
@@ -235,7 +258,7 @@ struct Steps {
     tallies: Vec<(TargetId, Tally)>,
     /// The latest step in which each target was asked.
     asked: Vec<(TargetId, i64)>,
-    points: Vec<Point>,
+    done: Vec<(i64, Parts)>,
 }
 
 impl Steps {
@@ -262,36 +285,83 @@ impl Steps {
         let all_asked = self.asked.is_empty();
         let now = self.tallies.iter().map(|t| (t.0, self.at));
         self.asked.extend(now);
-        let mut tallies: Vec<Tally> = self.tallies.drain(..).map(|t| t.1).collect();
-        for tally in &mut tallies {
-            tally.close();
-        }
-        let least = |of: fn(&mut Tally) -> Option<u32>, tallies: &mut [Tally]| {
-            tallies.iter_mut().filter_map(of).min().map(to_ms)
-        };
-        let ms = least(|t| stats::median(&mut t.medians), &mut tallies);
-        let high_ms = least(|t| t.high, &mut tallies);
-        let worst_ms = least(|t| t.worst, &mut tallies);
-        let best = tallies
-            .iter()
-            .min_by(|a, b| a.share_lost().total_cmp(&b.share_lost()));
+        let parts: Parts = self
+            .tallies
+            .drain(..)
+            .map(|(t, y)| (t, y.close()))
+            .collect();
         // Another one might have answered, had it been asked.
-        if let Some(best) = best.filter(|b| b.lost < b.sent || all_asked) {
-            self.points.push(Point {
-                at: self.at,
-                ms,
-                high_ms,
-                worst_ms,
-                sent: best.sent,
-                lost: best.lost,
-            });
+        let answered = parts.iter().any(|(_, part)| part.lost < part.sent);
+        if answered || (all_asked && !parts.is_empty()) {
+            self.done.push((self.at, parts));
         }
     }
+}
+
+/// One line from what several public servers answered. They are not equally far away, so the line
+/// is about the nearest one. It would jump if another one took its place whenever it has no turn.
+fn nearest(done: &[(i64, Parts)], usual: &HashMap<TargetId, u32>) -> Vec<Point> {
+    /// So long without a reply is nothing special: the page draws the line through.
+    const PAUSE_MS: i64 = 10_000;
+    let mut usual = usual.clone();
+    let mut medians: HashMap<TargetId, Vec<u32>> = HashMap::new();
+    for (target, part) in done.iter().flat_map(|(_, parts)| parts) {
+        if !usual.contains_key(target) {
+            medians.entry(*target).or_default().extend(part.ms);
+        }
+    }
+    // In the first minutes, nothing else is known.
+    let early = medians.into_iter();
+    usual.extend(early.filter_map(|(target, mut ms)| Some((target, stats::median(&mut ms)?))));
+    let near = usual.iter().min_by_key(|(target, ms)| (**ms, **target));
+
+    let answers = |parts: &Parts| {
+        let own = parts
+            .iter()
+            .find(|(target, _)| Some(target) == near.map(|n| n.0));
+        own.is_some_and(|(_, part)| part.ms.is_some())
+    };
+    let replied: Vec<bool> = done.iter().map(|(_, parts)| answers(parts)).collect();
+    let soon = |index: usize| {
+        let (at, near_by) = (done[index].0, |i: &usize| replied[*i]);
+        let close = |i: &usize| (done[*i].0 - at).abs() < PAUSE_MS;
+        let before = (0..index).rev().take_while(close).any(|i| near_by(&i));
+        before
+            || (index + 1..done.len())
+                .take_while(close)
+                .any(|i| near_by(&i))
+    };
+
+    let point = |(index, (at, parts)): (usize, &(i64, Parts))| {
+        let least = |of: fn(&Part) -> Option<u32>| match replied[index] {
+            true => parts.iter().filter_map(|(_, part)| of(part)).min(),
+            false if soon(index) => None,
+            // How much longer than usual the others took tells how long this one would have.
+            false => {
+                let later = |(target, part): &(TargetId, Part)| {
+                    Some(of(part)?.saturating_sub(*usual.get(target)?))
+                };
+                Some(near?.1 + parts.iter().filter_map(later).min()?)
+            }
+        };
+        let shares = parts.iter().map(|(_, part)| part);
+        let best = shares.min_by(|a, b| a.share_lost().total_cmp(&b.share_lost()))?;
+        Some(Point {
+            at: *at,
+            ms: least(|p| p.ms).map(to_ms),
+            high_ms: least(|p| p.high).map(to_ms),
+            worst_ms: least(|p| p.worst).map(to_ms),
+            sent: best.sent,
+            lost: best.lost,
+        })
+    };
+    done.iter().enumerate().filter_map(point).collect()
 }
 
 fn points(
     store: &Store,
     targets: &[TargetId],
+    usual: &HashMap<TargetId, u32>,
     from: i64,
     to: i64,
     length: i64,
@@ -301,7 +371,7 @@ fn points(
         at: i64::MIN,
         tallies: Vec::new(),
         asked: Vec::new(),
-        points: Vec::new(),
+        done: Vec::new(),
     };
     let mut rest = from;
     if length >= MINUTE_MS {
@@ -329,17 +399,17 @@ fn points(
         }
     })?;
     steps.close();
-    Ok(steps.points)
+    Ok(nearest(&steps.done, usual))
 }
 
-/// How long a ping to the internet usually took on the day before `to`.
-fn usual(store: &Store, targets: &[TargetId], to: i64) -> Result<Option<f64>> {
-    let mut best = None;
+/// How long a ping to each of them usually took on the day before `to`.
+fn usual(store: &Store, targets: &[TargetId], to: i64) -> Result<HashMap<TargetId, u32>> {
+    let mut found = HashMap::new();
     for target in targets {
         let mut medians = store.medians(*target, to - DAY_MS, to)?;
-        best = best.into_iter().chain(baseline::usual(&mut medians)).min();
+        found.extend(baseline::usual(&mut medians).map(|us| (*target, us)));
     }
-    Ok(best.map(to_ms))
+    Ok(found)
 }
 
 // ---- faults -----------------------------------------------------------------------------------

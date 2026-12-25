@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { api, type About, type EventRow, type Status } from './lib/api';
+  import { api, type About, type EventRow, type Review, type Status } from './lib/api';
   import Closing from './lib/Closing.svelte';
   import Confidence from './lib/Confidence.svelte';
   import Events from './lib/Events.svelte';
   import Felt from './lib/Felt.svelte';
   import { clock, duration } from './lib/format';
   import Mark from './lib/Mark.svelte';
+  import Match from './lib/Match.svelte';
   import Path from './lib/Path.svelte';
   import RouteSetup from './lib/RouteSetup.svelte';
   import Search from './lib/Search.svelte';
@@ -14,17 +15,21 @@
   import Settings from './lib/Settings.svelte';
   import Simulation from './lib/Simulation.svelte';
   import Targets from './lib/Targets.svelte';
+  import Timeline from './lib/Timeline.svelte';
   import Verdict from './lib/Verdict.svelte';
 
   let status = $state<Status | null>(null);
   let about = $state<About | null>(null);
   let rows = $state<EventRow[]>([]);
+  let reviews = $state.raw<Review[]>([]);
   let missed = $state(0);
   let editing = $state(false);
   /** The user wants to confirm the route another time. */
   let postponed = $state(false);
   let closing: Closing;
   let service: Service;
+  let timeline: Timeline | undefined = $state();
+  let match: Match | undefined = $state();
 
   /** Changes only when another route is found, not with every new measurement. */
   const routeKey = $derived(status?.route?.hops.map((h) => h.address).join());
@@ -62,12 +67,14 @@
       if (!next) return;
       const changed =
         next.headline.title !== status?.headline.title || next.moment?.at !== status?.moment?.at;
+      const played = playing(next) !== playing(status) || next.moment?.at !== status?.moment?.at;
       if (next.simulation?.scenario !== status?.simulation?.scenario) {
         editing = postponed = false;
       }
       status = next;
       // Otherwise the list would contradict the headline until its next turn.
       if (changed) await refreshEvents();
+      if (played || !reviewed) await refreshReviews();
     } catch {
       missed += 1;
     }
@@ -75,6 +82,41 @@
 
   async function refreshEvents() {
     rows = await api.events().catch(() => rows);
+  }
+
+  /** What runs: a simulation, the game, and a match. */
+  const playing = (s: Status | null) =>
+    [s?.simulation === null, s?.game?.since, s?.server?.address].join();
+  let reviewed = false;
+
+  async function refreshReviews() {
+    const found = await api.reviews().catch(() => null);
+    reviewed = found !== null;
+    if (found) reviews = found;
+  }
+
+  const MINUTE = 60_000;
+
+  /** The start of the last match whose review was asked for. */
+  let seen = $state(0);
+  /** What was just played. */
+  const ended = $derived.by(() => {
+    const last = reviews[0];
+    if (!last || last.end === null || last.start === seen || !status) return null;
+    return status.at - last.end < 20 * MINUTE ? last : null;
+  });
+
+  /** Shows something that has happened in the timeline, with some time around it. */
+  function openEvent({ start, end }: EventRow) {
+    const long = (end ?? status!.at) - start;
+    const around = Math.max(5 * MINUTE - long / 2, long * 0.75);
+    timeline?.open(start, { from: start - around, to: start + long + around });
+  }
+
+  function openLag(at: number, match: Review) {
+    const end = match.end ?? status!.at;
+    const around = (end - match.start) / 20;
+    timeline?.open(at, { from: match.start - around, to: end + around });
   }
 
   async function editRoute() {
@@ -97,14 +139,17 @@
     const unlessHidden = (work: () => void) => () => document.hidden || work();
     const fast = setInterval(unlessHidden(refresh), 1000);
     const slow = setInterval(unlessHidden(refreshEvents), 5000);
+    const slower = setInterval(unlessHidden(refreshReviews), 30_000);
     const back = unlessHidden(() => {
       refresh();
       refreshEvents();
+      refreshReviews();
     });
     document.addEventListener('visibilitychange', back);
     return () => {
       clearInterval(fast);
       clearInterval(slow);
+      clearInterval(slower);
       document.removeEventListener('visibilitychange', back);
       explaining.then((stop) => stop());
     };
@@ -228,12 +273,32 @@
           <button type="button" onclick={() => service.show()}>{unheard[1]}</button>
         </p>
       {/if}
+      {#if ended}
+        <p class="aside">
+          <span>
+            {ended.whole_session ? 'انتهى اللعب' : 'انتهت المباراة'}:
+            <b>{ended.conclusion}</b>
+          </span>
+          <button type="button" onclick={() => ((seen = ended.start), match?.show())}>
+            التحليل
+          </button>
+        </p>
+      {/if}
     {/if}
   </div>
 
   {#if status && !setup && !lost}
     <div class="more">
-      <Events {rows} now={status.at} />
+      {#key status.simulation === null}
+        <Timeline
+          bind:this={timeline}
+          now={status.at}
+          revision={status.simulation?.scenario}
+          flagKey={status.play.key}
+        />
+      {/key}
+      <Match bind:this={match} {reviews} now={status.at} onopen={openLag} />
+      <Events {rows} now={status.at} onopen={openEvent} />
       <Targets {status} />
     </div>
   {/if}
@@ -256,7 +321,7 @@
   }
   .more {
     display: grid;
-    gap: 1.5rem;
+    gap: 2.25rem;
     padding: 1.5rem var(--side) 2.5rem;
     border-block-start: 1px solid var(--line);
   }

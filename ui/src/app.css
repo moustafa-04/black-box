@@ -12,6 +12,8 @@
   /** Text on a filled spot of one of these colors. */
   --ink: #14090a;
   --alarm: #201211;
+  /** The reply time in a chart. */
+  --ping: #338ced;
   font-family: 'IBM Plex Sans Arabic', 'Segoe UI', sans-serif;
   font-size: 16px;
   font-variant-numeric: tabular-nums;

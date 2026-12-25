@@ -17,6 +17,16 @@ fn route_with_names() -> Vec<Target> {
     route
 }
 
+/// A simulation that has begun. It makes up a day first, which takes a while on a busy machine.
+fn start(route: &[Target]) -> Simulation {
+    let simulation = Simulation::start(route);
+    let end = Instant::now() + Duration::from_secs(60);
+    while simulation.monitor().status().is_none() {
+        assert!(Instant::now() < end, "it never began");
+    }
+    simulation
+}
+
 /// Keeps the show going until something is true, as the shell does.
 #[track_caller]
 fn wait_for(simulation: &Simulation, seconds: u64, what: impl Fn(&Status) -> bool) -> Status {
@@ -51,7 +61,7 @@ fn says(title: &str) -> impl Fn(&Status) -> bool + '_ {
 
 #[test]
 fn a_fault_shows_up_under_the_real_names_and_goes_away() {
-    let simulation = Simulation::start(&route_with_names());
+    let simulation = start(&route_with_names());
     let status = wait_for(&simulation, 5, says("ممتاز"));
     assert!(status.route_confirmed);
     assert_eq!(status.legs[0].name, "راوتر الصالة");
@@ -82,7 +92,7 @@ fn a_fault_shows_up_under_the_real_names_and_goes_away() {
 #[test]
 fn a_slow_line_stays_as_slow_as_it_is() {
     let begun = now();
-    let simulation = Simulation::start(&[]);
+    let simulation = start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::ProviderSlow);
     wait_for(&simulation, 5, says("المشكلة من المزوّد"));
@@ -108,7 +118,7 @@ fn a_slow_line_stays_as_slow_as_it_is() {
 #[test]
 fn one_fault_right_after_another_is_a_new_one() {
     let begun = now();
-    let simulation = Simulation::start(&[]);
+    let simulation = start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::CableBusy);
     wait_for(&simulation, 5, says("المشكلة من الكبل أو الراوتر الوسيط"));
@@ -125,7 +135,7 @@ fn one_fault_right_after_another_is_a_new_one() {
 
 #[test]
 fn a_failing_name_service_is_not_waited_for() {
-    let simulation = Simulation::start(&[]);
+    let simulation = start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::NamesFail);
     let wanted = "المواقع لا تفتح، والمشكلة من الـDNS";
@@ -137,7 +147,7 @@ fn a_failing_name_service_is_not_waited_for() {
 #[test]
 fn sleep_leaves_a_gap_and_no_outage() {
     let begun = now();
-    let simulation = Simulation::start(&[]);
+    let simulation = start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::Sleep);
     wait_for(&simulation, 2, says("لا توجد بيانات بعد"));
@@ -155,7 +165,7 @@ fn sleep_leaves_a_gap_and_no_outage() {
 
 #[test]
 fn a_fault_can_be_chosen_while_the_computer_sleeps() {
-    let simulation = Simulation::start(&[]);
+    let simulation = start(&[]);
     wait_for(&simulation, 5, says("ممتاز"));
     simulation.play(Scenario::Sleep);
     wait_for(&simulation, 2, says("لا توجد بيانات بعد"));
@@ -165,7 +175,7 @@ fn a_fault_can_be_chosen_while_the_computer_sleeps() {
 
 #[test]
 fn the_first_run_can_be_seen_again() {
-    let simulation = Simulation::start(&route_with_names());
+    let simulation = start(&route_with_names());
     simulation.play(Scenario::FirstRun);
     let status = wait_for(&simulation, 3, |s| s.tracing);
     assert!(!status.route_confirmed && status.route.is_none());
@@ -183,14 +193,14 @@ fn the_first_run_can_be_seen_again() {
 
 #[test]
 fn an_unclear_place_is_admitted() {
-    let simulation = Simulation::start(&[]);
+    let simulation = start(&[]);
     simulation.play(Scenario::UnclearPlace);
     wait_for(&simulation, 20, says("توجد مشكلة، ومكانها غير مؤكد"));
 }
 
 #[test]
 fn the_tour_goes_on_by_itself() {
-    let simulation = Simulation::start(&[]);
+    let simulation = start(&[]);
     simulation.set_tour(true);
     assert!(simulation.view().tour);
     let mut now = Instant::now();

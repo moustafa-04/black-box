@@ -5,7 +5,7 @@ use blackbox_core::look::{look, Look};
 use blackbox_core::model::{GapReason, Role, Target};
 use blackbox_core::pc::{Load, Share};
 use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World, GAME, SERVER_A};
+use blackbox_core::sim::{targets, Fault, World, GAME, SERVER_A, SERVER_B};
 use blackbox_core::store::{Store, DAY_MS, KEEP_RAW_MS};
 use blackbox_core::text_ar::{self, Tone};
 use blackbox_core::timeline::{self, Absence, Lane, Timeline};
@@ -51,7 +51,28 @@ impl Home {
 }
 
 fn usual() -> Home {
-    Home::new(targets(false, true))
+    let mut targets = targets(false, true);
+    for target in &mut targets {
+        match target.address {
+            SERVER_A => target.name = "Cloudflare".to_owned(),
+            SERVER_B => target.name = "Google".to_owned(),
+            _ => {}
+        }
+    }
+    Home::new(targets)
+}
+
+/// A line like many: the nearest public server stands next door, the other one far away.
+fn next_door() -> Home {
+    let mut home = usual();
+    home.world.net.nearest_ms = 5.0;
+    home
+}
+
+/// Everything the line shows between two times.
+fn line(timeline: &Timeline, from: i64, to: i64) -> Vec<f64> {
+    let within = timeline.points.iter().filter(|p| p.at >= from && p.at < to);
+    within.filter_map(|p| p.ms).collect()
 }
 
 fn lanes(timeline: &Timeline) -> Vec<&[Lane]> {
@@ -71,18 +92,75 @@ fn a_quiet_time_is_a_calm_line() {
         shown.spans.is_empty() && shown.voids.is_empty(),
         "{shown:#?}"
     );
+    let mut without = 0;
     for point in &shown.points {
-        // The faster one of the two public servers.
-        let ms = point.ms.unwrap();
+        assert_eq!(point.lost, 0);
+        // A long packet says nothing about the usual ones.
+        let Some(ms) = point.ms else {
+            without += 1;
+            continue;
+        };
         assert!((40.0..80.0).contains(&ms), "{point:?}");
         assert!(point.high_ms.unwrap() >= ms && point.worst_ms >= point.high_ms);
-        assert_eq!(point.lost, 0);
     }
+    assert!(without * 4 <= shown.points.len(), "{without}");
     let usual = shown.usual_ms.unwrap();
     assert!((40.0..42.0).contains(&usual), "{usual}");
     let rows: Vec<Lane> = shown.rows.iter().map(|r| r.lane).collect();
     use Lane::{Game, Pc, PcRouter, Provider, RouterProvider};
     assert_eq!(rows, [Pc, PcRouter, RouterProvider, Provider, Game]);
+}
+
+#[test]
+fn the_line_does_not_jump_between_the_public_servers() {
+    // In the first minute, nobody knows yet what is usual.
+    for seconds in [50.0, 900.0] {
+        let mut home = next_door();
+        home.world.net.stray_loss = 0.03;
+        home.world.run(seconds);
+        home.save();
+        for step in [1, 2, 5, 10, 60].map(|s| s * SECOND) {
+            let shown = home.all(step);
+            let line = line(&shown, i64::MIN, i64::MAX);
+            assert!(line.len() * 3 >= shown.points.len() * 2, "{seconds} {step}");
+            let near = |ms: &f64| (5.0..9.0).contains(ms);
+            assert!(line.iter().all(near), "{seconds} {step}: {line:?}");
+        }
+    }
+}
+
+#[test]
+fn another_server_goes_on_with_the_line_when_the_nearest_is_silent() {
+    let mut home = next_door();
+    home.world.run(300.0);
+    let silent = home.now();
+    home.world.net.faults = vec![Fault::ServerDown(SERVER_A)];
+    home.world.run(60.0);
+    let slow = home.now();
+    let delay = Fault::Delay(Segment::Provider, 100.0);
+    home.world.run_with(delay, 60.0);
+    let better = home.now();
+    home.world.net.faults.clear();
+    home.world.run(60.0);
+    home.save();
+    let shown = home.all(SECOND);
+    for (from, to) in [(home.begun, slow), (better + SECOND, home.now())] {
+        let line = line(&shown, from, to);
+        // The replies from far away vary a little more.
+        let calm = !line.is_empty() && line.iter().all(|ms| (5.0..15.0).contains(ms));
+        assert!(calm, "{line:?}");
+    }
+    // It is not known what the nearest one would have said, but the way there got as much longer.
+    let slowly = line(&shown, slow + SECOND, better - 10 * SECOND);
+    assert!(slowly.len() > 35, "{slowly:?}");
+    assert!(slowly.iter().all(|ms| (65.0..145.0).contains(ms)));
+    // The page draws the line through where nothing is known for a moment.
+    let known = shown
+        .points
+        .iter()
+        .filter(|p| p.at >= silent && p.ms.is_some());
+    let known: Vec<i64> = known.map(|p| p.at).collect();
+    assert!(known.windows(2).all(|w| w[1] - w[0] <= 15 * SECOND));
 }
 
 #[test]
@@ -121,9 +199,10 @@ fn one_public_server_alone_leaves_no_trace() {
     let shown = home.all(SECOND);
     assert!(shown.spans.is_empty());
     assert!(shown.points.iter().all(|p| p.lost == 0), "{shown:#?}");
-    // Every fifth ping is a long one, whose time does not count.
+    // Every fifth ping is a long one, whose time does not count. And it takes a moment until the
+    // other server goes on with the line.
     let timed = shown.points.iter().filter(|p| p.ms.is_some()).count();
-    assert!((200..240).contains(&timed), "{timed}");
+    assert!((175..200).contains(&timed), "{timed}");
 }
 
 #[test]
@@ -449,7 +528,10 @@ fn a_look_at_a_quiet_moment_says_so() {
         (&said.title[..], said.tone),
         (text_ar::WAS_FINE, Tone::Good)
     );
-    assert!(said.details[0].contains("لم تضع أي حزمة"), "{said:#?}");
+    assert!(
+        said.details[0].contains("لم تضع أي حزمة إلى الإنترنت"),
+        "{said:#?}"
+    );
     assert_eq!(said.previous, None);
     let next = said.next.unwrap();
     assert!(
@@ -527,4 +609,40 @@ fn a_few_lost_packets_are_not_called_a_fault() {
     assert!(shown.spans.is_empty(), "{:?}", shown.spans);
     let said = home.look(at);
     assert_eq!(said.title, text_ar::WAS_FINE, "{said:#?}");
+}
+
+#[test]
+fn a_look_speaks_about_the_same_server_as_the_line() {
+    let mut home = next_door();
+    home.world.run(300.0);
+    let at = home.now();
+    home.world.run(60.0);
+    // The nearest one loses a packet, which the other one does not.
+    home.world.net.faults = vec![Fault::ServerDown(SERVER_A)];
+    home.world.run(0.9);
+    home.world.net.faults.clear();
+    home.world.run(60.0);
+    // Then it leaves many unanswered, and still nothing is wrong with the line.
+    let alone = home.now();
+    home.world.net.faults = vec![Fault::ServerDown(SERVER_A)];
+    home.world.run(12.0);
+    home.world.net.faults.clear();
+    home.world.run(60.0);
+    home.save();
+
+    let said = |at: i64| {
+        let said = home.look(at);
+        assert_eq!(said.title, text_ar::WAS_FINE, "{said:#?}");
+        said.details[0].clone()
+    };
+    let calm = said(at);
+    assert!(calm.contains("لم تضع أي حزمة"), "{calm}");
+    let one = said(at + 60 * SECOND);
+    assert!(one.contains("ضاعت حزمة واحدة من"), "{one}");
+    assert!(one.contains("Cloudflare"), "{one}");
+    let many = said(alone);
+    assert!(many.contains("وحده، فالسبب عنده لا في خطك"), "{many}");
+    for sentence in [calm, one, many] {
+        assert!(sentence.contains("5 ms"), "{sentence}");
+    }
 }

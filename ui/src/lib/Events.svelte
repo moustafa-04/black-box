@@ -6,7 +6,16 @@
   import type { EventRow } from './api';
   import { clock, day, duration } from './format';
 
-  let { rows, now }: { rows: EventRow[]; now: number } = $props();
+  let {
+    rows,
+    now,
+    onopen,
+  }: {
+    rows: EventRow[];
+    now: number;
+    /** Shows it in the timeline. */
+    onopen: (row: EventRow) => void;
+  } = $props();
 
   const FEW = 4;
   const levels = { low: 'غير مؤكد', medium: 'ثقة متوسطة', high: 'ثقة عالية' };
@@ -89,7 +98,14 @@
                 {duration(row.end - row.start)}
               {/if}
             </span>
-            <span class="time">{clock(row.start)}</span>
+            <button
+              type="button"
+              class="time"
+              title="عرض في الخط الزمني"
+              onclick={() => onopen(row)}
+            >
+              {clock(row.start)}
+            </button>
             {#if row.details.length && open.has(row.start)}
               <div
                 class="details"
@@ -168,9 +184,22 @@
   .length {
     text-align: end;
   }
-  .time {
+  li .time {
+    justify-content: flex-end;
+    height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
     color: var(--muted);
-    text-align: end;
+    font-size: 1rem;
+    text-decoration: underline transparent;
+    text-underline-offset: 0.3em;
+    transition: text-decoration-color 120ms ease-out;
+
+    &:hover:not(:disabled) {
+      background: none;
+      text-decoration-color: currentColor;
+    }
   }
   .empty {
     max-width: 38rem;

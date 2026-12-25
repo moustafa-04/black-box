@@ -200,26 +200,37 @@ fn at_rest(store: &Store, at: i64, devices: &[Device], faults: &[Incident]) -> R
         }
     };
     let outside = devices.iter().filter(|d| d.role == Role::Internet);
-    let outside = outside.map(|d| (quiet(d), d.median_ms));
-    let share = |sent: u32, lost: u32| f64::from(lost) / f64::from(sent);
-    let best = outside
-        .filter(|((sent, _), _)| *sent > 0)
-        .min_by(|((s, l), _), ((t, m), _)| share(*s, *l).total_cmp(&share(*t, *m)));
-    let Some(((sent, lost), median_ms)) = best else {
+    let outside = outside.map(|device| {
+        let (sent, lost) = quiet(device);
+        let name = &device.name[..];
+        text_ar::Lost { name, sent, lost }
+    });
+    let mut outside: Vec<text_ar::Lost> = outside.filter(|o| o.sent > 0).collect();
+    outside.sort_by(|a, b| a.share().total_cmp(&b.share()));
+    let (Some(best), Some(worst)) = (outside.first(), outside.last()) else {
         return Ok(absent(text_ar::NO_DATA, Tone::Waiting, None));
     };
-    if lost == sent {
+    if best.lost == best.sent {
         return Ok(absent(text_ar::BLOCKED_THEN, Tone::Doubt, None));
     }
-    let (title, tone) = match lost {
+    // The line of the timeline is about the nearest one too.
+    let medians = devices.iter().filter(|d| d.role == Role::Internet);
+    let nearest = medians.filter_map(|d| d.median_ms).min_by(f64::total_cmp);
+    let (title, tone) = match best.lost {
         0..FEW => (text_ar::WAS_FINE, Tone::Good),
         _ => (text_ar::NO_CLEAR_FAULT, Tone::Doubt),
+    };
+    let detail = match (best.lost, worst.lost) {
+        (_, 0) => text_ar::none_lost(nearest),
+        (0..FEW, FEW..) => text_ar::one_server_lost(nearest, worst),
+        (0..FEW, _) => text_ar::a_few_lost(nearest, worst),
+        _ => text_ar::a_few_lost(nearest, best),
     };
     Ok(Said {
         title: title.to_owned(),
         tone,
         level: None,
-        details: vec![text_ar::quiet_minute(sent, lost, median_ms)],
+        details: vec![detail],
         period: None,
     })
 }

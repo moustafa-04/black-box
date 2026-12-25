@@ -159,6 +159,126 @@ export interface EventRow {
   level: Level | null;
 }
 
+/** A place where something can go wrong, and a row of the timeline. */
+export type Lane =
+  | 'pc'
+  | 'pc_router'
+  | 'router_middle'
+  | 'middle_provider'
+  | 'router_provider'
+  | 'provider'
+  | 'game'
+  | 'dns';
+
+/** One step of the timeline. */
+export interface Point {
+  at: number;
+  /** The usual reply time, the one that 19 of 20 stay below, and the longest, where known. */
+  ms: number | null;
+  high_ms: number | null;
+  worst_ms: number | null;
+  sent: number;
+  lost: number;
+}
+
+export interface Period {
+  start: number;
+  /** Null while it is going on. */
+  end: number | null;
+}
+
+/** A fault, or several that cannot be shown apart. */
+export interface Span extends Period {
+  /** If there is more than one, it was in one of them. */
+  lanes: Lane[];
+  count: number;
+  text: string;
+  level: Level;
+}
+
+/** A moment at which the user felt lag. */
+export interface Flag {
+  at: number;
+  lanes: Lane[];
+  text: string;
+  level: Level | null;
+}
+
+/** A time of which nothing can be said. */
+export interface Void {
+  start: number;
+  end: number;
+  kind: 'before' | 'off' | 'blocked';
+  text: string;
+}
+
+export interface Timeline {
+  from: number;
+  to: number;
+  step_ms: number;
+  points: Point[];
+  usual_ms: number | null;
+  rows: { lane: Lane; name: string }[];
+  spans: Span[];
+  flags: Flag[];
+  voids: Void[];
+  /** When the game ran, and when it talked to a game server, as far as anybody listened. */
+  games: Period[];
+  matches: Period[];
+}
+
+/** Everything about one moment. */
+export interface Look {
+  at: number;
+  title: string;
+  tone: Tone;
+  level: Level | null;
+  details: string[];
+  /** The fault that it is about, or the time without data. */
+  period: Period | null;
+  from: number;
+  to: number;
+  devices: {
+    name: string;
+    role: Role;
+    sent: number;
+    lost: number;
+    median_ms: number | null;
+    worst_ms: number | null;
+    /** Empty when only the summary of the minute is left. */
+    pings: { at: number; ms: number | null; late: boolean }[];
+  }[];
+  /** How long the game waited for a packet in each second. */
+  waits: { at: number; ms: number }[];
+  /** What this PC did. */
+  pc: string | null;
+  previous: number | null;
+  next: number | null;
+}
+
+/** One moment of lag in a match. */
+export interface Lag extends Period {
+  /** The time to look at. */
+  at: number;
+  /** The user pressed the key. Otherwise only the measurements tell of it. */
+  felt: boolean;
+  text: string;
+  level: Level | null;
+  counted: boolean;
+}
+
+/** What was wrong in a match. */
+export interface Review extends Period {
+  /** Nobody listened to the game, so this is about the whole time that it ran. */
+  whole_session: boolean;
+  conclusion: string;
+  details: string[];
+  tone: Tone;
+  level: Level | null;
+  /** Oldest first. */
+  lags: Lag[];
+}
+
 export interface Choice {
   ttl: number | null;
   address: string;
@@ -176,6 +296,12 @@ export const api = {
   about: () => invoke<About>('about'),
   status: () => invoke<Status | null>('status'),
   events: () => invoke<EventRow[]>('events'),
+  /** Everything between two times, in steps that are at least so long. */
+  timeline: (from: number, to: number, step: number) =>
+    invoke<Timeline | null>('timeline', { from, to, step }),
+  look: (at: number) => invoke<Look | null>('look', { at }),
+  /** The latest matches, newest first. */
+  reviews: () => invoke<Review[] | null>('reviews'),
   saveRoute: (choices: Choice[]) => invoke<void>('save_route', { choices }),
   trace: () => invoke<void>('trace'),
   answers: (address: string) => invoke<boolean>('answers', { address }),

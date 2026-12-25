@@ -818,16 +818,42 @@ pub fn several_faults(count: u32, longest: &str) -> String {
     }
 }
 
-/// How a minute without a fault went.
-pub fn quiet_minute(sent: u32, lost: u32, median_ms: Option<f64>) -> String {
-    let median = median_ms.map_or(String::new(), |median| format!("البنق {}، و", ms(median)));
-    match lost {
-        0 => format!("{median}لم تضع أي حزمة."),
-        _ => format!(
-            "{median}ضاعت {} من {sent} في هذه الدقيقة، وهذا لا يكفي للحكم.",
-            packets(lost)
-        ),
+/// What one public server left unanswered.
+#[derive(Debug, Clone, Copy)]
+pub struct Lost<'a> {
+    pub name: &'a str,
+    pub sent: u32,
+    pub lost: u32,
+}
+
+impl Lost<'_> {
+    pub fn share(&self) -> f64 {
+        f64::from(self.lost) / f64::from(self.sent)
     }
+}
+
+/// Begins a sentence about a time without a fault.
+fn with_ping(median_ms: Option<f64>) -> String {
+    median_ms.map_or(String::new(), |median| format!("البنق {}، و", ms(median)))
+}
+
+pub fn none_lost(median_ms: Option<f64>) -> String {
+    format!("{}لم تضع أي حزمة إلى الإنترنت.", with_ping(median_ms))
+}
+
+fn lost_to(Lost { name, sent, lost }: &Lost) -> String {
+    format!("ضاعت {} من {sent} إلى {}", packets(*lost), isolate(name))
+}
+
+pub fn a_few_lost(median_ms: Option<f64>, lost: &Lost) -> String {
+    let begin = with_ping(median_ms);
+    format!("{begin}{}، وهذا لا يكفي للحكم.", lost_to(lost))
+}
+
+/// The others answered as always.
+pub fn one_server_lost(median_ms: Option<f64>, lost: &Lost) -> String {
+    let begin = with_ping(median_ms);
+    format!("{begin}{} وحده، فالسبب عنده لا في خطك.", lost_to(lost))
 }
 
 /// What this PC did at that time.

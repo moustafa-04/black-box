@@ -8,9 +8,17 @@
     onchange: () => void;
   }
   let { simulation, scenarios, onchange }: Props = $props();
+
+  let height = $state(0);
+  // Whatever the page scrolls to must not end up behind this.
+  $effect(() => {
+    const { style } = document.documentElement;
+    style.scrollPaddingBlockStart = `${height}px`;
+    return () => (style.scrollPaddingBlockStart = '');
+  });
 </script>
 
-<section aria-labelledby="simulation">
+<section aria-labelledby="simulation" bind:offsetHeight={height}>
   <div class="top">
     <h2 id="simulation">محاكاة</h2>
     <p>ما تراه الآن وهمي. القياس الحقيقي مستمر ويُسجَّل وحده.</p>
