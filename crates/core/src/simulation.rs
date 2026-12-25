@@ -399,7 +399,7 @@ mod tests {
                     // It takes a while to be sure that rare losses are over. Another one, as every
                     // line has now and then, would look as if they went on.
                     world.net.stray_loss = 0.0;
-                    let limit = if weak { 35.0 } else { 16.0 };
+                    let limit = if weak { 35.0 } else { 20.0 };
                     let recovered = says(&mut world, "ممتاز", limit);
                     assert!(recovered, "{scenario:?} {seed}: {:?}", title(&world));
                 }

@@ -373,8 +373,9 @@ fn locate(posterior: &Posterior, chain: &[Role], leaves: &[Role]) -> Place {
 }
 
 /// Chance of a run of good packets this long while the fault is still there. Below it, the fault
-/// counts as over.
-const RUN_BY_CHANCE: f64 = 0.001;
+/// counts as over. Such a run can begin after every lost packet, and there may be several of those
+/// in a second, so a steady fault would be over every now and then if this were not so small.
+const RUN_BY_CHANCE: f64 = 0.000_1;
 
 /// Whether so many good packets in a row do not happen on a line that loses `bad` out of `total`.
 fn is_no_chance(good_in_row: usize, bad: usize, total: usize) -> bool {

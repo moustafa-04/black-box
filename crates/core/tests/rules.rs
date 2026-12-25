@@ -486,7 +486,7 @@ fn a_fault_that_is_over_leaves_no_remarks_behind() {
                 );
             }
         }
-        assert!(healthy > 40, "{fault:?}: healthy for {healthy} s only");
+        assert!(healthy > 35, "{fault:?}: healthy for {healthy} s only");
     }
 }
 

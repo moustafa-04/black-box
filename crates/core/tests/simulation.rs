@@ -143,6 +143,16 @@ fn sleep_leaves_a_gap_and_no_outage() {
 }
 
 #[test]
+fn a_fault_can_be_chosen_while_the_computer_sleeps() {
+    let simulation = Simulation::start(&[]);
+    wait_for(&simulation, 5, says("ممتاز"));
+    simulation.play(Scenario::Sleep);
+    wait_for(&simulation, 2, says("لا توجد بيانات بعد"));
+    simulation.play(Scenario::Unplugged);
+    wait_for(&simulation, 3, says("جهازك غير متصل بالشبكة"));
+}
+
+#[test]
 fn the_first_run_can_be_seen_again() {
     let simulation = Simulation::start(&route_with_names());
     simulation.play(Scenario::FirstRun);

@@ -450,7 +450,10 @@ impl Engine {
         self.floor = now.mono;
         if self.phase == Phase::Live && self.state != State::Healthy {
             self.wake(now, None);
+        }
+        if matches!(self.phase, Phase::Waking { .. }) {
             self.go_live(now, &mut effects);
+            self.state = State::Collecting;
         }
         effects
     }

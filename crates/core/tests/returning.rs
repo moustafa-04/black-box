@@ -124,6 +124,34 @@ fn a_weak_line_is_not_said_to_come_and_go() {
     }
 }
 
+/// Nor does the window go back to what it said before while nothing changes on the line.
+#[test]
+fn the_window_does_not_waver_about_a_steady_fault() {
+    for mode in MODES {
+        let (mut runs, mut wavered) = (0, 0);
+        for place in [Segment::PcRouter, PLACE, Segment::Provider] {
+            for seed in 0..40 {
+                let mut world = healthy(seed, mode);
+                world.net.faults = vec![Fault::Loss(place, 0.4)];
+                let mut titles: Vec<String> = Vec::new();
+                for _ in 0..40 {
+                    world.run(1.0);
+                    let title = headline(&world.engine.snapshot()).title;
+                    if titles.last() != Some(&title) {
+                        titles.push(title);
+                    }
+                }
+                runs += 1;
+                wavered += u32::from((1..titles.len()).any(|i| titles[..i].contains(&titles[i])));
+            }
+        }
+        // One ping a second leaves more doubt about the place at first.
+        let share = if mode == Mode::Match { 0.1 } else { 0.2 };
+        let limit = f64::from(runs) * share;
+        assert!(f64::from(wavered) <= limit, "{mode:?}: {wavered} of {runs}");
+    }
+}
+
 #[test]
 fn the_log_counts_the_pauses() {
     for mode in MODES {

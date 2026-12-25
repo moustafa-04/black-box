@@ -26,7 +26,8 @@ Faults move. A router that restarts first answers nothing, then it answers while
 it still does not. So the results of a running fault are also compared with the idea of two faults
 in a row, in different places. If that explains them far better, the old fault is over, and the new
 one is judged and recorded on its own. The sentence in the window comes from the running incident,
-whose place rests on the most data, so it does not change its mind every second.
+whose place rests on the most data, so it does not change its mind every second. A place that has
+been named is taken back only when another one has become likely too.
 
 Faults also get worse and better in the same place. How long the line was dead is what the provider
 will ask about, so a line that is weak, dies for a minute and comes back weak is recorded as three
@@ -36,6 +37,11 @@ beginning.
 
 How bad a fault is, the share of lost packets or the added milliseconds, is said for the time since
 it began. The log keeps the average over all of it, not the worst moment.
+
+Even a weak line lets many packets through in a row now and then. So a fault only counts as gone
+after a run of good packets that a line as bad as that shows once in ten thousand times. In normal
+mode this takes about 3 seconds after a cut, 5 after 40% loss and 21 after 10%, in match mode 2, 3
+and 10.
 
 A fault that has stopped may be back a moment later. So the window first says that it has just gone,
 and calls the line fine only after 10 quiet seconds. A fault that returns within that time is still
@@ -65,7 +71,7 @@ The tests run the real engine against a simulated network in virtual time. They 
 | A fault that moves is blamed on its new place, and recorded as two | all of `moving.rs` |
 | An outage is recorded as long as it was, whatever came before and after it | all of `outages.rs` |
 | The numbers are those of the fault | `a_fault_is_said_to_be_as_large_as_it_is`, `a_long_evening_is_as_bad_as_it_was_on_average` |
-| A fault that comes and goes is one incident, and the window does not blink | all of `returning.rs` |
+| The window does not blink, and a fault that comes and goes is one incident | all of `returning.rs` |
 | Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
 | Show confidence, and "غير مؤكد" when evidence is weak | `confidence_grows_with_the_evidence`, `weak_evidence_is_called_uncertain` |
 | Sleep and shutdown are "no data", never an outage | all of `gaps.rs` |
@@ -86,14 +92,14 @@ place was named, how often the place was left open, and how often a wrong one wa
 | Cut for 5 or 30 s | 100% | 100% |
 | 40 or 100 ms slower | 100% | 100% |
 | 30% loss for 1 min | 99% | 100% |
-| 10% loss for 2 min | 96% | 99% |
-| 5% loss for 3 min | 84% | 98% |
-| 2% loss for 10 min | 71% | 97% |
+| 10% loss for 2 min | 99% | 99% |
+| 5% loss for 3 min | 86% | 99% |
+| 2% loss for 10 min | 74% | 97% |
 
 The rest was left open or not noticed at all, but almost never put in a wrong place. One ping per
 second is too few to place a cut of a second or two, so only match mode can do that. "High
-confidence" named a wrong place in 4 of about 1,040 incidents in normal mode and in 2 of about
-1,410 in match mode. The test fails if that share ever exceeds 1%. Four simulated days on a healthy
+confidence" named a wrong place in 4 of about 1,050 incidents in normal mode and in 1 of about
+1,380 in match mode. The test fails if that share ever exceeds 1%. Four simulated days on a healthy
 line with a stray loss in every thousand packets raise no alarm.
 
 An outage of a minute is recorded as 59 to 62 seconds on average, whether the line was fine around

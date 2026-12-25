@@ -275,9 +275,14 @@ impl Open {
         if finding.evidence >= self.evidence || mixed {
             self.evidence = finding.evidence;
             self.judged_from = finding.first_bad;
+            // Once a place has been named, it is not taken back while no other one is likely.
+            let known = match incident.segments == finding.segments {
+                true => incident.level.min(Level::Medium),
+                false => Level::Low,
+            };
             incident.segments.clone_from(&finding.segments);
             incident.confidence = finding.confidence;
-            incident.level = finding.level;
+            incident.level = finding.level.max(known);
         }
         if finding.kind >= incident.kind {
             incident.hint = finding.hint;
