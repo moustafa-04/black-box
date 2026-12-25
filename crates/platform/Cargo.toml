@@ -11,6 +11,7 @@ blackbox-core = { path = "../core" }
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
+    "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_NetworkManagement_Dns",

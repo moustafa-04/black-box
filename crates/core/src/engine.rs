@@ -150,6 +150,8 @@ pub struct Snapshot {
     pub gateway_changed: bool,
     /// What this PC is doing.
     pub load: Option<Load>,
+    /// The same, if this PC has been too busy lately to run a game smoothly.
+    pub strained: Option<Load>,
     /// The latest moment at which the user felt lag, unless that is long ago.
     pub moment: Option<Moment>,
 }
@@ -558,6 +560,7 @@ impl Engine {
                 (Some(a), Some(b)) if a != b
             ),
             load: self.loads.latest().cloned(),
+            strained: self.loads.strain(now.mono - RECENT_MS, now.mono),
             moment: self
                 .moment
                 .clone()

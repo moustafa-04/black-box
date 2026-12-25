@@ -4,6 +4,7 @@
 pub mod baseline;
 pub mod diagnosis;
 pub mod engine;
+pub mod glance;
 pub mod incident;
 pub mod logfile;
 pub mod model;

@@ -16,7 +16,8 @@ use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_INET};
 /// First bit of `InterfaceAndOperStatusFlags`: a real device, not a virtual one.
 const HARDWARE: u8 = 1;
 
-pub fn current() -> LinkInfo {
+/// The way out to the internet, if there is one.
+fn best_route() -> Option<MIB_IPFORWARD_ROW2> {
     let mut destination = SOCKADDR_INET::default();
     destination.Ipv4.sin_family = AF_INET;
     destination.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(CLOUDFLARE.octets());
@@ -25,7 +26,40 @@ pub fn current() -> LinkInfo {
     // SAFETY: all pointers are valid, and null means "any interface" and "any source".
     let status =
         unsafe { GetBestRoute2(null(), 0, null(), &destination, 0, &mut route, &mut source) };
-    if status != NO_ERROR {
+    (status == NO_ERROR).then_some(route)
+}
+
+/// The network adapter that this route uses.
+fn adapter_of(route: &MIB_IPFORWARD_ROW2) -> Option<MIB_IF_ROW2> {
+    let mut adapter = MIB_IF_ROW2 {
+        InterfaceLuid: route.InterfaceLuid,
+        ..MIB_IF_ROW2::default()
+    };
+    // SAFETY: the row names its interface.
+    (unsafe { GetIfEntry2(&mut adapter) } == NO_ERROR).then_some(adapter)
+}
+
+/// What has gone through the adapter that leads to the internet since Windows started it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Traffic {
+    /// Tells one adapter from another.
+    pub adapter: u64,
+    pub received: u64,
+    pub sent: u64,
+}
+
+pub fn traffic() -> Option<Traffic> {
+    let adapter = adapter_of(&best_route()?)?;
+    Some(Traffic {
+        // SAFETY: the parts of this union are only two ways to read the same number.
+        adapter: unsafe { adapter.InterfaceLuid.Value },
+        received: adapter.InOctets,
+        sent: adapter.OutOctets,
+    })
+}
+
+pub fn current() -> LinkInfo {
+    let Some(route) = best_route() else {
         return LinkInfo {
             state: if any_adapter_connected() {
                 LinkState::NoGateway
@@ -34,30 +68,25 @@ pub fn current() -> LinkInfo {
             },
             ..LinkInfo::default()
         };
-    }
+    };
 
     // SAFETY: the route is an IPv4 route, because the destination is.
     let gateway = unsafe { route.NextHop.Ipv4.sin_addr.S_un.S_addr };
     let gateway = Ipv4Addr::from(gateway.to_ne_bytes());
-    let mut adapter = MIB_IF_ROW2 {
-        InterfaceLuid: route.InterfaceLuid,
-        ..MIB_IF_ROW2::default()
-    };
-    // SAFETY: the row names its interface.
-    let known = unsafe { GetIfEntry2(&mut adapter) } == NO_ERROR;
-    let medium = match adapter.Type {
-        IF_TYPE_ETHERNET_CSMACD if known => Medium::Ethernet,
-        IF_TYPE_IEEE80211 if known => Medium::Wifi,
-        IF_TYPE_PPP | IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL if known => Medium::Tunnel,
+    let adapter = adapter_of(&route);
+    let medium = match adapter.as_ref().map(|a| a.Type) {
+        Some(IF_TYPE_ETHERNET_CSMACD) => Medium::Ethernet,
+        Some(IF_TYPE_IEEE80211) => Medium::Wifi,
+        Some(IF_TYPE_PPP | IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL) => Medium::Tunnel,
         _ => Medium::Unknown,
     };
-    let speed_mbps = u32::try_from(adapter.TransmitLinkSpeed / 1_000_000).unwrap_or(0);
+    let speed_mbps = adapter.and_then(|a| u32::try_from(a.TransmitLinkSpeed / 1_000_000).ok());
     LinkInfo {
         state: LinkState::Up,
         medium,
         // A dial-up or VPN connection leads straight out, without a gateway.
         gateway: (!gateway.is_unspecified()).then_some(gateway),
-        speed_mbps: (known && speed_mbps > 0).then_some(speed_mbps),
+        speed_mbps: speed_mbps.filter(|speed| *speed > 0),
     }
 }
 

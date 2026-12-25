@@ -390,7 +390,7 @@ pub fn unlinked(state: LinkState) -> &'static str {
     }
 }
 
-/// Why nothing is said about any link.
+/// Why nothing is said about the line.
 pub fn unjudged(state: State) -> &'static str {
     match state {
         State::PingBlocked => "محجوب",
@@ -428,6 +428,83 @@ fn amount(value: f64) -> String {
     } else {
         format!("{value:.0}")
     }
+}
+
+// ---- the small window during play --------------------------------------------------------------
+
+pub const NOTED: &str = "سُجّلت اللحظة";
+pub const THIS_PC: &str = "جهازك";
+pub const BLOCKED: &str = "القياس محجوب";
+pub const UNCLEAR: &str = "غير مؤكد";
+pub const JUST_OVER: &str = "زالت للتو";
+
+/// A place in as few words as possible.
+pub fn word(segment: Segment) -> &'static str {
+    match segment {
+        Segment::PcRouter => "الراوتر",
+        Segment::RouterProvider => "الكبل",
+        Segment::RouterMiddle => "قبل الوسيط",
+        Segment::MiddleProvider => "بعد الوسيط",
+        Segment::Provider => "المزوّد",
+        Segment::Game => "السيرفر",
+        Segment::Dns => "الـDNS",
+    }
+}
+
+pub fn perhaps(segment: Segment) -> String {
+    format!("ربما {}", word(segment))
+}
+
+pub fn extent_in_short(finding: &FindingView, at: i64) -> Option<String> {
+    Some(match finding.kind {
+        FaultKind::Dns => "لا يرد".to_owned(),
+        FaultKind::Outage if finding.restless => "يتقطع".to_owned(),
+        FaultKind::Outage => match (at - finding.since).max(0) / 1000 {
+            seconds @ ..90 => format!("مقطوع منذ {seconds} ث"),
+            seconds => format!("مقطوع منذ {} د", seconds / 60),
+        },
+        FaultKind::Delay => {
+            let Quantity { amount, unit } = extent(finding)?;
+            // The sign would otherwise change sides.
+            format!("\u{2066}{amount} {unit}\u{2069}")
+        }
+        FaultKind::Loss | FaultKind::LargeLoss => {
+            format!("ضياع {}", percent(path::size(finding)?))
+        }
+    })
+}
+
+/// A program on this PC fills the line.
+pub fn own_use(usage: &Usage) -> String {
+    let (what, _) = direction(usage.down_kbps, usage.up_kbps);
+    format!("{what} على جهازك")
+}
+
+/// What is wrong with a PC that is too busy.
+pub fn strain(load: &Load) -> String {
+    if load.stood_still() {
+        return "تجمّد لحظة".to_owned();
+    }
+    format!("المعالج {}", percent(load.cpu_pct.round()))
+}
+
+/// The reason for a moment of lag.
+pub fn suspect(verdict: &Explanation) -> String {
+    let suspect = match (&verdict.cause, verdict.level) {
+        (Cause::Nothing, _) => return "القياسات سليمة".to_owned(),
+        (Cause::Unknown, _) => return "القياسات لا تكفي".to_owned(),
+        (Cause::Line { segments, .. }, level) => match (&segments[..], level) {
+            ([place], Level::Medium | Level::High) => word(*place).to_owned(),
+            ([place], _) => return perhaps(*place),
+            _ => return "السبب غير مؤكد".to_owned(),
+        },
+        (Cause::OwnTraffic, _) => match &verdict.facts.usage {
+            Some(usage) => own_use(usage),
+            None => THIS_PC.to_owned(),
+        },
+        (Cause::Pc, _) => THIS_PC.to_owned(),
+    };
+    format!("الأرجح: {suspect}")
 }
 
 // ---- the simulation ---------------------------------------------------------------------------
@@ -597,7 +674,7 @@ fn processors(load: &Load) -> Option<String> {
     let culprit = load.culprit().map_or(String::new(), |name| {
         format!("، وأكثر ما يشغله غير اللعبة {}", isolate(name))
     });
-    if load.late_ms >= 150 {
+    if load.stood_still() {
         let stood = ms(f64::from(load.late_ms));
         return Some(format!("تجمّد الجهاز نفسه نحو {stood}{culprit}."));
     }

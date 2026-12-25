@@ -32,6 +32,8 @@ const LATELY_MS: i64 = 30_000;
 
 /// The processors have nothing left to give.
 const BUSY_PCT: f64 = 95.0;
+/// If this app itself had to wait so long for a processor, so had the game.
+const STOOD_STILL_MS: u32 = 150;
 
 /// What Windows has counted since the PC or a program started.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -89,6 +91,11 @@ pub struct Load {
 }
 
 impl Load {
+    /// The PC did nothing at all for a while.
+    pub fn stood_still(&self) -> bool {
+        self.late_ms >= STOOD_STILL_MS
+    }
+
     /// The program that keeps the processors busy, unless it is the game itself.
     pub fn culprit(&self) -> Option<&str> {
         let share = self.busiest.as_ref()?;
@@ -203,7 +210,7 @@ impl History {
     }
 
     /// The looks after `from` and up to `to`.
-    pub fn between(&self, from: i64, to: i64) -> impl Iterator<Item = &Load> + Clone {
+    pub fn between(&self, from: i64, to: i64) -> impl DoubleEndedIterator<Item = &Load> + Clone {
         self.0
             .iter()
             .filter(move |(at, _)| *at > from && *at <= to)
@@ -252,10 +259,12 @@ impl History {
         })
     }
 
-    /// How busy the processors were, and the program behind it, if there was no time left for
-    /// anything else.
-    pub fn busy(&self, from: i64, to: i64) -> Option<Load> {
+    /// What the PC did, if it stood still or had no time left for anything else.
+    pub fn strain(&self, from: i64, to: i64) -> Option<Load> {
         let looks = self.between(from, to);
+        if let Some(still) = looks.clone().rfind(|l| l.stood_still()) {
+            return Some(still.clone());
+        }
         let average = average(looks.clone(), |l| l.cpu_pct)?;
         let worst = looks.max_by(|a, b| a.cpu_pct.total_cmp(&b.cpu_pct))?;
         (average >= BUSY_PCT).then(|| Load {
@@ -434,7 +443,14 @@ mod tests {
             };
             history.push(at * 1_000, load);
         }
-        assert!(history.busy(0, 3_000).is_none());
-        assert!((history.busy(1_000, 3_000).unwrap().cpu_pct - 98.0).abs() < 0.01);
+        assert!(history.strain(0, 3_000).is_none());
+        assert!((history.strain(1_000, 3_000).unwrap().cpu_pct - 98.0).abs() < 0.01);
+        let still = Load {
+            late_ms: 400,
+            ..Load::default()
+        };
+        history.push(4_000, still.clone());
+        history.push(5_000, Load::default());
+        assert_eq!(history.strain(0, 5_000), Some(still), "however idle it was");
     }
 }

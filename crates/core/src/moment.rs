@@ -14,8 +14,6 @@ const BEFORE_MS: i64 = 15_000;
 const AFTER_MS: i64 = 2_000;
 /// Without measurements for at least this long before the moment, nothing can be ruled out.
 const SEEN_MS: i64 = 8_000;
-/// If this app itself had to wait so long for a processor, so had the game.
-const STOOD_STILL_MS: u32 = 150;
 
 /// A moment at which the user said that it lags.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,9 +131,7 @@ pub fn explain(evidence: &Evidence, at: Now, until: i64) -> Explanation {
     let until = until.min(at.mono + AROUND_MS);
     let (from, to) = (at.mono - BEFORE_MS, until.min(at.mono + AFTER_MS));
     let mut facts = facts(evidence, from, to);
-    let stood_still = |l: &Load| l.late_ms >= STOOD_STILL_MS;
-    let own_fault =
-        facts.load.as_ref().is_some_and(stood_still) || evidence.loads.busy(from, to).is_some();
+    let own_fault = evidence.loads.strain(from, to).is_some();
 
     let (cause, level) = match on_the_way(evidence, at, until) {
         Some(line) => {

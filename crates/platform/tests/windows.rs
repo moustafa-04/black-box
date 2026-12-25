@@ -236,3 +236,37 @@ fn exploring_the_route_ends() {
     assert!(started.elapsed() < Duration::from_secs(20));
     assert!(!found.hops.is_empty());
 }
+
+#[test]
+fn the_work_of_a_program_is_counted() {
+    let (before, after, asked) = with_platform(|windows| {
+        let start = Instant::now();
+        let before = windows.counters().expect("Windows tells what runs");
+        let asked = start.elapsed();
+        while start.elapsed() < Duration::from_secs(1) {
+            std::hint::spin_loop();
+        }
+        (before, windows.counters().unwrap(), asked)
+    });
+    println!("{} programs, asked within {asked:?}", before.programs.len());
+    assert_eq!(before.game(), None);
+    let own = |counters: &blackbox_core::pc::Counters| {
+        let id = std::process::id();
+        counters.programs.iter().find(|p| p.id == id).cloned()
+    };
+    let (own_before, own_after) = (own(&before).unwrap(), own(&after).unwrap());
+    let path = std::env::current_exe().unwrap();
+    assert_eq!(own_after.name, path.file_name().unwrap().to_str().unwrap());
+    // In units of 100 nanoseconds, like the time of the processors.
+    let worked = (own_after.time - own_before.time) as f64 / 1e7;
+    let passed = (after.time - before.time) as f64 / 1e7;
+    let processors = std::thread::available_parallelism().unwrap().get() as f64;
+    // Other tests may have left something to do.
+    assert!(
+        worked > 0.5 && worked < passed,
+        "{worked} of {passed} seconds"
+    );
+    let each = passed / processors;
+    assert!((0.8..1.3).contains(&each), "{each} seconds each");
+    assert!(after.idle >= before.idle);
+}
