@@ -561,10 +561,9 @@ fn voids(
     let begun = store.first_seen()?.unwrap_or(i64::MAX);
     add((i64::MIN, begun), Absence::Before, text_ar::NOT_YET);
     let gaps = store.gaps_between(time.0, time.1)?;
-    let gaps: Vec<_> = gaps.into_iter().filter(|gap| gap.end > begun).collect();
     for gap in &gaps {
         let text = text_ar::gap(gap.reason);
-        add((gap.start.max(begun), gap.end), Absence::Off, text);
+        add((gap.start, gap.end), Absence::Off, text);
     }
 
     // What was lost during a fault was lost for a reason.

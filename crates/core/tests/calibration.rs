@@ -1,9 +1,9 @@
 //! Checks the diagnosis against hundreds of random faults instead of a few hand-picked ones.
 //! What matters most: when the app sounds sure, it must be right.
 
-use blackbox_core::diagnosis::{Level, Segment};
+use blackbox_core::diagnosis::{FaultKind, Level, Segment};
 use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World, GAME};
+use blackbox_core::sim::{targets, Fault, World, GAME, SERVER_A, SERVER_B};
 use blackbox_core::stream::Direction;
 use std::collections::BTreeMap;
 
@@ -90,13 +90,33 @@ impl Score {
 
 type Table = BTreeMap<&'static str, Score>;
 
-/// `heard` says whether the optional service reports the game's packets.
-fn score(mode: Mode, heard: bool, seeds: std::ops::Range<u64>) -> Table {
+/// What is the same in all runs of a table.
+#[derive(Debug, Clone, Copy)]
+struct Setting {
+    mode: Mode,
+    /// Whether the optional service reports the game's packets.
+    heard: bool,
+    /// The share of pings that one of the public servers leaves unanswered of its own accord.
+    neglected: f64,
+}
+
+fn score(setting: Setting, seeds: std::ops::Range<u64>) -> Table {
+    let Setting {
+        mode,
+        heard,
+        neglected,
+    } = setting;
     let mut table = Table::new();
     for seed in seeds {
         for place in PLACES {
             for (name, fault, seconds, wanted) in faults(place) {
-                let mut world = World::new(seed, targets(false, seed % 2 == 0));
+                // With a single far target left, nobody can tell its own trouble from the provider's.
+                let game = seed % 2 == 0 || neglected > 0.0;
+                let mut world = World::new(seed, targets(false, game));
+                if neglected > 0.0 {
+                    let server = [SERVER_A, SERVER_B][seed as usize / 2 % 2];
+                    world.net.faults.push(Fault::ServerSkips(server, neglected));
+                }
                 let now = world.now;
                 world.engine.set_mode(now, mode);
                 world.play(heard.then_some(GAME));
@@ -109,7 +129,9 @@ fn score(mode: Mode, heard: bool, seeds: std::ops::Range<u64>) -> Table {
                     runs: 1,
                     ..Score::default()
                 };
-                for incident in world.incidents.values() {
+                let log = world.incidents.values();
+                let log: Vec<_> = log.filter(|i| i.kind != FaultKind::Dns).collect();
+                for incident in &log {
                     let wrong = u32::from(incident.segments != [place]);
                     let level = match incident.level {
                         Level::Low => continue,
@@ -121,8 +143,8 @@ fn score(mode: Mode, heard: bool, seeds: std::ops::Range<u64>) -> Table {
                 let named = run.medium.0 + run.high.0;
                 let wrong = run.medium.1 + run.high.1;
                 run.right = u32::from(named > 0 && wrong == 0);
-                run.open = u32::from(named == 0 && !world.incidents.is_empty());
-                run.missed = u32::from(world.incidents.is_empty());
+                run.open = u32::from(named == 0 && !log.is_empty());
+                run.missed = u32::from(log.is_empty());
                 table.entry(name).or_default().add(&run);
             }
         }
@@ -130,13 +152,13 @@ fn score(mode: Mode, heard: bool, seeds: std::ops::Range<u64>) -> Table {
     table
 }
 
-fn check(mode: Mode, heard: bool) {
+fn check(setting: Setting) {
     const THREADS: u64 = 4;
     const SEEDS_EACH: u64 = 12;
     let mut table = Table::new();
     std::thread::scope(|scope| {
         let parts: Vec<_> = (0..THREADS)
-            .map(|t| scope.spawn(move || score(mode, heard, t * SEEDS_EACH..(t + 1) * SEEDS_EACH)))
+            .map(|t| scope.spawn(move || score(setting, t * SEEDS_EACH..(t + 1) * SEEDS_EACH)))
             .collect();
         for part in parts {
             for (name, s) in part.join().unwrap() {
@@ -147,7 +169,7 @@ fn check(mode: Mode, heard: bool) {
 
     let mut all = Score::default();
     let mut text = format!(
-        "{mode:?} mode\n{:<20}{:>6}{:>7}{:>6}{:>8}{:>16}{:>14}\n",
+        "{setting:?}\n{:<20}{:>6}{:>7}{:>6}{:>8}{:>16}{:>14}\n",
         "fault", "runs", "right", "open", "missed", "medium (wrong)", "high (wrong)"
     );
     for (name, s) in &table {
@@ -162,25 +184,52 @@ fn check(mode: Mode, heard: bool) {
     let share = |(total, wrong): (u32, u32)| f64::from(wrong) / f64::from(total.max(1));
     assert!(share(all.high) <= 0.01, "too often sure and wrong\n{text}");
     assert!(share(all.medium) <= 0.10, "too often wrong\n{text}");
+    let less = if setting.neglected > 0.0 { 0.9 } else { 1.0 };
     for (name, s) in &table {
         let right = f64::from(s.right) / f64::from(s.runs);
-        assert!(right >= s.wanted, "{name} is located too seldom\n{text}");
+        assert!(
+            right >= less * s.wanted,
+            "{name} is located too seldom\n{text}"
+        );
     }
 }
 
 #[test]
 fn faults_are_located_in_normal_mode() {
-    check(Mode::Normal, false);
+    check(Setting {
+        mode: Mode::Normal,
+        heard: false,
+        neglected: 0.0,
+    });
 }
 
 #[test]
 fn faults_are_located_in_match_mode() {
-    check(Mode::Match, false);
+    check(Setting {
+        mode: Mode::Match,
+        heard: false,
+        neglected: 0.0,
+    });
 }
 
 #[test]
 fn faults_are_located_while_the_game_is_heard() {
-    check(Mode::Match, true);
+    check(Setting {
+        mode: Mode::Match,
+        heard: true,
+        neglected: 0.0,
+    });
+}
+
+#[test]
+fn faults_are_located_while_a_public_server_neglects_pings() {
+    for neglected in [0.05, 1.0] {
+        check(Setting {
+            mode: Mode::Match,
+            heard: false,
+            neglected,
+        });
+    }
 }
 
 /// How often each answer was given.

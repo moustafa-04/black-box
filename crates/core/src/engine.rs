@@ -1058,6 +1058,13 @@ impl Engine {
         self.notice_silent(now);
 
         let horizon = self.horizon(now);
+        // Once a fault has stopped for certain, its packets say nothing about the next one.
+        if let Some(fault) = self.path_faults.closed() {
+            if diagnosis::has_stopped(&self.witnesses(), fault, horizon) {
+                self.floor = self.floor.max(fault.2);
+                self.path_faults.settle();
+            }
+        }
         let mut verdict = diagnosis::judge(&self.witnesses(), horizon, self.floor);
         self.floor = verdict.floor;
         self.notes = std::mem::take(&mut verdict.notes);

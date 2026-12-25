@@ -89,7 +89,7 @@ const SCENES: [Scene; 11] = [
         ago: 290,
         // Too little to be sure of the place.
         what: What::Trouble(|world, cable| {
-            world.run_with(Fault::Loss(cable, 0.1), 60.0);
+            world.run_with(Fault::Loss(cable, 0.06), 40.0);
         }),
     },
     Scene {

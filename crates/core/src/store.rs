@@ -571,10 +571,13 @@ impl Store {
         let minute = first("SELECT min(minute) FROM minutes")?.map(|m| m * MINUTE_MS);
         // The first minute was not a whole one, as long as its samples are still there.
         let sample = first("SELECT min(ts) FROM samples")?;
-        Ok(match (minute, sample) {
+        let measured = match (minute, sample) {
             (Some(minute), Some(sample)) if sample >= minute + MINUTE_MS => Some(minute),
             (minute, sample) => sample.or(minute),
-        })
+        };
+        // The PC may go to sleep before anything has been measured.
+        let gap = first("SELECT min(start) FROM gaps")?;
+        Ok(measured.into_iter().chain(gap).min())
     }
 
     /// Every sample since then is still there. Of those before, only some are.

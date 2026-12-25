@@ -76,6 +76,14 @@ impl Counts {
         self.bad += other.bad;
     }
 
+    /// What is left of these when `part` of them is taken out.
+    pub fn without(self, part: Counts) -> Counts {
+        Counts {
+            total: self.total - part.total,
+            bad: self.bad - part.bad,
+        }
+    }
+
     pub fn share(&self) -> f64 {
         f64::from(self.bad) / f64::from(self.total.max(1))
     }

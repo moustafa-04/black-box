@@ -107,10 +107,10 @@
   });
 
   /** Shows something that has happened in the timeline, with some time around it. */
-  function openEvent({ start, end }: EventRow) {
+  function openEvent({ at, start, end }: EventRow) {
     const long = (end ?? status!.at) - start;
     const around = Math.max(5 * MINUTE - long / 2, long * 0.75);
-    timeline?.open(start, { from: start - around, to: start + long + around });
+    timeline?.open(at, { from: start - around, to: start + long + around });
   }
 
   function openLag(at: number, match: Review) {

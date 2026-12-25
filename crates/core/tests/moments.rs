@@ -5,11 +5,17 @@ use blackbox_core::model::{Role, Target};
 use blackbox_core::moment::{Cause, Explanation};
 use blackbox_core::pc::{Load, Part, Share};
 use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, Rng, World};
+use blackbox_core::sim::{targets, Fault, Rng, World, SERVER_A};
 use std::collections::BTreeMap;
 
 fn playing(seed: u64, targets: Vec<Target>) -> World {
+    playing_despite(None, seed, targets)
+}
+
+/// With something that is wrong all the time, but has nothing to do with the line.
+fn playing_despite(always: Option<Fault>, seed: u64, targets: Vec<Target>) -> World {
     let mut world = World::new(seed, targets);
+    world.net.faults.extend(always);
     let now = world.now;
     world.engine.set_mode(now, Mode::Match);
     world.load = Some(load("Overwatch.exe", 300.0));
@@ -245,8 +251,8 @@ fn faults(place: Segment) -> [(&'static str, Fault, f64, f64); 9] {
     ]
 }
 
-#[test]
-fn short_faults_are_located_and_seldom_misplaced() {
+/// `less` is how much less often the right place may be named than on a line without `always`.
+fn check(always: Option<Fault>, less: f64) {
     use Segment::{Game, PcRouter, Provider, RouterProvider};
     const THREADS: u64 = 4;
     const SEEDS: u64 = 40;
@@ -255,7 +261,7 @@ fn short_faults_are_located_and_seldom_misplaced() {
         let mut random = Rng::new(seed);
         for place in [PcRouter, RouterProvider, Provider, Game] {
             for (name, fault, seconds, _) in faults(place) {
-                let mut world = playing(seed, targets(false, true));
+                let mut world = playing_despite(always, seed, targets(false, true));
                 world.run(random.unit());
                 world.run_with(fault, seconds);
                 world.run(0.5 + 6.0 * random.unit());
@@ -277,7 +283,7 @@ fn short_faults_are_located_and_seldom_misplaced() {
             }
         }
         for _ in 0..4 {
-            let mut world = playing(seed + 1_000, targets(false, true));
+            let mut world = playing_despite(always, seed + 1_000, targets(false, true));
             world.run(random.unit());
             let said = felt(&mut world);
             let score = scores.entry("nothing at all").or_default();
@@ -322,7 +328,22 @@ fn short_faults_are_located_and_seldom_misplaced() {
     for (name, _, _, wanted) in faults(Game) {
         let score = all[name];
         let share = f64::from(score.right) / f64::from(score.runs);
-        assert!(share >= wanted, "{name} is located too seldom\n{text}");
+        assert!(
+            share >= less * wanted,
+            "{name} is located too seldom\n{text}"
+        );
+    }
+}
+
+#[test]
+fn short_faults_are_located_and_seldom_misplaced() {
+    check(None, 1.0);
+}
+
+#[test]
+fn a_public_server_that_neglects_pings_is_not_what_was_felt() {
+    for share in [0.1, 1.0] {
+        check(Some(Fault::ServerSkips(SERVER_A, share)), 0.85);
     }
 }
 

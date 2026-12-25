@@ -1,10 +1,11 @@
 //! A fault that has stopped may be back a moment later. The window must not blink because of that,
-//! and the log has to count the pauses.
+//! and the log has to count the pauses. No time may be told of twice.
 
 use blackbox_core::diagnosis::{FaultKind, Segment};
 use blackbox_core::engine::State;
+use blackbox_core::incident::Incident;
 use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World};
+use blackbox_core::sim::{targets, Fault, World, SERVER_A, SERVER_B};
 use blackbox_core::text_ar::headline;
 
 const PLACE: Segment = Segment::RouterProvider;
@@ -194,6 +195,61 @@ fn a_restless_line_that_stays_dead_is_an_outage() {
             assert_eq!(finding.kind, FaultKind::Outage, "{finding:#?}");
             assert!(!finding.restless, "{finding:#?}");
             assert!(headline(&snapshot).title.starts_with("النت مقطوع"));
+        }
+    }
+}
+
+/// The faults of the line, one after the other.
+fn log(world: &World) -> Vec<&Incident> {
+    let faults = world.incidents.values();
+    let mut log: Vec<_> = faults.filter(|i| i.kind != FaultKind::Dns).collect();
+    log.sort_by_key(|i| i.start);
+    log
+}
+
+#[test]
+fn a_weak_line_is_not_told_of_twice() {
+    // So few packets get lost that the line looks fine for minutes now and then.
+    let mut entries = 0;
+    let places = [Segment::PcRouter, PLACE, Segment::Provider];
+    for (n, place) in places.into_iter().enumerate() {
+        for mode in MODES {
+            for seed in 0..3 {
+                let mut world = healthy(seed + 10 * n as u64, mode);
+                world.run_with(Fault::Loss(place, 0.01), 1_500.0);
+                let log = log(&world);
+                entries += log.len();
+                for pair in log.windows(2) {
+                    let [before, after] = pair else { continue };
+                    let end = before.end.expect("only the last one goes on");
+                    assert!(end < after.start, "{mode:?} {seed}: {before:?} {after:?}");
+                }
+            }
+        }
+    }
+    assert!(
+        (18..=30).contains(&entries),
+        "{entries} entries for 18 faults"
+    );
+}
+
+#[test]
+fn what_is_over_does_not_count_for_what_comes_next() {
+    for seed in 0..12 {
+        let mut world = healthy(seed, Mode::Match);
+        // Trouble of several others that looks like one fault for a while, and then no more.
+        world.run_with(Fault::ServerDown(SERVER_A), 27.0);
+        world.run_with(Fault::LossDown(Segment::Game, 0.6), 36.0);
+        world.run_with(Fault::ServerDown(SERVER_B), 40.0);
+        let stopped = world.now.wall;
+        world.run(240.0);
+        let began = world.now.wall;
+        world.run_with(Fault::Loss(Segment::Game, 0.4), 30.0);
+        world.run(60.0);
+        for fault in log(&world) {
+            let end = fault.end.unwrap_or(i64::MAX);
+            let both = fault.start < stopped && end > began;
+            assert!(!both, "{seed}: {fault:?} from {stopped} to {began}");
         }
     }
 }

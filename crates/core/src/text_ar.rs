@@ -1213,6 +1213,8 @@ pub enum EventKind {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EventRow {
     pub kind: EventKind,
+    /// The time to look at for this one and no other.
+    pub at: i64,
     pub start: i64,
     /// The same as the start for a moment, and nothing for what still goes on.
     pub end: Option<i64>,
@@ -1228,6 +1230,7 @@ pub fn events(store: &Store, limit: u32) -> store::Result<Vec<EventRow>> {
         let (text, level) = incident(&i);
         EventRow {
             kind: EventKind::Fault,
+            at: i.focus(),
             start: i.start,
             end: i.end,
             text,
@@ -1237,6 +1240,7 @@ pub fn events(store: &Store, limit: u32) -> store::Result<Vec<EventRow>> {
     });
     let gaps = store.gaps(limit)?.into_iter().map(|g| EventRow {
         kind: EventKind::Gap,
+        at: (g.start + g.end) / 2,
         start: g.start,
         end: Some(g.end),
         text: gap(g.reason).to_owned(),
@@ -1247,6 +1251,7 @@ pub fn events(store: &Store, limit: u32) -> store::Result<Vec<EventRow>> {
         let verdict = m.verdict.as_ref();
         EventRow {
             kind: EventKind::Lag,
+            at: m.at,
             start: m.at,
             end: Some(m.at),
             text: moment(&m),

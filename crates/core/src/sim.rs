@@ -65,6 +65,8 @@ pub enum Fault {
     GameHangs(i64, i64),
     /// One public server is in trouble. Everything else is fine.
     ServerDown(Ipv4Addr),
+    /// One public server leaves this share of pings unanswered. It has better things to do.
+    ServerSkips(Ipv4Addr, f64),
     /// The server never answers long pings.
     RefusesLarge(Ipv4Addr),
     DnsDown,
@@ -191,6 +193,7 @@ impl Network {
                 Fault::SkipsPings(r, p) => lost |= r == role && self.rng.unit() < p,
                 Fault::AnswersLate(r, extra) if r == role => ms += extra,
                 Fault::ServerDown(a) => lost |= a == address,
+                Fault::ServerSkips(a, p) => lost |= a == address && self.rng.unit() < p,
                 Fault::RefusesLarge(a) => lost |= large && a == address,
                 Fault::PingsBlocked | Fault::Unplugged => lost = true,
                 _ => {}

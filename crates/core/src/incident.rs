@@ -226,11 +226,20 @@ impl Open {
     fn is_followed_by(&self, finding: &Finding) -> bool {
         // Windows knows when the cable is out. That is a fact and not an opinion.
         let known = finding.evidence.is_infinite();
-        let elsewhere = |place: &Segment| !self.incident.segments.contains(place);
         (self.passed || known)
             && self.incident.level >= Level::Medium
             && finding.level == Level::High
-            && finding.segments.iter().all(elsewhere)
+            && self.is_elsewhere(finding)
+    }
+
+    /// Whether `finding` is about another fault that was over before this one began.
+    fn came_after(&self, finding: &Finding) -> bool {
+        finding.last_bad <= self.lasted.first && self.is_elsewhere(finding)
+    }
+
+    fn is_elsewhere(&self, finding: &Finding) -> bool {
+        let here = &self.incident.segments;
+        finding.segments.iter().all(|place| !here.contains(place))
     }
 
     /// Whether the line is dead now after it was only weak, or the other way round. Each of the two
@@ -378,6 +387,12 @@ pub struct Tracker {
     first_key: u64,
     count: u64,
     open: Option<Open>,
+    /// The incident that was closed last, until it is certain that its fault has stopped. A weak
+    /// line looks fine for a while now and then, and what it loses next belongs to the same fault.
+    closed: Option<Open>,
+    /// The incidents that are closed cover what got lost until then. No other one reaches back into
+    /// that time.
+    told: Option<i64>,
     /// Faults that began before this belong to an incident that is closed.
     not_before: i64,
     /// What was known about the running incident lately, oldest first.
@@ -396,6 +411,19 @@ impl Tracker {
 
     pub fn current(&self) -> Option<&Incident> {
         self.open.as_ref().map(|o| &o.incident)
+    }
+
+    /// The kind of the fault that may not have stopped although its incident is closed, and when its
+    /// first and its last bad packets were sent.
+    pub fn closed(&self) -> Option<(FaultKind, i64, i64)> {
+        let closed = self.closed.as_ref()?;
+        let Spell { first, last } = closed.lasted;
+        Some((closed.incident.kind, first, last))
+    }
+
+    /// That fault has stopped for certain.
+    pub fn settle(&mut self) {
+        self.closed = None;
     }
 
     /// The running incident as it stands now, which may be further than what was written last.
@@ -472,6 +500,14 @@ impl Tracker {
         for finding in over {
             match &self.open {
                 Some(_) if finding.first_bad < self.not_before => continue,
+                Some(open) if open.came_after(finding) => {
+                    // Nobody noticed it until something else went wrong.
+                    if finding.is_sure() {
+                        let missed = self.begin(now, finding).finished(now);
+                        changes.push(Change::Write(missed));
+                    }
+                    continue;
+                }
                 Some(open) => {
                     let back = open.quiet_since.is_some() && finding.first_bad > open.lasted.last;
                     self.take(now, finding);
@@ -481,7 +517,7 @@ impl Tracker {
                     }
                 }
                 // It came and went between two evaluations.
-                None if finding.is_sure() => self.open = Some(self.begin(now, finding)),
+                None if finding.is_sure() => self.open = Some(self.begin_or_reopen(now, finding)),
                 None => {}
             }
             if let Some(open) = &mut self.open {
@@ -493,8 +529,9 @@ impl Tracker {
             Some(finding) => {
                 if let Some(open) = &mut self.open {
                     let moved = open.is_followed_by(finding);
-                    let guess = open.incident.level < Level::High
-                        && finding.first_bad - open.lasted.first < FIRST_GUESS_MS;
+                    let before = finding.first_bad - open.lasted.first;
+                    let guess =
+                        before <= 0 || open.incident.level < Level::High && before < FIRST_GUESS_MS;
                     let since = match moved && !guess {
                         true => Some(finding.first_bad),
                         false => open.has_changed(finding),
@@ -522,7 +559,7 @@ impl Tracker {
                 }
                 let since = *self.doubt_since.get_or_insert(now.mono);
                 if finding.is_sure() || now.mono - since >= DOUBT_FOR_MS {
-                    let open = self.begin(now, finding);
+                    let open = self.begin_or_reopen(now, finding);
                     changes.push(Change::Write(open.incident.clone()));
                     self.open = Some(open);
                     self.doubt_since = None;
@@ -538,7 +575,9 @@ impl Tracker {
                             changes.push(Change::Write(open.finished(now)));
                         }
                         Some(quiet) if now.mono - quiet >= CLOSE_AFTER_MS => {
+                            let closed = self.open.clone();
                             changes.extend(self.close(now));
+                            self.closed = closed;
                         }
                         Some(_) => {}
                     }
@@ -550,15 +589,18 @@ impl Tracker {
 
     /// Ends the running incident.
     pub fn close(&mut self, now: Now) -> Option<Change> {
+        self.closed = None;
         self.past.clear();
         self.not_before = i64::MIN;
         let open = self.open.take()?;
+        self.told = Some(open.lasted.last);
         Some(Change::Write(open.finished(now)))
     }
 
     /// Drops the running incident, because it was a false alarm.
     pub fn discard(&mut self) -> Option<Change> {
         self.doubt_since = None;
+        self.closed = None;
         self.past.clear();
         self.not_before = i64::MIN;
         self.open.take().map(|o| Change::Discard(o.incident.key))
@@ -627,13 +669,29 @@ impl Tracker {
         changes
     }
 
+    /// Goes on with the incident that was closed last if `finding` rests on the same packets, and
+    /// begins another one otherwise.
+    fn begin_or_reopen(&mut self, now: Now, finding: &Finding) -> Open {
+        let same = |o: &Open| finding.first_bad <= o.lasted.last && !o.is_apart_from(finding);
+        let Some(mut open) = self.closed.take().filter(same) else {
+            return self.begin(now, finding);
+        };
+        open.absorb(finding, now);
+        open.quiet_since = None;
+        open.returned = Some(now.mono);
+        open.written = now.mono;
+        open
+    }
+
     fn begin(&mut self, now: Now, finding: &Finding) -> Open {
         let key = self.first_key + self.count;
         self.count += 1;
+        let earliest = self.told.map_or(i64::MIN, |told| told + 1);
+        let first = finding.first_bad.max(earliest);
         let mut open = Open {
             incident: Incident {
                 key,
-                start: now.wall_at(finding.first_bad),
+                start: now.wall_at(first),
                 end: None,
                 kind: finding.kind,
                 segments: finding.segments.clone(),
@@ -653,8 +711,11 @@ impl Tracker {
             certain: false,
             passed: false,
             noticed: now.mono,
-            lasted: Spell::of(finding),
-            earliest: i64::MIN,
+            lasted: Spell {
+                first,
+                last: finding.last_bad.max(first),
+            },
+            earliest,
             silence: None,
             silent_before: 0,
             weakness: None,
@@ -880,6 +941,94 @@ mod tests {
         t.update(at(25), None, &[alone]);
         let incident = t.current().unwrap();
         assert_eq!((&incident.segments[..], incident.level), (PC, Level::High));
+    }
+
+    /// Nothing is wrong during these seconds. Returns what was written.
+    fn quiet(t: &mut Tracker, seconds: std::ops::Range<i64>) -> Vec<Change> {
+        seconds.flat_map(|s| t.update(at(s), None, &[])).collect()
+    }
+
+    #[test]
+    fn a_fault_that_was_not_over_goes_on_in_its_incident() {
+        let mut t = Tracker::default();
+        let first = written(&t.update(at(20), Some(&finding(2, 20, CABLE, 0.99)), &[]));
+        let closed = quiet(&mut t, 21..40);
+        assert_eq!(written(&closed[1..]).end, Some(at(20).wall));
+        assert!(t.current().is_none());
+        assert_eq!(t.closed(), Some((FaultKind::Loss, 2_000, 20_000)));
+
+        // The next lost packets only mean something together with the ones from before.
+        let again = written(&t.update(at(40), Some(&finding(2, 40, CABLE, 0.99)), &[]));
+        assert_eq!((again.key, again.end), (first.key, None));
+        assert_eq!(again.start, at(2).wall);
+        assert_eq!(t.closed(), None);
+        // It is still the same one when it is noticed after it stopped again.
+        quiet(&mut t, 41..60);
+        let once_more = finding(2, 61, CABLE, 0.99);
+        let changes = t.update(at(65), None, &[once_more]);
+        let last = changes.last().cloned();
+        let last = written(&[last.expect("nothing was written")]);
+        assert_eq!((last.key, last.end), (first.key, Some(at(61).wall)));
+    }
+
+    #[test]
+    fn no_incident_reaches_back_into_one_that_is_closed() {
+        let mut t = Tracker::default();
+        let first = written(&t.update(at(20), Some(&finding(2, 20, CABLE, 0.99)), &[]));
+        quiet(&mut t, 21..40);
+        let next = written(&t.update(at(41), Some(&finding(38, 41, CABLE, 0.99)), &[]));
+        assert_ne!(next.key, first.key);
+        assert_eq!(next.start, at(38).wall);
+        // Seen as a whole, the line may have been bad all along. The first part has been told.
+        t.update(at(60), Some(&finding(2, 60, CABLE, 0.99)), &[]);
+        assert_eq!(t.current().unwrap().start, at(20).wall + 1);
+
+        // Once it is certain that the fault has stopped, there is nothing to go on with.
+        quiet(&mut t, 61..80);
+        t.settle();
+        let other = written(&t.update(at(90), Some(&finding(59, 90, CABLE, 0.99)), &[]));
+        assert_ne!(other.key, next.key);
+        assert_eq!(other.start, at(60).wall + 1);
+    }
+
+    #[test]
+    fn a_fault_that_shows_only_later_has_an_incident_of_its_own() {
+        let mut t = Tracker::default();
+        let outage = Finding {
+            kind: FaultKind::Outage,
+            ..finding(50, 53, PC, 0.99)
+        };
+        let running = written(&t.update(at(53), Some(&outage), &[]));
+        let before = Finding {
+            moved: true,
+            ..finding(10, 50, &[Segment::Game], 0.99)
+        };
+        let still = Finding {
+            last_bad: 60_000,
+            ..outage
+        };
+        let missed = written(&t.update(at(60), Some(&still), &[before]));
+        assert_eq!(missed.segments, [Segment::Game]);
+        assert_eq!(missed.start, at(10).wall);
+        assert_eq!(missed.end, Some(at(50).wall));
+        let now = t.current().unwrap();
+        assert_eq!((now.key, &now.segments[..]), (running.key, PC));
+        assert_eq!((now.start, now.end), (at(50).wall, None));
+    }
+
+    #[test]
+    fn a_verdict_on_the_same_time_corrects_the_one_before() {
+        let mut t = Tracker::default();
+        let first = written(&t.update(at(5), Some(&finding(1, 5, CABLE, 0.99)), &[]));
+        // Windows says that it is the cable next to the PC.
+        let known = Finding {
+            kind: FaultKind::Outage,
+            evidence: f64::INFINITY,
+            ..finding(1, 6, PC, 0.99)
+        };
+        let corrected = written(&t.update(at(6), Some(&known), &[]));
+        assert_eq!((corrected.key, &corrected.segments[..]), (first.key, PC));
+        assert_eq!((corrected.start, corrected.end), (at(1).wall, None));
     }
 
     #[test]

@@ -281,13 +281,8 @@ export const freeze = (name, seconds) =>
     Start-Sleep ${seconds}
     [Native.Api]::NtResumeProcess($handle) | Out-Null`);
 
-/** The same without waiting for the end, like a program that is far too busy. */
-export function keepBusy(name, seconds) {
-  const script = `${NATIVE}
-    $handle = (Get-Process ${name})[0].Handle
-    [Native.Api]::NtSuspendProcess($handle)
-    Start-Sleep ${seconds}
-    [Native.Api]::NtResumeProcess($handle)`;
+/** Starts a script and does not wait for its end. */
+function meanwhile(script) {
   const code = Buffer.from(script, 'utf16le').toString('base64');
   powershell(
     `Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile',
@@ -295,6 +290,14 @@ export function keepBusy(name, seconds) {
     'ignore',
   );
 }
+
+/** The same without waiting for the end, like a program that is far too busy. */
+export const keepBusy = (name, seconds) =>
+  meanwhile(`${NATIVE}
+    $handle = (Get-Process ${name})[0].Handle
+    [Native.Api]::NtSuspendProcess($handle)
+    Start-Sleep ${seconds}
+    [Native.Api]::NtResumeProcess($handle)`);
 
 const show = (title, command) =>
   powershell(`${NATIVE} [Native.Api]::ShowWindow(${find(title)}, ${command}) | Out-Null`);
@@ -502,25 +505,34 @@ export const adapters = () =>
     Format-Table -AutoSize Name, InterfaceDescription, HardwareInterface, Status | Out-String -Width 200`);
 
 /**
- * Takes the network away for a while, and returns at once. A virtual machine can have more than
- * one real adapter.
+ * Takes the network away for a while, and returns at once. A virtual machine can have more than one
+ * real adapter. If they stayed away, nobody would ever hear of this trial again, so one attempt to
+ * bring them back is not enough.
  */
 export const unplug = (seconds) =>
-  powershell(
-    `$names = (Get-NetAdapter -Physical | Where-Object Status -eq 'Up' |
-      ForEach-Object { "'$($_.Name)'" }) -join ','
-    $work = "Disable-NetAdapter -Confirm:\`$false -Name $names; Start-Sleep ${seconds}; " +
-      "Enable-NetAdapter -Name $names"
-    Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile', '-Command', $work`,
-    'ignore',
-  );
+  meanwhile(`
+    $names = @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up').Name
+    Disable-NetAdapter -Confirm:$false -Name $names
+    Start-Sleep ${seconds}
+    foreach ($attempt in 1..60) {
+      Enable-NetAdapter -Name $names -ErrorAction SilentlyContinue
+      Start-Sleep 2
+      $now = @(Get-NetAdapter -Name $names -ErrorAction SilentlyContinue).Status
+      if ($now -contains 'Up' -and $now -notcontains 'Disabled') { break }
+      if ($attempt % 20 -eq 0) { Restart-NetAdapter -Name $names -ErrorAction SilentlyContinue }
+    }`);
 
-/** Waits until web pages open again. */
+/** Waits until web pages open again. Without that, nobody hears how the trial ended. */
 export const waitForWeb = () =>
   powershell(`
-    $end = (Get-Date).AddSeconds(60)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $restarted = $false
     while (-not (Test-NetConnection github.com -Port 443 -InformationLevel Quiet)) {
-      if ((Get-Date) -gt $end) { throw 'the network did not come back' }
+      if ($clock.Elapsed.TotalSeconds -gt 60) { throw 'the network did not come back' }
+      if ($clock.Elapsed.TotalSeconds -gt 25 -and -not $restarted) {
+        $restarted = $true
+        Get-NetAdapter -Physical | Restart-NetAdapter -ErrorAction SilentlyContinue
+      }
       Start-Sleep 1
     }`);
 

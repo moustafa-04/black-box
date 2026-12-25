@@ -152,6 +152,8 @@ export interface Status {
 export interface EventRow {
   /** A fault, a moment at which the user felt lag, or a period without data. */
   kind: 'fault' | 'lag' | 'gap';
+  /** The time to look at for this one and no other. */
+  at: number;
   start: number;
   end: number | null;
   text: string;

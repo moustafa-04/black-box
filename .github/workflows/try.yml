@@ -48,7 +48,9 @@ jobs:
         shell: powershell
         continue-on-error: true
       - run: npm ci --prefix e2e --no-audit --no-fund
+      # If it gets stuck, what it has seen until then is still kept.
       - run: node e2e/try.mjs (Get-Item installer/*.exe).FullName pictures (Get-Item older/*.exe).FullName
+        timeout-minutes: 24
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -105,6 +105,32 @@ fn one_public_server_in_trouble_is_not_the_providers_fault() {
     }
 }
 
+#[test]
+fn a_public_server_that_neglects_pings_hides_no_fault_and_moves_none() {
+    let places = [Segment::RouterProvider, Segment::Provider, Segment::Game];
+    for share in [0.03, 0.1, 1.0] {
+        for (n, server) in [SERVER_A, SERVER_B].into_iter().enumerate() {
+            for place in places {
+                let mut world = World::new(20 + n as u64, targets(false, true));
+                world.engine.set_mode(world.now, Mode::Match);
+                world.net.faults.push(Fault::ServerSkips(server, share));
+                world.run(200.0);
+                assert!(
+                    world.incidents.is_empty(),
+                    "{share}: {:#?}",
+                    world.incidents
+                );
+                world.run_with(Fault::Loss(place, 0.2), 60.0);
+                expect(&world, place, Level::Medium);
+                world.run(30.0);
+                let incident = only_incident(&world);
+                assert_eq!(incident.segments, [place], "{share}: {incident:#?}");
+                assert!(incident.level >= Level::Medium, "{share}: {incident:#?}");
+            }
+        }
+    }
+}
+
 // ---- "Everything fine except the game: game server or its route." ---------------------------
 
 #[test]

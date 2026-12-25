@@ -669,6 +669,16 @@ fn it_is_known_how_far_back_the_records_go() {
     let medians = |from, to| store.medians(5, from, to).unwrap().len();
     assert_eq!(medians(T0, T0 + 2 * MINUTE), 2);
     assert_eq!(medians(T0 + MINUTE, i64::MAX), 2);
+
+    // The PC went to sleep before anything was measured.
+    let slept = Gap {
+        start: T0 - MINUTE,
+        end: T0,
+        reason: GapReason::Sleep,
+    };
+    store.apply(Effect::Store(Record::Gap(slept)));
+    store.flush(T0 + 2 * MINUTE + KEEP_RAW_MS).unwrap();
+    assert_eq!(store.first_seen().unwrap(), Some(T0 - MINUTE));
 }
 
 #[test]

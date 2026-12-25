@@ -22,6 +22,13 @@ a fault at all, the headline itself is "غير مؤكد". Windows from 6 seconds
 side by side, so a short cut and a weak trickle are both found. Where a cut of a second was shows
 best in the packets sent while it lasted, so these are judged on their own as well.
 
+A device or a public server may neglect pings of its own accord while everything else gets through.
+Everybody who is asked may be one of those. What it did in the 15 minutes before a fault tells what to
+expect of it while something else is wrong: a server that skipped every tenth ping all along does not
+turn a weak cable into the provider's fault, and one that is down for the evening does not hide
+trouble with the game. One public server alone is never called a fault of the line, because the other
+one shows that the line is fine.
+
 Faults move. A router that restarts first answers nothing, then it answers while everything behind
 it still does not. So the results of a running fault are also compared with the idea of two faults
 in a row, in different places. If that explains them far better, the old fault is over, and the new
@@ -48,6 +55,11 @@ and calls the line fine only after 10 quiet seconds. A fault that returns within
 the same incident. For the next minute the window keeps to one sentence about it, "النت يتقطع" where
 nothing got through at times, instead of changing with every pause. The pauses count in the share of
 lost packets, in the window as in the log, but not in the added milliseconds.
+
+A line that loses one packet in a hundred looks fine for minutes at times. The log must not tell of
+that twice. So a closed incident goes on if what gets lost later only means something together with
+what was lost before, and no incident reaches back into the time of another one. Once a fault has
+stopped for certain, by the same measure as above, its packets no longer count for the next one.
 
 When every ping to the internet vanishes, the app also opens two web pages. If they work, pings are
 blocked and the line is fine. Where pings used to work, they have to work twice, because one page
@@ -135,6 +147,7 @@ The tests run the real engine against a simulated network in virtual time. They 
 | Router bad: between the PC and the router | `router_bad_means_the_problem_is_between_pc_and_router` |
 | Router fine, the rest bad: cable or intermediate router | `router_fine_and_the_rest_bad_means_cable_or_intermediate_router`, `a_visible_intermediate_router_separates_it_from_the_cable` |
 | Router and MikroTik fine, internet bad: the provider | `router_and_provider_fine_but_internet_bad_means_the_provider`, `one_public_server_in_trouble_is_not_the_providers_fault` |
+| A public server that neglects pings hides no other fault and moves none | `a_public_server_that_neglects_pings_hides_no_fault_and_moves_none`, `a_public_server_that_neglects_pings_is_not_what_was_felt`, `faults_are_located_while_a_public_server_neglects_pings` |
 | Only the game bad: its server or the route to it | `everything_fine_except_the_game_means_the_game_server_or_its_route` |
 | A hop that is silent while later hops are healthy ignores pings | `a_silent_hop_with_healthy_later_hops_is_ignoring_ping`, `a_hop_that_is_silent_from_the_start_is_never_said_to_skip_pings`, `a_hop_that_only_neglects_pings_is_not_a_fault_either`, `a_fault_next_to_a_silent_hop_is_reported_without_guessing_the_side` |
 | A game server that does not answer pings is not lag | `a_game_server_that_never_answers_pings_is_not_lag` |
@@ -143,6 +156,7 @@ The tests run the real engine against a simulated network in virtual time. They 
 | An outage is recorded as long as it was, whatever came before and after it | all of `outages.rs` |
 | The numbers are those of the fault | `a_fault_is_said_to_be_as_large_as_it_is`, `a_long_evening_is_as_bad_as_it_was_on_average` |
 | The window does not blink, and a fault that comes and goes is one incident | all of `returning.rs` |
+| No time is told of twice, and what is over does not count for what comes next | `a_weak_line_is_not_told_of_twice`, `what_is_over_does_not_count_for_what_comes_next` |
 | Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
 | Show confidence, and "غير مؤكد" when evidence is weak | `confidence_grows_with_the_evidence`, `weak_evidence_is_called_uncertain` |
 | Sleep and shutdown are "no data", never an outage | all of `gaps.rs` |
