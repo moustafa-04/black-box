@@ -328,6 +328,53 @@ mod tests {
         assert_eq!(suggest(&route).len(), 3);
     }
 
+    const SERVER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 44);
+    const NEAR_SERVER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
+    const KNOWN: [Ipv4Addr; 2] = [ROUTER, MIKROTIK];
+
+    /// The same path to a game server that never answers.
+    fn to_silent_server(
+        devices: &'static [Ipv4Addr],
+        quiet: &'static [Ipv4Addr],
+        hidden: &'static [Ipv4Addr],
+    ) -> impl Fn(Ipv4Addr, Option<u8>, u32) -> Echo + Sync {
+        let path = path(devices, quiet, hidden);
+        move |address, ttl, ms| match path(address, ttl, ms) {
+            Echo::Reply { .. } if address == SERVER => Echo::Nothing,
+            answer => answer,
+        }
+    }
+
+    #[test]
+    fn a_game_server_that_answers_is_measured_itself() {
+        let echo = path(&[ROUTER, MIKROTIK, UPSTREAM], &[], &[]);
+        let (target, shows) = approach(&echo, SERVER, &KNOWN).unwrap();
+        assert_eq!((target.role, target.address), (Role::Game, SERVER));
+        assert_eq!((target.via_ttl, shows), (None, Shows::Everything));
+    }
+
+    #[test]
+    fn the_last_device_that_answers_stands_in_for_a_silent_server() {
+        let devices = &[ROUTER, MIKROTIK, UPSTREAM, NEAR_SERVER, SERVER];
+        let echo = to_silent_server(devices, &[], &[SERVER]);
+        let (target, shows) = approach(&echo, SERVER, &KNOWN).unwrap();
+        assert_eq!((target.role, target.address), (Role::Game, NEAR_SERVER));
+        assert_eq!((target.via_ttl, shows), (None, Shows::Delay));
+
+        // If it refuses direct pings, it still shows itself in passing.
+        let echo = to_silent_server(devices, &[NEAR_SERVER], &[SERVER]);
+        let (target, _) = approach(&echo, SERVER, &KNOWN).unwrap();
+        assert_eq!((target.address, target.via_ttl), (NEAR_SERVER, Some(4)));
+    }
+
+    #[test]
+    fn a_device_at_home_does_not_stand_in_for_the_server() {
+        let echo = to_silent_server(&[ROUTER, MIKROTIK, UPSTREAM], &[], &[UPSTREAM]);
+        assert_eq!(approach(&echo, SERVER, &KNOWN), None);
+        // Neither does one inside the provider's network.
+        assert_eq!(approach(&echo, SERVER, &[ROUTER]), None);
+    }
+
     #[test]
     fn provider_networks_count_as_private() {
         assert!(is_private(Ipv4Addr::new(100, 72, 1, 1)));

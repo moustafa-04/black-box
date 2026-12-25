@@ -134,7 +134,7 @@ mod tests {
     use crate::diagnosis::Segment;
     use crate::pc::{Load, Share};
     use crate::schedule::Mode;
-    use crate::sim::{targets, Fault, World};
+    use crate::sim::{targets, Fault, World, GAME};
 
     struct Play {
         world: World,
@@ -221,6 +221,17 @@ mod tests {
         let glance = Play::new().during(Fault::Loss(Segment::Provider, 0.3), 20.0);
         assert_eq!(text(&glance).0, "المزوّد");
         assert!(text(&glance).1.starts_with("ضياع"), "{glance:?}");
+        assert!(glance.ping.is_some());
+    }
+
+    #[test]
+    fn a_server_that_stops_is_named_with_its_longest_stop() {
+        let mut play = Play::new();
+        play.world.play(Some(GAME));
+        play.after(60.0);
+        let glance = play.during(Fault::ServerStalls(2_000, 500), 20.0);
+        assert_eq!(glance.tone, Tone::Bad);
+        assert_eq!(text(&glance), ("السيرفر", "توقف \u{2066}528 ms\u{2069}"));
         assert!(glance.ping.is_some());
     }
 

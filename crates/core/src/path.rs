@@ -234,8 +234,9 @@ pub(crate) fn size(finding: &FindingView) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::model::{LinkInfo, LinkState};
-    use crate::sim::{targets, Fault, World, SERVER_A};
+    use crate::sim::{targets, Fault, World, GAME, QUIET_GAME, SERVER_A};
     use crate::text_ar::{blame, headline};
+    use crate::window::Shows;
     use Condition::*;
 
     fn after(targets: Vec<crate::model::Target>, faults: &[Fault], seconds: f64) -> Snapshot {
@@ -270,6 +271,47 @@ mod tests {
         // The faster of the two public servers answers after 40 ms.
         assert!((40.0..46.0).contains(&shown(3).unwrap()), "{legs:#?}");
         assert!((65.0..75.0).contains(&shown(4).unwrap()));
+    }
+
+    #[test]
+    fn a_game_server_counts_as_measured_as_soon_as_it_is_heard() {
+        let mut world = World::new(7, targets(false, true));
+        world.net.faults.push(Fault::IgnoresPing(Role::Game));
+        world.run(30.0);
+        let game = |world: &World| legs(&world.engine.snapshot()).pop().unwrap();
+        let before = game(&world);
+        assert_eq!(
+            (before.condition, &before.says[..]),
+            (Unknown, "لا يُقاس بعد")
+        );
+        world.play(Some(GAME));
+        world.run(10.0);
+        let after = game(&world);
+        assert_eq!((after.condition, &after.says[..]), (Good, "سليم"));
+        assert_eq!(after.remark.as_deref(), Some("لا يرد على البنق"));
+        assert_eq!(after.value, None);
+
+        world.net.faults.push(Fault::ServerStalls(2_000, 500));
+        world.run(30.0);
+        let bad = game(&world);
+        assert_eq!((bad.condition, &bad.says[..]), (Bad, "تتوقف حزمه"));
+        assert_eq!(bad.harm, Some(Harm::Loss));
+        let value = bad.value.unwrap();
+        assert_eq!((&value.amount[..], value.unit), ("528", "ms"));
+    }
+
+    #[test]
+    fn a_device_that_stands_in_for_the_server_is_told_apart() {
+        let mut world = World::new(7, targets(false, false));
+        world.play(Some(QUIET_GAME));
+        world.run(10.0);
+        let hop = targets(false, true).pop().unwrap();
+        world.measure(hop, QUIET_GAME, Shows::Delay);
+        world.run(10.0);
+        let leg = legs(&world.engine.snapshot()).pop().unwrap();
+        assert_eq!(leg.name, "سيرفر اللعبة");
+        assert_eq!(leg.remark.as_deref(), Some("البنق لأقرب جهاز قبله"));
+        assert!(leg.value.is_some());
     }
 
     #[test]

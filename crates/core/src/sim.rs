@@ -735,8 +735,8 @@ fn report_game(net: &Mutex<Network>, events: &Events, ended: &Receiver<()>) {
         })
     };
     events.listening(Listening::Works);
-    let past = (begun - PLAYED_MS..begun).step_by(1_000);
-    let mut heard = past.fold(true, |heard, until| heard && report(until));
+    let mut past = (begun - PLAYED_MS..begun).step_by(1_000);
+    let mut heard = past.all(&mut report);
     while heard && ended.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
         heard = report(now());
     }

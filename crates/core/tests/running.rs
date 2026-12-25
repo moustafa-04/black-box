@@ -3,9 +3,9 @@
 use blackbox_core::diagnosis::Segment;
 use blackbox_core::engine::State;
 use blackbox_core::model::{GapReason, Role};
-use blackbox_core::runner::{Monitor, Status, Storage};
+use blackbox_core::runner::{Listening, Monitor, Status, Storage};
 use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{Activity, Fault, Pretend, PROVIDER, ROUTER};
+use blackbox_core::sim::{Activity, Fault, Pretend, GAME, PROVIDER, ROUTER};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -129,6 +129,41 @@ fn match_mode_comes_and_goes_with_the_game() {
     let games = monitor.query(|store| store.games(10).unwrap()).unwrap();
     assert_eq!(games.len(), 2, "{games:?}");
     assert!(games.iter().all(|(_, end)| end.is_some()));
+}
+
+#[test]
+fn the_game_server_is_found_and_measured_while_the_game_runs() {
+    let folder = Folder::new("server");
+    let (monitor, pc) = start(&folder);
+    let status = wait_for(&monitor, 5, |s| !s.snapshot.stations.is_empty());
+    assert_eq!(status.listening, Listening::Off);
+    let measured = |s: &Status| {
+        let mut all = s.snapshot.stations.iter();
+        all.any(|s| s.target.address == GAME && s.figures.median_us.is_some())
+    };
+    assert!(!measured(&status));
+
+    pc.set_activity(Activity::PLAYING);
+    let status = wait_for(&monitor, 10, measured);
+    assert_eq!(status.listening, Listening::Works);
+    let server = status.snapshot.server.unwrap();
+    assert_eq!(*server.address.ip(), GAME);
+    // Looking for the devices at home again does not touch it.
+    let known = status.snapshot.stations.iter().map(|s| s.target.clone());
+    monitor.save_route(known.filter(|t| t.role != Role::Game).collect());
+    let status = wait_for(&monitor, 5, |s| s.route_confirmed);
+    assert!(measured(&status), "{status:#?}");
+
+    pc.set_activity(Activity::IDLE);
+    let status = wait_for(&monitor, 10, |s| s.game.is_none());
+    assert_eq!(status.listening, Listening::Off);
+    assert_eq!(status.snapshot.server, None);
+    assert!(!measured(&status));
+    let stored = monitor.query(|store| (store.matches(10).unwrap(), store.targets().unwrap()));
+    let (matches, targets) = stored.unwrap();
+    assert_eq!(matches.len(), 1, "{matches:?}");
+    assert_eq!(*matches[0].server.ip(), GAME);
+    assert!(targets.iter().all(|t| t.role != Role::Game));
 }
 
 #[test]

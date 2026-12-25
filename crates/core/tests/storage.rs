@@ -8,6 +8,7 @@ use blackbox_core::moment::{Cause, Explanation, Facts, Moment};
 use blackbox_core::pc::{Load, Part, Share, Usage};
 use blackbox_core::sim;
 use blackbox_core::store::{Store, DAY_MS, KEEP_RAW_MS, KEEP_SUMMARY_MS};
+use blackbox_core::stream::{Direction, Second};
 use std::path::PathBuf;
 
 const T0: i64 = 1_800_000_000_000 / 60_000 * 60_000;
@@ -137,6 +138,16 @@ fn long_packets_are_counted_but_do_not_shift_the_latency() {
     assert_eq!((m.min_us, m.max_us), (Some(40_000), Some(40_000)));
 }
 
+fn second(at: i64) -> Second {
+    Second {
+        at,
+        received: 62,
+        sent: 61,
+        receive_gap_ms: 180,
+        send_gap_ms: 17,
+    }
+}
+
 #[test]
 fn raw_data_lives_seven_days_and_summaries_one_year() {
     let mut store = Store::in_memory().unwrap();
@@ -146,6 +157,7 @@ fn raw_data_lives_seven_days_and_summaries_one_year() {
     let mut now = T0;
     while now < end {
         put(&mut store, sample(now, 5, Some(40_000)));
+        store.apply(Effect::Store(Record::Traffic(now, second(now))));
         store.flush(now + 1).unwrap();
         now += step;
     }
@@ -153,6 +165,7 @@ fn raw_data_lives_seven_days_and_summaries_one_year() {
     let oldest_raw = now - raw.first().unwrap().ts;
     assert!((KEEP_RAW_MS..=KEEP_RAW_MS + 2 * step).contains(&oldest_raw));
     assert!(raw.len() as i64 >= KEEP_RAW_MS / step - 1);
+    assert_eq!(store.traffic(0, i64::MAX).unwrap().len(), raw.len());
 
     let minutes = store.minutes(0, i64::MAX).unwrap();
     let oldest = now - minutes.first().unwrap().minute * MINUTE;
@@ -456,6 +469,68 @@ fn the_times_of_the_game_are_kept() {
 }
 
 #[test]
+fn a_match_is_written_down_while_it_lasts() {
+    let mut store = Store::in_memory().unwrap();
+    let on = |start: i64, end: i64, server: &str| Match {
+        start,
+        end,
+        server: server.parse().unwrap(),
+    };
+    let first = on(T0, T0 + MINUTE, "203.0.113.7:26503");
+    let second_one = on(T0 + 20 * MINUTE, T0 + 30 * MINUTE, "203.0.113.90:26511");
+    for game in [on(T0, T0, "203.0.113.7:26503"), first, second_one] {
+        store.apply(Effect::Store(Record::Match(game)));
+        store.flush(game.end).unwrap();
+    }
+    assert_eq!(store.matches(10).unwrap(), [second_one, first]);
+
+    store.apply(Effect::Store(Record::Traffic(T0 + 5_000, second(T0))));
+    store.flush(T0 + 31 * MINUTE).unwrap();
+    // It is found by the time of the clock.
+    let during = store.traffic(first.start, first.end).unwrap();
+    assert_eq!(during, [second(T0 + 5_000)]);
+
+    store.flush(T0 + 366 * DAY_MS).unwrap();
+    assert!(store.matches(10).unwrap().is_empty());
+}
+
+#[test]
+fn a_game_server_is_remembered_but_not_measured() {
+    let mut store = Store::in_memory().unwrap();
+    store.set_targets(&sim::targets(false, false)).unwrap();
+    let before = store.targets().unwrap();
+    let game = |address: [u8; 4]| Target {
+        id: 0,
+        role: Role::Game,
+        name: "server".to_owned(),
+        address: address.into(),
+        via_ttl: Some(9),
+        answers_ping: true,
+    };
+    let one = store.remember_target(&game([203, 0, 113, 7])).unwrap();
+    let other = store.remember_target(&game([203, 0, 113, 90])).unwrap();
+    assert_ne!(one.id, other.id);
+    assert!(before.iter().all(|t| t.id != one.id && t.id != other.id));
+    let again = store.remember_target(&game([203, 0, 113, 7])).unwrap();
+    assert_eq!(again, one);
+    assert_eq!(store.targets().unwrap(), before);
+}
+
+#[test]
+fn an_incident_remembers_the_way_that_got_lost() {
+    let mut store = Store::in_memory().unwrap();
+    let lost = Incident {
+        kind: FaultKind::Loss,
+        direction: Some(Direction::Upload),
+        stall_ms: Some(320),
+        ..incident(1, T0, None)
+    };
+    write(&mut store, lost.clone());
+    store.flush(T0).unwrap();
+    assert_eq!(store.incidents(1).unwrap(), [lost]);
+}
+
+#[test]
 fn an_incident_remembers_what_this_pc_had_to_do_with_it() {
     let mut store = Store::in_memory().unwrap();
     let slow = Incident {
@@ -496,9 +571,12 @@ fn the_database_of_an_older_version_goes_on_being_used() {
     };
     assert_eq!(incident.segments, [Segment::Provider]);
     assert_eq!(incident.usage, None);
+    assert_eq!((incident.direction, incident.stall_ms), (None, None));
     mark(&mut store, moment(T0 + 5, Some(Cause::Nothing)));
+    store.apply(Effect::Store(Record::Traffic(T0 + 5, second(T0 + 5))));
     store.flush(T0 + 10).unwrap();
     assert_eq!(store.moments(10).unwrap().len(), 1);
+    assert_eq!(store.traffic(T0, T0 + 10).unwrap(), [second(T0 + 5)]);
 }
 
 /// Two simulated hours, stored as the real app would, and compared with what was sent.

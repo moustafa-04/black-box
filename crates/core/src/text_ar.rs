@@ -3,14 +3,14 @@
 use crate::diagnosis::{FaultKind, Hint, Level, Note, Segment};
 use crate::engine::{FindingView, Snapshot, State};
 use crate::incident::Incident;
-use crate::model::{GapReason, LinkState, Role, TargetId};
+use crate::model::{GapReason, LinkState, Role, Target, TargetId};
 use crate::moment::{self, Cause, Explanation, Facts, Moment};
 use crate::path;
 use crate::pc::{Load, Part, Usage};
 use crate::schedule::Mode;
 use crate::simulation::Scenario;
 use crate::store::{self, Store};
-use crate::stream::Direction;
+use crate::stream::{Direction, ServerView};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -79,7 +79,10 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
         (State::PingBlocked, _) => (
             "القياس محجوب، والنت يعمل".to_owned(),
             Tone::Doubt,
-            vec!["مواقع الويب تفتح بينما البنق لا يمر، لذلك لا يمكن الحكم على الخط.".to_owned()],
+            std::iter::once("مواقع الويب تفتح بينما البنق لا يمر، لذلك لا يمكن الحكم على الخط.")
+                .map(str::to_owned)
+                .chain(snapshot.server.as_ref().map(still_heard))
+                .collect(),
         ),
         (State::Problem, Some(finding)) => (problem(finding), Tone::Bad, explain(finding)),
         (State::Uncertain, Some(finding)) => ("غير مؤكد".to_owned(), Tone::Doubt, doubt(finding)),
@@ -93,7 +96,11 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
         (State::Healthy, _) => (
             "ممتاز".to_owned(),
             Tone::Good,
-            vec!["الطريق سليم من جهازك إلى الإنترنت.".to_owned()],
+            vec![match snapshot.server {
+                Some(_) => "الطريق سليم من جهازك إلى سيرفر اللعبة.",
+                None => "الطريق سليم من جهازك إلى الإنترنت.",
+            }
+            .to_owned()],
         ),
         _ => (
             "نقيس الآن".to_owned(),
@@ -111,12 +118,12 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
                 .to_owned(),
         );
     }
-    let name = |id: TargetId| {
-        let station = snapshot.stations.iter().find(|s| s.target.id == id);
-        isolate(station.map_or("جهاز على الطريق", |s| &s.target.name))
+    let target = |id: TargetId| {
+        let mut all = snapshot.stations.iter().map(|s| &s.target);
+        all.find(|t| t.id == id)
     };
     let fault = snapshot.finding.as_ref();
-    details.extend(snapshot.notes.iter().map(|n| note(n, fault, name)));
+    details.extend(snapshot.notes.iter().map(|n| note(n, fault, target)));
     Headline {
         title,
         details,
@@ -135,6 +142,12 @@ fn sureness(finding: &FindingView) -> Level {
         Some(_) => finding.level.min(Level::Medium),
         None => finding.level,
     }
+}
+
+/// Where pings are blocked, the game's own packets are all that is left to look at.
+fn still_heard(server: &ServerView) -> String {
+    let longest = ms(f64::from(server.longest_gap_ms));
+    format!("حزم سيرفر اللعبة تصل، وأطول انتظار بين حزمتين في آخر دقيقة {longest}.")
 }
 
 fn strained(load: &Load) -> String {
@@ -285,7 +298,7 @@ fn stalls(finding: &FindingView) -> String {
 fn one_way(direction: Direction) -> String {
     match direction {
         Direction::Upload => {
-            "الضائع هو ما يرسله جهازك، أما حزم السيرفر فتصل كاملة. وهذا ما يجعلك ترتد إلى الخلف في اللعبة."
+            "الضائع هو ما يرسله جهازك، لا ما يصل إليه. وهذا يجعلك ترتد إلى الخلف في اللعبة، لأن السيرفر لا يستلم كل حركاتك."
         }
         Direction::Download => "الضائع هو ما يصل إلى جهازك، لا ما يرسله.",
     }
@@ -391,7 +404,12 @@ fn ms(value: f64) -> String {
     isolate(&format!("{} ms", value.round()))
 }
 
-fn note(note: &Note, fault: Option<&FindingView>, name: impl Fn(TargetId) -> String) -> String {
+fn note<'a>(
+    note: &Note,
+    fault: Option<&FindingView>,
+    target: impl Fn(TargetId) -> Option<&'a Target>,
+) -> String {
+    let name = |id: TargetId| isolate(target(id).map_or("جهاز على الطريق", |t| &t.name));
     match note {
         Note::IgnoresPing { target } => {
             let consequence = match fault {
@@ -401,10 +419,16 @@ fn note(note: &Note, fault: Option<&FindingView>, name: impl Fn(TargetId) -> Str
             };
             format!("{} لا يرد على البنق{consequence}", name(*target))
         }
-        Note::NeglectsPing { target } => format!(
-            "{} يتأخر في الرد على البنق أو يتجاهل بعضه وما بعده سليم، فهذا ليس عطلًا.",
-            name(*target)
-        ),
+        Note::NeglectsPing { target: id } => {
+            let excuse = match target(*id).map(|t| t.role) {
+                Some(Role::Game) => "، لكن حزمه تصل بانتظام",
+                _ => " وما بعده سليم",
+            };
+            format!(
+                "{} يتأخر في الرد على البنق أو يتجاهل بعضه{excuse}، فهذا ليس عطلًا.",
+                name(*id)
+            )
+        }
         Note::DestinationOnly { target } => {
             format!("المشكلة عند {} وحده، وباقي النت سليم.", name(*target))
         }
@@ -742,12 +766,18 @@ pub fn facts(verdict: &Explanation) -> Vec<String> {
     lines.extend(facts.load.as_ref().and_then(processors));
     if verdict.cause == Cause::Nothing {
         lines.push(match facts.receive_gap_ms {
-            Some(_) => "فالأرجح أن السبب داخل السيرفر أو في اللعبة نفسها، لا في خطك.",
+            Some(..SHORT_GAP_MS) => {
+                "فالأرجح أن السبب داخل السيرفر أو في اللعبة نفسها، لا في خطك."
+            }
+            Some(_) => "وهذا أقصر من أن نحكم على سببه.",
             None => "قد يكون السبب من سيرفر اللعبة أو من اللعبة نفسها. والانقطاع الأقصر من ربع ثانية قد يقع بين بنقين فلا يظهر.",
         }.to_owned());
     }
     lines
 }
+
+/// The game bridges shorter waits without a trace.
+const SHORT_GAP_MS: u32 = 100;
 
 /// What the game's own packets show.
 fn game_packets(facts: &Facts) -> Option<String> {
@@ -758,7 +788,7 @@ fn game_packets(facts: &Facts) -> Option<String> {
             "توقفت اللعبة نفسها عن الإرسال نحو {}، كأنها تجمّدت.",
             long(send)
         )
-    } else if receive >= 100 {
+    } else if receive >= SHORT_GAP_MS {
         format!("انتظرت اللعبة حزمة من السيرفر حتى {}.", long(receive))
     } else {
         "وصلت حزم السيرفر وخرجت حزم اللعبة بانتظام.".to_owned()
@@ -880,7 +910,7 @@ pub fn role(role: Role) -> &'static str {
 mod tests {
     use super::*;
     use crate::model::LinkInfo;
-    use crate::sim::{targets, Fault, World, SERVER_A};
+    use crate::sim::{targets, Fault, World, GAME, SERVER_A};
 
     fn after(faults: &[Fault], seconds: f64) -> Headline {
         let mut world = World::new(7, targets(false, true));
@@ -915,6 +945,48 @@ mod tests {
             let said = after(&[fault], 60.0);
             assert_eq!(said.title, title, "{fault:?} {said:#?}");
         }
+    }
+
+    #[test]
+    fn the_games_own_packets_have_their_sentences() {
+        let playing = |faults: &[Fault], seconds: f64| {
+            let mut world = World::new(7, targets(false, true));
+            world.engine.set_mode(world.now, Mode::Match);
+            world.play(Some(GAME));
+            world.run(120.0);
+            world.net.faults.extend(faults);
+            world.run(seconds);
+            headline(&world.engine.snapshot())
+        };
+        let said = playing(&[], 10.0);
+        assert_eq!(said.details, ["الطريق سليم من جهازك إلى سيرفر اللعبة."]);
+
+        let said = playing(&[Fault::ServerStalls(2_000, 500)], 30.0);
+        assert_eq!(said.title, "المشكلة من سيرفر اللعبة أو طريقه");
+        assert_eq!(
+            said.details,
+            ["تتوقف حزم السيرفر للحظات، وأطولها \u{2066}528 ms\u{2069}، بينما يرد باقي النت بلا ضياع."]
+        );
+
+        let said = playing(&[Fault::LossUp(Segment::RouterProvider, 0.3)], 30.0);
+        assert_eq!(said.title, "المشكلة من الكبل أو الراوتر الوسيط");
+        assert!(said.details[1].starts_with("الضائع هو ما يرسله جهازك"));
+        let said = playing(&[Fault::LossDown(Segment::RouterProvider, 0.3)], 60.0);
+        assert!(said.details[1].starts_with("الضائع هو ما يصل إلى جهازك"));
+
+        let said = playing(&[Fault::SkipsPings(Role::Game, 0.5)], 60.0);
+        assert_eq!(said.title, "ممتاز");
+        assert!(
+            said.details[1].contains("لكن حزمه تصل بانتظام"),
+            "{said:#?}"
+        );
+
+        let said = playing(&[Fault::PingsBlocked], 30.0);
+        assert_eq!(said.title, "القياس محجوب، والنت يعمل");
+        assert!(
+            said.details[1].starts_with("حزم سيرفر اللعبة تصل"),
+            "{said:#?}"
+        );
     }
 
     #[test]

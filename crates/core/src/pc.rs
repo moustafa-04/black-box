@@ -404,6 +404,44 @@ mod tests {
     }
 
     #[test]
+    fn what_the_service_has_measured_is_no_guess() {
+        let programs = |moved| {
+            vec![
+                program(4, "steam.exe", 0, 0),
+                program(5, "steam.exe", 0, 0),
+                // It copies files, and also has a little to do with the network.
+                program(6, "disk.exe", 0, moved),
+            ]
+        };
+        let mut meter = Meter::default();
+        let looks = [10, 12, 14, 16].map(|s| look(s, 0.1, s * 5_000_000, programs(s * 5_000_000)));
+        let [first, second, third, last] = looks;
+        assert_eq!(meter.read(first.0, first.1), None);
+        meter.note(
+            11_900,
+            Measured {
+                passed_ms: 1_000,
+                programs: vec![
+                    (4, 2_000_000, 10_000),
+                    (5, 2_990_000, 0),
+                    (6, 4_000, 0),
+                    (99, 1, 1),
+                ],
+            },
+        );
+        let load = meter.read(second.0, second.1).unwrap();
+        assert!(load.exact);
+        let heaviest = load.heaviest.unwrap();
+        assert_eq!(heaviest.program, "steam.exe");
+        assert!((heaviest.amount - 40_000.0).abs() < 1.0, "{heaviest:?}");
+        // When the service falls silent, the estimate takes its place.
+        assert!(meter.read(third.0, third.1).unwrap().exact);
+        let load = meter.read(last.0, last.1).unwrap();
+        assert!(!load.exact);
+        assert_eq!(load.heaviest.unwrap().program, "disk.exe");
+    }
+
+    #[test]
     fn the_processes_of_a_browser_count_together() {
         let load = between(
             look(

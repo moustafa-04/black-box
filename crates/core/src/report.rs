@@ -4,6 +4,7 @@
 use crate::model::Role;
 use crate::runner::{Monitor, Status};
 use crate::store::{Store, DAY_MS};
+use crate::stream::Second;
 use std::fmt::Write;
 use std::path::Path;
 
@@ -55,6 +56,11 @@ fn describe(text: &mut String, status: &Status) {
     );
     let _ = writeln!(text, "dns: {:?}", s.dns);
     let _ = writeln!(text, "game: {:?}", status.game);
+    let _ = writeln!(
+        text,
+        "service: {:?}, server: {:?}",
+        status.listening, s.server
+    );
     let _ = writeln!(text, "load: {:?}", s.load);
     if let Some(error) = &status.storage_error {
         let _ = writeln!(text, "storage error: {error}");
@@ -104,7 +110,7 @@ fn history(text: &mut String, store: &mut Store) -> crate::store::Result<()> {
     for i in store.incidents(EVENTS)? {
         let _ = writeln!(
             text,
-            "  {}..{:?} {:?} {:?} {:?} p={:.3} loss={:.1}% +{:.0}ms {:?} {:?}",
+            "  {}..{:?} {:?} {:?} {:?} p={:.3} loss={:.1}% +{:.0}ms {:?} {:?} {:?} stall={:?}",
             i.start,
             i.end,
             i.kind,
@@ -114,7 +120,9 @@ fn history(text: &mut String, store: &mut Store) -> crate::store::Result<()> {
             i.loss_pct,
             i.added_ms,
             i.hint,
-            i.usage
+            i.usage,
+            i.direction,
+            i.stall_ms
         );
     }
     text.push_str("\nmoments of lag:\n");
@@ -124,6 +132,31 @@ fn history(text: &mut String, store: &mut Store) -> crate::store::Result<()> {
     text.push_str("\ngames:\n");
     for (start, end) in store.games(EVENTS)? {
         let _ = writeln!(text, "  {start}..{end:?}");
+    }
+    text.push_str("\nmatches:\n");
+    for m in store.matches(EVENTS)? {
+        let seconds = store.traffic(m.start, m.end)?;
+        let count = seconds.len().max(1) as f64;
+        let mean = |of: fn(&Second) -> u32| {
+            let sum: u32 = seconds.iter().map(of).sum();
+            f64::from(sum) / count
+        };
+        let gap = |of: fn(&Second) -> u32| {
+            let worst = seconds.iter().map(of).max().unwrap_or(0);
+            let long = seconds.iter().filter(|s| of(s) >= 100).count();
+            format!("{worst} ms, {long} s with 100 or more")
+        };
+        let _ = writeln!(
+            text,
+            "  {}..{} {} | {count} s: in {:.0}/s, out {:.0}/s | longest wait in {}; out {}",
+            m.start,
+            m.end,
+            m.server,
+            mean(|s| s.received),
+            mean(|s| s.sent),
+            gap(|s| s.receive_gap_ms),
+            gap(|s| s.send_gap_ms),
+        );
     }
     text.push_str("\ngaps:\n");
     for gap in store.gaps(EVENTS)? {
