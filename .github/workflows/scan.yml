@@ -38,7 +38,7 @@ jobs:
           (Get-MpPreference).ExclusionPath | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
           & $defender -SignatureUpdate
           Get-MpComputerStatus |
-            Format-List AMRunningMode, AMEngineVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
+            Format-List AMRunningMode, AntivirusSignatureVersion, AntivirusSignatureLastUpdated
 
           function Scan($path) {
             & $defender -Scan -ScanType 3 -File $path -DisableRemediation | Out-Host

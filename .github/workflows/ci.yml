@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'e2e/**', '.github/workflows/try.yml']
+    paths-ignore: ['**.md', 'e2e/**', '.github/workflows/try.yml', '.github/workflows/scan.yml']
   workflow_dispatch:
 
 permissions:
@@ -54,5 +54,11 @@ jobs:
   try:
     needs: windows
     uses: ./.github/workflows/try.yml
+    with:
+      run: ${{ github.run_id }}
+
+  scan:
+    needs: windows
+    uses: ./.github/workflows/scan.yml
     with:
       run: ${{ github.run_id }}
