@@ -56,9 +56,25 @@ async function step(name, work) {
     await page?.keyboard.press('Escape').catch(() => {});
   }
 }
+let desktopsLost = 0;
+/**
+ * The desktop of a test machine has ended by itself before, and nobody can see an icon without it.
+ * Once is forgiven, but never in silence: the app could be the reason. Returns whether it is new.
+ */
+function keepDesktop() {
+  const end = windows.endOfDesktop();
+  if (!end) return false;
+  desktopsLost += 1;
+  console.log(`THE DESKTOP IS GONE. ${end}`);
+  assert(desktopsLost < 2, 'the desktop has ended again');
+  console.log(windows.startDesktop());
+  return true;
+}
 /** Looks at the icon beside the clock. Nothing else has to wait for that. */
 const checkIcon = (says, picture, seconds = 15) =>
   step(`the icon: ${says}`, async () => {
+    // The taskbar shows itself long before it takes icons.
+    if (keepDesktop()) seconds = 90;
     let seen;
     const began = Date.now();
     while (!(seen = windows.iconSays()).endsWith(says)) {
@@ -659,6 +675,7 @@ await step('closing the window explains itself once, and the measurements go on'
 });
 
 await step('the menu of the icon', async () => {
+  if (keepDesktop()) await sleep(60_000);
   const offers = windows.openMenu();
   windows.photograph(join(pictures, 'menu.png'));
   assert.deepEqual(offers, [

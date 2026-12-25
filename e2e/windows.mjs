@@ -217,6 +217,17 @@ export function startDesktop() {
     'the taskbar is there after {0:n0} s' -f $clock.Elapsed.TotalSeconds`);
 }
 
+/** What Windows noted about the end of the desktop, or nothing while its taskbar is there. */
+export const endOfDesktop = () =>
+  powershell(`${NATIVE}
+    if ([Native.Api]::FindVisible('Shell_TrayWnd') -eq [IntPtr]::Zero) {
+      "explorer is running: $([bool](Get-Process explorer -ErrorAction SilentlyContinue))"
+      $since = @{ LogName = 'Application'; Id = 1000, 1001, 1002; StartTime = (Get-Date).AddMinutes(-20) }
+      Get-WinEvent -FilterHashtable $since -ErrorAction SilentlyContinue |
+        Where-Object Message -match 'explorer\\.exe' | Select-Object -First 3 |
+        ForEach-Object { "$($_.TimeCreated.ToString('HH:mm:ss')) $($_.Message -replace '\\s+', ' ')" }
+    }`);
+
 /** The command with which Windows starts this program for the ordinary user, if it does. */
 export function startsWithWindows(name) {
   const answer = join(profile, 'answer.txt');

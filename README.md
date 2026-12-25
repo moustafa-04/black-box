@@ -1,11 +1,40 @@
 # الصندوق الأسود
 
-A Windows app that watches a home internet connection, says where a problem is, and explains lag in
-Overwatch. Everything it measures stays on the PC.
+**[اقرأ هذه الصفحة بالعربية](README.ar.md)**
 
-It was built in four phases: probing, storage and diagnosis, then the main screen, the icon beside
-the clock and a simulation of faults, then match mode for Overwatch with its small window and its
-key, and last the timeline and a look back at each match.
+A Windows app that watches a home internet connection, says where a problem is, and explains lag in
+Overwatch. Everything it measures stays on the PC. The app itself speaks Arabic.
+
+![The main screen: the internet is cut, and the fault is between the router and the provider's device](docs/pictures/fault.png)
+
+- **Where is it?** One sentence says how the connection is, and the path below it shows which part is
+  at fault: this PC, the router, the cable, the provider, or the game server. It also says how sure
+  it is.
+- **What happened during the match?** Afterwards it counts the moments of lag and says where most of
+  them came from.
+- **What happened last night?** The timeline shows the last 24 hours, and a click on any moment shows
+  its details.
+- It stays beside the clock and needs about 5 MB of memory while its window is closed.
+
+![A review of a match: five moments of lag, four of them between the router and the provider's device](docs/pictures/match.png)
+
+![The timeline of a day, with a row for each place where a fault can be](docs/pictures/timeline.png)
+
+The pictures show the built-in simulation, not somebody's real connection.
+
+## State of the project
+
+It began as an app for one home and is used there every day. It is not made ready for others yet:
+there is no installer to download, so it has to be [built](#working-on-it), and nobody has signed it,
+so Windows warns before it starts. No license has been chosen yet either.
+
+**Before you use it with Overwatch:** it does not touch the game, as described
+[below](#what-it-leaves-alone), and we know of no ban because of it. But the agreement of Blizzard
+forbids, in general words, any unauthorized program that collects information about its games. The
+risk is small, not zero, and it is yours. It is greater with the optional service than without.
+
+This project does not belong to Blizzard Entertainment and is not supported by it. Overwatch is a
+trademark of Blizzard Entertainment.
 
 ## Layout
 
