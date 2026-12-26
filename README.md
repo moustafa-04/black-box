@@ -6,7 +6,7 @@
 
 **See where your lag comes from.**
 
-Lagsight watches your internet connection around the clock and tells you, in one plain sentence,<br>
+Lagsight watches your internet connection around the clock and tells you, in one plain sentence,
 which part is at fault: your PC, your router, the cable, your provider or the game server.
 
 [![CI](https://github.com/moustafa-04/black-box/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
