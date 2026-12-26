@@ -1,7 +1,7 @@
 //! The network connection that carries the internet traffic.
 
-use blackbox_core::model::{LinkInfo, LinkState, Medium};
-use blackbox_core::route::CLOUDFLARE;
+use lagsight_core::model::{LinkInfo, LinkState, Medium};
+use lagsight_core::route::CLOUDFLARE;
 use std::net::Ipv4Addr;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::NO_ERROR;

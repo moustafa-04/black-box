@@ -16,11 +16,11 @@ thread_local! {
     static MARK: Cell<&'static str> = const { Cell::new("") };
 }
 
-/// Starts logging to `blackbox.log` in this folder, crashes included.
+/// Starts logging to `lagsight.log` in this folder, crashes included.
 pub fn open(folder: &Path) {
-    let path = folder.join("blackbox.log");
+    let path = folder.join("lagsight.log");
     if path.metadata().is_ok_and(|m| m.len() > MAX_BYTES) {
-        let _ = std::fs::rename(&path, folder.join("blackbox.old.log"));
+        let _ = std::fs::rename(&path, folder.join("lagsight.old.log"));
     }
     if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
         *lock() = Some(file);

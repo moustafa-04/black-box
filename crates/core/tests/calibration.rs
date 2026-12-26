@@ -1,10 +1,10 @@
 //! Checks the diagnosis against hundreds of random faults instead of a few hand-picked ones.
 //! What matters most: when the app sounds sure, it must be right.
 
-use blackbox_core::diagnosis::{FaultKind, Level, Segment};
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World, GAME, SERVER_A, SERVER_B};
-use blackbox_core::stream::Direction;
+use lagsight_core::diagnosis::{FaultKind, Level, Segment};
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, World, GAME, SERVER_A, SERVER_B};
+use lagsight_core::stream::Direction;
 use std::collections::BTreeMap;
 
 const PLACES: [Segment; 3] = [

@@ -1,13 +1,14 @@
 [package]
-name = "blackbox-platform"
+name = "lagsight-platform"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "What Black Box needs from Windows, without administrator rights"
+license.workspace = true
+description = "What Lagsight needs from Windows, without administrator rights"
 
 [dependencies]
-blackbox-core = { path = "../core" }
-blackbox-traffic = { path = "../traffic" }
+lagsight-core = { path = "../core" }
+lagsight-traffic = { path = "../traffic" }
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"

@@ -1,5 +1,5 @@
 {
-  "name": "blackbox-e2e",
+  "name": "lagsight-e2e",
   "private": true,
   "type": "module",
   "dependencies": {

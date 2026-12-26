@@ -1,4 +1,4 @@
-//! Platform-independent core of Black Box: measuring, storage and diagnosis.
+//! Platform-independent core of Lagsight: measuring, storage and diagnosis.
 #![forbid(unsafe_code)]
 
 pub mod baseline;

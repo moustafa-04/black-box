@@ -20,18 +20,18 @@ import { chromium } from 'playwright-core';
 import * as windows from './windows.mjs';
 
 const [installer, pictures, older] = process.argv.slice(2).map((p) => resolve(p));
-const NAME = 'الصندوق الأسود';
+const NAME = 'Lagsight';
 const PORT = 9222;
 const profile = windows.createUser();
 const home = join(profile, 'AppData/Local', NAME);
-const program = join(home, 'blackbox.exe');
-const data = join(profile, 'AppData/Local/net.blackbox.desktop');
+const program = join(home, 'lagsight.exe');
+const data = join(profile, 'AppData/Local/net.lagsight.desktop');
 const startMenu = join(profile, 'AppData/Roaming/Microsoft/Windows/Start Menu/Programs');
 mkdirSync(pictures, { recursive: true });
 windows.openWebViews(PORT);
 
 const readLog = () => {
-  const file = join(data, 'blackbox.log');
+  const file = join(data, 'lagsight.log');
   return existsSync(file) ? readFileSync(file, 'utf8') : 'it wrote no log';
 };
 const lastInLog = (what) =>
@@ -66,7 +66,7 @@ async function startDesktop(tries = 5) {
     await sleep(65_000);
     const end = windows.endOfDesktop();
     if (!end) return;
-    console.log(`the desktop ended by itself while ${windows.count('blackbox')} of ours ran. ${end}`);
+    console.log(`the desktop ended by itself while ${windows.count('lagsight')} of ours ran. ${end}`);
     assert(i < tries, 'the desktop does not last');
   }
 }
@@ -219,7 +219,7 @@ async function waitForEvent(wanted, seconds, matches = () => true) {
 
 /** What is stored so far. The last seconds are still in memory. */
 function stored(sql) {
-  const db = new DatabaseSync(join(data, 'blackbox.db'), { readOnly: true });
+  const db = new DatabaseSync(join(data, 'lagsight.db'), { readOnly: true });
   try {
     return db.prepare(sql).all();
   } finally {
@@ -229,7 +229,7 @@ function stored(sql) {
 
 /** Devices that always answer, because nothing outside this machine answers pings here. */
 function useLocalRoute() {
-  const db = new DatabaseSync(join(data, 'blackbox.db'));
+  const db = new DatabaseSync(join(data, 'lagsight.db'));
   db.exec('UPDATE targets SET active = 0 WHERE id > 1');
   const insert = db.prepare(
     'INSERT INTO targets (role, name, address, answers_ping, position, active) VALUES (?, ?, ?, 1, ?, 1)',
@@ -266,12 +266,12 @@ const install = (file) => {
   windows.run(setup, ['/S']);
   console.log(`took ${((Date.now() - began) / 1_000).toFixed(1)} s`);
 };
-const isGone = () => windows.count('blackbox') === 0;
-const measure = (what, names = ['blackbox', 'msedgewebview2']) =>
+const isGone = () => windows.count('lagsight') === 0;
+const measure = (what, names = ['lagsight', 'msedgewebview2']) =>
   console.log(`${what}: ${windows.usage(names, 20)}`);
 async function kill() {
   await browser?.close();
-  windows.kill('blackbox');
+  windows.kill('lagsight');
   await until('it is gone', 5, isGone);
 }
 
@@ -327,13 +327,13 @@ if (older) {
     await kill();
     // From here on it is new on this machine.
     for (const end of ['', '-wal', '-shm'])
-      rmSync(join(data, `blackbox.db${end}`), { force: true });
+      rmSync(join(data, `lagsight.db${end}`), { force: true });
   });
 }
 
 await step('first start, in the language of this Windows', async () => {
-  await start('Black Box');
-  assert.equal(windows.owner('blackbox'), 'tester');
+  await start();
+  assert.equal(windows.owner('lagsight'), 'tester');
   windows.photograph(join(pictures, 'first-start.png'));
   console.log(await headline());
   const again = button(/^(Search|Check) again$/);
@@ -385,7 +385,7 @@ await step('it speaks Arabic if one wants', async () => {
   await button('Settings').click();
   await page.getByText('العربية', { exact: true }).click();
   await button('الإعدادات').waitFor();
-  await until('the window has its Arabic name', 5, () => windows.isVisible(NAME));
+  await until('the window has its name', 5, () => windows.isVisible(NAME));
   await button('ليس الآن').click();
 });
 
@@ -408,7 +408,7 @@ await step('starting it twice shows the same window', async () => {
   assert.equal(windows.isMinimized(NAME), true);
   windows.start(program, NAME);
   await sleep(1_500);
-  assert.equal(windows.count('blackbox'), 1);
+  assert.equal(windows.count('lagsight'), 1);
   assert.equal(windows.isMinimized(NAME), false, 'the window did not come back');
 });
 
@@ -695,7 +695,7 @@ await step('it starts with Windows if one wants', async () => {
 });
 
 await step('frozen for 8 seconds, like a computer that sleeps without notice', async () => {
-  windows.freeze('blackbox', 8);
+  windows.freeze('lagsight', 8);
   await waitForEvent('الجهاز كان متوقفًا', 10);
   await waitForHeadline('ممتاز', 10);
 });
@@ -751,9 +751,9 @@ await step('closing the window explains itself once, and the measurements go on'
   await until('the window is gone', 5, () => !windows.isVisible(NAME));
   await browser.close();
   await until('the browser is gone', 10, () => windows.count('msedgewebview2') === 0);
-  assert.equal(windows.count('blackbox'), 1);
+  assert.equal(windows.count('lagsight'), 1);
   await sleep(3_000);
-  measure('in the background', ['blackbox']);
+  measure('in the background', ['lagsight']);
 });
 
 await step('the menu of the icon', async () => {
@@ -770,9 +770,9 @@ await step('the menu of the icon', async () => {
   ]);
   windows.choose('وضع المباراة');
   await sleep(2_000);
-  measure('match mode, in the background', ['blackbox']);
+  measure('match mode, in the background', ['lagsight']);
   windows.pointAtIcon();
-  measure('with the mouse on the icon', ['blackbox']);
+  measure('with the mouse on the icon', ['lagsight']);
 });
 
 await step('the icon brings the window back', async () => {
@@ -792,7 +792,7 @@ await step('closed without a question, and ended from the menu', async () => {
   windows.close(NAME);
   await until('the window is gone', 5, () => !windows.isVisible(NAME));
   await browser.close();
-  assert.equal(windows.count('blackbox'), 1);
+  assert.equal(windows.count('lagsight'), 1);
   windows.openMenu();
   windows.choose(END);
   await until('it is gone', 5, isGone);
@@ -804,7 +804,7 @@ await step('started by Windows while the taskbar is busy, it stays in the backgr
   const since = Date.now();
   windows.startInBackground(program, ['--background']);
   await sleep(14_000);
-  assert.equal(windows.count('blackbox'), 1);
+  assert.equal(windows.count('lagsight'), 1);
   assert.equal(windows.isVisible(NAME), false);
   assert.equal(windows.count('msedgewebview2'), 0);
   assert(longestPause(since) < 2.5);
@@ -812,17 +812,17 @@ await step('started by Windows while the taskbar is busy, it stays in the backgr
   // A second start by Windows is no reason to open the window either.
   windows.startInBackground(program, ['--background']);
   await sleep(6_000);
-  assert.equal(windows.count('blackbox'), 1);
+  assert.equal(windows.count('lagsight'), 1);
   assert.equal(windows.isVisible(NAME), false, 'nobody asked for the window');
 });
 await checkIcon(`${NAME}: ممتاز`, 'icon-late.png', 40);
 
 // ---- the optional service ----------------------------------------------------------------------
 
-const SERVICE = 'BlackBoxTraffic';
-const serviceFolder = join(process.env.ProgramFiles, 'BlackBox');
+const SERVICE = 'LagsightTraffic';
+const serviceFolder = join(process.env.ProgramFiles, 'Lagsight');
 const isInstalled = () =>
-  windows.service(SERVICE) !== '' && existsSync(join(serviceFolder, 'blackbox-traffic.exe'));
+  windows.service(SERVICE) !== '' && existsSync(join(serviceFolder, 'lagsight-traffic.exe'));
 const leftNothing = () => windows.service(SERVICE) === '' && !existsSync(serviceFolder);
 
 // Windows notes these packets like all others, although they never leave this machine.
@@ -916,7 +916,7 @@ await step('a server that stands still for half a second again and again', async
 
 await step('use of the machine with the service', async () => {
   await browser.close();
-  measure('during play', ['blackbox', 'blackbox-traffic']);
+  measure('during play', ['lagsight', 'lagsight-traffic']);
   await connect();
 });
 
@@ -962,7 +962,7 @@ await step('it is removed in the settings', async () => {
 
 await step('uninstalled while it runs', async () => {
   await browser.close();
-  windows.powershell(`Start-Process -Wait '${join(home, 'blackbox-traffic.exe')}' install`);
+  windows.powershell(`Start-Process -Wait '${join(home, 'lagsight-traffic.exe')}' install`);
   assert(isInstalled());
   // The uninstaller moves itself away first, so it returns before it is done.
   windows.run(join(home, 'uninstall.exe'), ['/S']);
@@ -970,7 +970,7 @@ await step('uninstalled while it runs', async () => {
   assert(isGone());
   await until('its folder is gone', 5, () => !existsSync(home));
   assert.equal(windows.startsWithWindows(NAME), '', 'Windows would still try to start it');
-  assert(existsSync(join(data, 'blackbox.db')), 'the measurements must survive an uninstall');
+  assert(existsSync(join(data, 'lagsight.db')), 'the measurements must survive an uninstall');
   assert(isInstalled(), 'without a window nobody was asked about the service');
 });
 

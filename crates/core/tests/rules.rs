@@ -1,11 +1,11 @@
 //! One test (or more) for every diagnosis rule in the brief. The names say which rule.
 
-use blackbox_core::diagnosis::{FaultKind, Hint, Level, Note, Segment};
-use blackbox_core::engine::{Snapshot, State};
-use blackbox_core::incident::Incident;
-use blackbox_core::model::Role;
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World, SERVER_A, SERVER_B};
+use lagsight_core::diagnosis::{FaultKind, Hint, Level, Note, Segment};
+use lagsight_core::engine::{Snapshot, State};
+use lagsight_core::incident::Incident;
+use lagsight_core::model::Role;
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, World, SERVER_A, SERVER_B};
 
 /// Two healthy minutes, then `fault` for `seconds`.
 fn after(fault: Fault, seconds: f64) -> World {
@@ -246,7 +246,7 @@ fn a_single_lost_packet_never_leads_to_a_conclusion() {
     let lost = world
         .samples
         .iter()
-        .filter(|s| matches!(s.outcome, blackbox_core::model::Outcome::Lost(_)))
+        .filter(|s| matches!(s.outcome, lagsight_core::model::Outcome::Lost(_)))
         .count();
     assert!(lost >= 15, "the test must really lose packets, lost {lost}");
 }

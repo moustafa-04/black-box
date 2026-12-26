@@ -7,7 +7,7 @@ use crate::key::{Key, Listener};
 use crate::picture::{Face, Painter, Picture};
 use crate::spot::{Area, Spot};
 use crate::{Host, Wishes};
-use blackbox_core::log;
+use lagsight_core::log;
 use std::cell::Cell;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -242,7 +242,7 @@ impl Window {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(answer),
                 hInstance: module,
-                lpszClassName: w!("BlackBoxOverlay"),
+                lpszClassName: w!("LagsightOverlay"),
                 ..WNDCLASSW::default()
             };
             // Fails when it exists already, which does no harm.
@@ -250,7 +250,7 @@ impl Window {
             CreateWindowExW(
                 STYLE | WS_EX_TRANSPARENT,
                 class.lpszClassName,
-                w!("الصندوق الأسود فوق اللعبة"),
+                w!("Lagsight فوق اللعبة"),
                 WS_POPUP,
                 0,
                 0,

@@ -1,7 +1,7 @@
 //! Turns a line of Arabic or English, with numbers and names in it, into shapes.
 
 use ab_glyph_rasterizer::{point, Point, Rasterizer};
-use blackbox_core::language::{self, Language};
+use lagsight_core::language::{self, Language};
 use rustybuzz::ttf_parser::{GlyphId, OutlineBuilder};
 use rustybuzz::{Direction, Face, Feature, UnicodeBuffer};
 use unicode_bidi::{BidiInfo, Level};

@@ -2,10 +2,10 @@
 //! the game: when, how large, from where and to where. The rest of the time it does not even run.
 //!
 //! ```text
-//! blackbox-traffic install      once, by an administrator
-//! blackbox-traffic uninstall    likewise
-//! blackbox-traffic ask          asks for an administrator and then uninstalls
-//! blackbox-traffic run          this is how Windows starts it
+//! lagsight-traffic install      once, by an administrator
+//! lagsight-traffic uninstall    likewise
+//! lagsight-traffic ask          asks for an administrator and then uninstalls
+//! lagsight-traffic run          this is how Windows starts it
 //! ```
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

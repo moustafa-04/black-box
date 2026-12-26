@@ -4,7 +4,7 @@
 //! the game too: the app knows it by its name in this list and in no other way.
 
 use crate::link;
-use blackbox_core::pc::{Counters, Program};
+use lagsight_core::pc::{Counters, Program};
 use std::ffi::c_void;
 use std::sync::Mutex;
 use windows_sys::Wdk::System::SystemInformation::{

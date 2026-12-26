@@ -1,13 +1,13 @@
 //! "After a match: a timeline with every lag moment and its likely cause. One clear conclusion."
 
-use blackbox_core::diagnosis::{Level, Segment};
-use blackbox_core::model::{Role, Target};
-use blackbox_core::pc::{Load, Share};
-use blackbox_core::review::{reviews, Review};
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, Rng, World, GAME};
-use blackbox_core::store::Store;
-use blackbox_core::text::{whole_session, Tone};
+use lagsight_core::diagnosis::{Level, Segment};
+use lagsight_core::model::{Role, Target};
+use lagsight_core::pc::{Load, Share};
+use lagsight_core::review::{reviews, Review};
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, Rng, World, GAME};
+use lagsight_core::store::Store;
+use lagsight_core::text::{whole_session, Tone};
 
 const CABLE: Segment = Segment::RouterProvider;
 

@@ -1,15 +1,16 @@
 [package]
-name = "blackbox-traffic"
+name = "lagsight-traffic"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Optional Windows service that tells Black Box when the game sends and receives, and how much"
+license.workspace = true
+description = "Optional Windows service that tells Lagsight when the game sends and receives, and how much"
 
 [lib]
-name = "blackbox_traffic"
+name = "lagsight_traffic"
 
 [[bin]]
-name = "blackbox-traffic"
+name = "lagsight-traffic"
 path = "src/main.rs"
 
 [build-dependencies]

@@ -31,10 +31,10 @@ pub fn write(monitor: &Monitor, folder: &Path, about: &str) -> String {
         }
         None => text.push_str("the storage does not answer\n"),
     }
-    if let Ok(size) = folder.join("blackbox.db").metadata() {
+    if let Ok(size) = folder.join("lagsight.db").metadata() {
         let _ = writeln!(text, "database: {:.1} MB", size.len() as f64 / 1e6);
     }
-    let log = std::fs::read_to_string(folder.join("blackbox.log")).unwrap_or_default();
+    let log = std::fs::read_to_string(folder.join("lagsight.log")).unwrap_or_default();
     let lines: Vec<&str> = log.lines().collect();
     text.push_str("\nlog:\n");
     for line in &lines[lines.len().saturating_sub(LOG_LINES)..] {

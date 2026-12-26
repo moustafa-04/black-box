@@ -1,13 +1,13 @@
 //! Listens to the optional service that times the game's packets, for as long as the game runs.
 
-use blackbox_core::log;
-use blackbox_core::pc::Measured;
-use blackbox_core::runner::{Events, Listening, Report};
-use blackbox_core::stream::Packet;
-use blackbox_traffic::client::{self, Line};
-use blackbox_traffic::message::Message;
-use blackbox_traffic::win::{ticks, ticks_per_second, Event, Result};
-use blackbox_traffic::VERSION;
+use lagsight_core::log;
+use lagsight_core::pc::Measured;
+use lagsight_core::runner::{Events, Listening, Report};
+use lagsight_core::stream::Packet;
+use lagsight_traffic::client::{self, Line};
+use lagsight_traffic::message::Message;
+use lagsight_traffic::win::{ticks, ticks_per_second, Event, Result};
+use lagsight_traffic::VERSION;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{
@@ -257,7 +257,7 @@ impl Hearing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blackbox_traffic::message::{self, Usage};
+    use lagsight_traffic::message::{self, Usage};
     use std::net::{Ipv4Addr, SocketAddrV4};
 
     const SERVER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 7), 26_503);

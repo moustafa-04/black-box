@@ -2,15 +2,15 @@
 //! of lag. Both live on a thread that exists only while match mode is on.
 
 use crate::App;
-use blackbox_core::glance::Watcher;
-use blackbox_core::log;
-use blackbox_core::runner::{Monitor, Status};
-use blackbox_core::schedule::Mode;
-use blackbox_core::store::{self, Store};
-use blackbox_overlay::key::Key;
-use blackbox_overlay::picture::Face;
-use blackbox_overlay::spot::Spot;
-use blackbox_overlay::{Host, Wishes};
+use lagsight_core::glance::Watcher;
+use lagsight_core::log;
+use lagsight_core::runner::{Monitor, Status};
+use lagsight_core::schedule::Mode;
+use lagsight_core::store::{self, Store};
+use lagsight_overlay::key::Key;
+use lagsight_overlay::picture::Face;
+use lagsight_overlay::spot::Spot;
+use lagsight_overlay::{Host, Wishes};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -153,7 +153,7 @@ impl Companion {
     #[cfg(windows)]
     fn run(self) {
         let handle = self.handle.clone();
-        blackbox_overlay::run(self);
+        lagsight_overlay::run(self);
         handle
             .state::<App>()
             .play

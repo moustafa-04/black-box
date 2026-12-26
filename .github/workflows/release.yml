@@ -1,0 +1,57 @@
+# Publishes an installer that has already passed every check: the very file that was tried, not one
+# built again. Notes for the version have to be in docs/releases.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Number of the CI run whose installer is published
+        required: true
+
+permissions:
+  actions: read
+  attestations: write
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ inputs.run }}
+    steps:
+      - id: checked
+        run: |
+          gh api "repos/$GH_REPO/actions/runs/$RUN" > run.json
+          jq -e '.conclusion == "success" and .head_branch == "main" and .path == ".github/workflows/ci.yml"' run.json
+          echo "commit=$(jq -r .head_sha run.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.checked.outputs.commit }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+          path: installer
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test -f "installer/Lagsight_${version}_x64-setup.exe"
+          test -f "docs/releases/$version.md"
+          (cd installer && sha256sum -- *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Nobody has signed the installer. This at least proves that it was built here, from this code.
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: installer/*.exe
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.checked.outputs.commit }}
+        run: |
+          gh release create "v$VERSION" --target "$COMMIT" --title "Lagsight $VERSION" \
+            --notes-file "docs/releases/$VERSION.md" installer/*.exe installer/SHA256SUMS.txt

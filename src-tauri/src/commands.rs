@@ -3,20 +3,20 @@
 use crate::play::{self, When};
 use crate::system::{self, Service};
 use crate::{window, App};
-use blackbox_core::language::{self, Language};
-use blackbox_core::look::{self, Look};
-use blackbox_core::model::{Role, Target};
-use blackbox_core::pc::TITLES;
-use blackbox_core::review::{self, Review};
-use blackbox_core::route::{self, Hop};
-use blackbox_core::runner::Status;
-use blackbox_core::schedule::Mode;
-use blackbox_core::simulation::{self, Scenario};
-use blackbox_core::store::{self, Store};
-use blackbox_core::text::{self, EventRow};
-use blackbox_core::timeline::{self, Timeline};
-use blackbox_core::{log, report};
-use blackbox_overlay::key::Key;
+use lagsight_core::language::{self, Language};
+use lagsight_core::look::{self, Look};
+use lagsight_core::model::{Role, Target};
+use lagsight_core::pc::TITLES;
+use lagsight_core::review::{self, Review};
+use lagsight_core::route::{self, Hop};
+use lagsight_core::runner::Status;
+use lagsight_core::schedule::Mode;
+use lagsight_core::simulation::{self, Scenario};
+use lagsight_core::store::{self, Store};
+use lagsight_core::text::{self, EventRow};
+use lagsight_core::timeline::{self, Timeline};
+use lagsight_core::{log, report};
+use lagsight_overlay::key::Key;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
@@ -225,7 +225,7 @@ pub fn set_overlay(app: State<App>, when: When) {
 #[tauri::command(async)]
 pub fn set_language(app: State<App>, window: WebviewWindow, language: Language) {
     app.speak(language);
-    let _ = window.set_title(system::name());
+    let _ = window.set_title(system::NAME);
 }
 
 #[tauri::command(async)]
@@ -298,7 +298,7 @@ pub fn end_simulation(app: State<App>) {
 #[tauri::command(async)]
 pub fn debug_report(app: State<App>) -> String {
     let about = format!(
-        "blackbox {} on {} {}, service: {:?}",
+        "lagsight {} on {} {}, service: {:?}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,

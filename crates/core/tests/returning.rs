@@ -1,12 +1,12 @@
 //! A fault that has stopped may be back a moment later. The window must not blink because of that,
 //! and the log has to count the pauses. No time may be told of twice.
 
-use blackbox_core::diagnosis::{FaultKind, Hint, Segment};
-use blackbox_core::engine::State;
-use blackbox_core::incident::Incident;
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World, SERVER_A, SERVER_B};
-use blackbox_core::text::headline;
+use lagsight_core::diagnosis::{FaultKind, Hint, Segment};
+use lagsight_core::engine::State;
+use lagsight_core::incident::Incident;
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, World, SERVER_A, SERVER_B};
+use lagsight_core::text::headline;
 
 const PLACE: Segment = Segment::RouterProvider;
 const MODES: [Mode; 2] = [Mode::Normal, Mode::Match];

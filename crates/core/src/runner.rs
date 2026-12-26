@@ -310,7 +310,7 @@ impl Drop for Monitor {
     }
 }
 
-/// Restarts the measurements if a bug ever makes them crash. A black box must keep recording.
+/// Restarts the measurements if a bug ever makes them crash. Lagsight must keep recording.
 fn supervise<P: Platform>(
     platform: &Arc<P>,
     events: &Events,
@@ -380,7 +380,7 @@ impl<P: Platform> Runner<P> {
         let clock = Clock(events.begin);
         let now = clock.now();
         let (store, memory_only) = match storage {
-            Storage::Folder(folder) => open_store(&folder.join("blackbox.db"), now.wall),
+            Storage::Folder(folder) => open_store(&folder.join("lagsight.db"), now.wall),
             Storage::Memory(route) => (store_in_memory(route, now.wall), None),
         };
 

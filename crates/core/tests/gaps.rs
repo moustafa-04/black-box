@@ -1,9 +1,9 @@
 //! "After sleep or shutdown, record 'no data', never 'outage'."
 
-use blackbox_core::engine::{Engine, State};
-use blackbox_core::model::{Gap, GapReason, LinkInfo, LinkState, Now, Outcome};
-use blackbox_core::sim::{targets, Fault, World, DNS_ID};
-use blackbox_core::{diagnosis::Hint, diagnosis::Segment};
+use lagsight_core::engine::{Engine, State};
+use lagsight_core::model::{Gap, GapReason, LinkInfo, LinkState, Now, Outcome};
+use lagsight_core::sim::{targets, Fault, World, DNS_ID};
+use lagsight_core::{diagnosis::Hint, diagnosis::Segment};
 
 const MINUTE: i64 = 60_000;
 

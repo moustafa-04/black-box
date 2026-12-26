@@ -12,7 +12,7 @@
   ${If} $UpdateMode <> 1
   ${AndIf} $PassiveMode <> 1
     SetRegView 64
-    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\BlackBoxTraffic" "UninstallString"
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\LagsightTraffic" "UninstallString"
     SetRegView lastused
     ${If} $0 != ""
       ; 1025 is Arabic.

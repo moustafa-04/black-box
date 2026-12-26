@@ -1,12 +1,12 @@
 //! How long an outage lasted and how bad a line was is what the provider will ask about. So the log
 //! must not mix an outage up with the weak spells around it, and its numbers have to be true.
 
-use blackbox_core::diagnosis::{FaultKind, Segment};
-use blackbox_core::engine::FindingView;
-use blackbox_core::incident::Incident;
-use blackbox_core::model::Role;
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World};
+use lagsight_core::diagnosis::{FaultKind, Segment};
+use lagsight_core::engine::FindingView;
+use lagsight_core::incident::Incident;
+use lagsight_core::model::Role;
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, World};
 
 const PLACES: [Segment; 3] = [
     Segment::PcRouter,

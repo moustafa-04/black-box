@@ -1,12 +1,12 @@
 //! The day that every simulation has behind it, so that there is something to look back at.
 
-use blackbox_core::day;
-use blackbox_core::diagnosis::Level;
-use blackbox_core::look::look;
-use blackbox_core::sim::targets;
-use blackbox_core::store::{Store, DAY_MS};
-use blackbox_core::timeline::{self, Absence, Lane};
-use blackbox_core::{review, text};
+use lagsight_core::day;
+use lagsight_core::diagnosis::Level;
+use lagsight_core::look::look;
+use lagsight_core::sim::targets;
+use lagsight_core::store::{Store, DAY_MS};
+use lagsight_core::timeline::{self, Absence, Lane};
+use lagsight_core::{review, text};
 
 const NOW: i64 = 1_800_000_000_000;
 

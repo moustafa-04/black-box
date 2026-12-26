@@ -1,12 +1,12 @@
 //! "Long gaps or stalls in received traffic are evidence of real lag." Those that nobody marked are
 //! written down as well, if the pings around them show where they come from.
 
-use blackbox_core::diagnosis::{FaultKind, Level, Segment};
-use blackbox_core::engine::State;
-use blackbox_core::incident::Incident;
-use blackbox_core::pc::Load;
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World, GAME};
+use lagsight_core::diagnosis::{FaultKind, Level, Segment};
+use lagsight_core::engine::State;
+use lagsight_core::incident::Incident;
+use lagsight_core::pc::Load;
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, World, GAME};
 
 /// A match that has been on for two minutes, with the service that listens.
 fn playing(seed: u64) -> World {

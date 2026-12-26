@@ -3,9 +3,10 @@ resolver = "2"
 members = ["crates/core", "crates/overlay", "crates/platform", "crates/traffic", "src-tauri"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 publish = false
+license = "MIT"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

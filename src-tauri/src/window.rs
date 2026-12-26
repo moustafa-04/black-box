@@ -1,9 +1,9 @@
 //! Opening and closing the window. It is destroyed when it is closed, and the browser engine
 //! behind it with it, so that nothing but the measurements stays in memory.
 
-use crate::system::name;
+use crate::system::NAME;
 use crate::App;
-use blackbox_core::log;
+use lagsight_core::log;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tauri::{
@@ -61,7 +61,7 @@ pub fn open(handle: &AppHandle) -> tauri::Result<()> {
             .inner_size(bounds.width, bounds.height)
             .maximized(bounds.maximized);
     }
-    let window = builder.title(name()).build()?;
+    let window = builder.title(NAME).build()?;
     #[cfg(windows)]
     {
         // The same as `backgroundColor` in tauri.conf.json.

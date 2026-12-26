@@ -3,8 +3,8 @@
 //! This is Event Tracing for Windows, on which its own Resource Monitor is built too. It touches
 //! neither the game nor its packets: they are on their way before anybody hears of them.
 
-use blackbox_traffic::note::{self, Note, KINDS};
-use blackbox_traffic::win::{check_code, last_error, wide, Result};
+use lagsight_traffic::note::{self, Note, KINDS};
+use lagsight_traffic::win::{check_code, last_error, wide, Result};
 use std::ptr::{null, null_mut};
 use std::thread::JoinHandle;
 use windows_sys::core::GUID;
@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Diagnostics::Etw::{
 };
 
 /// There can only be one session with this name.
-const SESSION: &str = blackbox_traffic::SERVICE;
+const SESSION: &str = lagsight_traffic::SERVICE;
 /// Microsoft-Windows-Kernel-Network, the part of Windows that takes these notes.
 const NETWORK: GUID = GUID::from_u128(0x7dd42a49_5329_4832_8dfd_43d979153a88);
 /// Dates by the performance counter.

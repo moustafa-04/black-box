@@ -2,14 +2,14 @@
 //! route, because they always answer, and addresses reserved for documentation never do.
 #![cfg(windows)]
 
-use blackbox_core::diagnosis::Note;
-use blackbox_core::engine::State;
-use blackbox_core::model::{LinkState, Outcome, Role, Target};
-use blackbox_core::route::{self, Echo};
-use blackbox_core::runner::{Listening, Monitor, Platform, Status, Storage};
-use blackbox_core::schedule::Mode;
-use blackbox_core::store::Store;
-use blackbox_platform::Windows;
+use lagsight_core::diagnosis::Note;
+use lagsight_core::engine::State;
+use lagsight_core::model::{LinkState, Outcome, Role, Target};
+use lagsight_core::route::{self, Echo};
+use lagsight_core::runner::{Listening, Monitor, Platform, Status, Storage};
+use lagsight_core::schedule::Mode;
+use lagsight_core::store::Store;
+use lagsight_platform::Windows;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -23,7 +23,7 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Folder {
-        let path = std::env::temp_dir().join(format!("blackbox-{name}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lagsight-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Folder(path)
@@ -49,7 +49,7 @@ fn target(role: Role, address: Ipv4Addr) -> Target {
 
 /// Starts the real monitor on a route that was confirmed earlier.
 fn start(folder: &Folder, targets: &[Target]) -> Monitor {
-    let mut store = Store::open(&folder.0.join("blackbox.db")).unwrap();
+    let mut store = Store::open(&folder.0.join("lagsight.db")).unwrap();
     store.set_targets(targets).unwrap();
     store.set_setting("route_confirmed", "1").unwrap();
     drop(store);
@@ -251,7 +251,7 @@ fn the_work_of_a_program_is_counted() {
     });
     println!("{} programs, asked within {asked:?}", before.programs.len());
     assert!(before.game().is_none());
-    let own = |counters: &blackbox_core::pc::Counters| {
+    let own = |counters: &lagsight_core::pc::Counters| {
         let id = std::process::id();
         counters.programs.iter().find(|p| p.id == id).cloned()
     };

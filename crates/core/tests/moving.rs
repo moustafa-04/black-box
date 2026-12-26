@@ -1,12 +1,12 @@
 //! Faults that move from one place to another without a healthy moment in between, and how steady
 //! the user is told about a fault that stays.
 
-use blackbox_core::diagnosis::{Level, Segment};
-use blackbox_core::engine::State;
-use blackbox_core::model::{LinkInfo, LinkState, Medium};
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World};
-use blackbox_core::text::headline;
+use lagsight_core::diagnosis::{Level, Segment};
+use lagsight_core::engine::State;
+use lagsight_core::model::{LinkInfo, LinkState, Medium};
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, World};
+use lagsight_core::text::headline;
 
 const PLACES: [Segment; 3] = [
     Segment::PcRouter,

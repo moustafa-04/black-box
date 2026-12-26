@@ -260,59 +260,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blackbox"
-version = "0.6.0"
-dependencies = [
- "blackbox-core",
- "blackbox-overlay",
- "blackbox-platform",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-single-instance",
-]
-
-[[package]]
-name = "blackbox-core"
-version = "0.6.0"
-dependencies = [
- "rusqlite",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "blackbox-overlay"
-version = "0.6.0"
-dependencies = [
- "ab_glyph_rasterizer",
- "blackbox-core",
- "rustybuzz",
- "serde",
- "unicode-bidi",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "blackbox-platform"
-version = "0.6.0"
-dependencies = [
- "blackbox-core",
- "blackbox-traffic",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "blackbox-traffic"
-version = "0.6.0"
-dependencies = [
- "static_vcruntime",
- "tauri-winres",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "block-buffer"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1808,6 +1755,59 @@ checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
 dependencies = [
  "bitflags",
  "serde",
+]
+
+[[package]]
+name = "lagsight"
+version = "0.7.0"
+dependencies = [
+ "lagsight-core",
+ "lagsight-overlay",
+ "lagsight-platform",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-single-instance",
+]
+
+[[package]]
+name = "lagsight-core"
+version = "0.7.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lagsight-overlay"
+version = "0.7.0"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "lagsight-core",
+ "rustybuzz",
+ "serde",
+ "unicode-bidi",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "lagsight-platform"
+version = "0.7.0"
+dependencies = [
+ "lagsight-core",
+ "lagsight-traffic",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "lagsight-traffic"
+version = "0.7.0"
+dependencies = [
+ "static_vcruntime",
+ "tauri-winres",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

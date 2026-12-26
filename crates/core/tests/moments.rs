@@ -1,11 +1,11 @@
 //! The key for "I felt lag": what was wrong at that moment, and where.
 
-use blackbox_core::diagnosis::{FaultKind, Level, Segment};
-use blackbox_core::model::{Role, Target};
-use blackbox_core::moment::{Cause, Explanation};
-use blackbox_core::pc::{Load, Part, Share};
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, Rng, World, SERVER_A};
+use lagsight_core::diagnosis::{FaultKind, Level, Segment};
+use lagsight_core::model::{Role, Target};
+use lagsight_core::moment::{Cause, Explanation};
+use lagsight_core::pc::{Load, Part, Share};
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, Rng, World, SERVER_A};
 use std::collections::BTreeMap;
 
 fn playing(seed: u64, targets: Vec<Target>) -> World {

@@ -1,11 +1,11 @@
 //! The whole core in real time: threads, storage and the pretend network together.
 
-use blackbox_core::diagnosis::Segment;
-use blackbox_core::engine::State;
-use blackbox_core::model::{GapReason, Role};
-use blackbox_core::runner::{Listening, Monitor, Status, Storage};
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{Activity, Fault, Pretend, GAME, PROVIDER, ROUTER};
+use lagsight_core::diagnosis::Segment;
+use lagsight_core::engine::State;
+use lagsight_core::model::{GapReason, Role};
+use lagsight_core::runner::{Listening, Monitor, Status, Storage};
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{Activity, Fault, Pretend, GAME, PROVIDER, ROUTER};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Folder {
-        let path = std::env::temp_dir().join(format!("blackbox-{name}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lagsight-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Folder(path)

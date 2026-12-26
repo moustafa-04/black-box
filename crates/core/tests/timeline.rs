@@ -1,17 +1,17 @@
 //! "A zoomable 24-hour timeline. Clicking any moment shows its details."
 
-use blackbox_core::diagnosis::{Level, Segment};
-use blackbox_core::engine::{Effect, Record};
-use blackbox_core::incident::{Change, Incident};
-use blackbox_core::look::{look, Look};
-use blackbox_core::model::{GapReason, Role, Target};
-use blackbox_core::moment::Moment;
-use blackbox_core::pc::{Load, Share};
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World, GAME, SERVER_A, SERVER_B};
-use blackbox_core::store::{Store, DAY_MS, KEEP_RAW_MS};
-use blackbox_core::text::{self, Tone};
-use blackbox_core::timeline::{self, Absence, Lane, Timeline};
+use lagsight_core::diagnosis::{Level, Segment};
+use lagsight_core::engine::{Effect, Record};
+use lagsight_core::incident::{Change, Incident};
+use lagsight_core::look::{look, Look};
+use lagsight_core::model::{GapReason, Role, Target};
+use lagsight_core::moment::Moment;
+use lagsight_core::pc::{Load, Share};
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, World, GAME, SERVER_A, SERVER_B};
+use lagsight_core::store::{Store, DAY_MS, KEEP_RAW_MS};
+use lagsight_core::text::{self, Tone};
+use lagsight_core::timeline::{self, Absence, Lane, Timeline};
 
 const SECOND: i64 = 1_000;
 const MINUTE: i64 = 60 * SECOND;
@@ -551,7 +551,7 @@ fn a_look_at_a_slow_time_shows_every_ping_that_came_late() {
     let at = home.now() - 45 * SECOND;
     home.save();
     let devices = home.look(at).devices;
-    let late = |d: &blackbox_core::look::Device| d.pings.iter().filter(|p| p.late).count();
+    let late = |d: &lagsight_core::look::Device| d.pings.iter().filter(|p| p.late).count();
     for device in &devices {
         let behind = matches!(device.role, Role::Internet | Role::Game);
         // The long ones, too.

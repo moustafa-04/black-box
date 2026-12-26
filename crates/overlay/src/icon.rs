@@ -1,7 +1,7 @@
 //! Draws the icon beside the clock. Every state has a shape of its own, so that it can be told
 //! without seeing the color.
 
-use blackbox_core::text::Tone;
+use lagsight_core::text::Tone;
 
 type Color = [u8; 3];
 
@@ -167,7 +167,7 @@ mod tests {
         }
     }
 
-    /// Writes the icons for looking at them: `ICONS=folder cargo test -p blackbox icon`.
+    /// Writes the icons for looking at them: `ICONS=folder cargo test -p lagsight icon`.
     #[test]
     fn they_can_be_looked_at() {
         let Some(folder) = std::env::var_os("ICONS") else {

@@ -3,10 +3,10 @@
 
 use crate::pipe::Pipe;
 use crate::trace::Session;
-use blackbox_traffic::message::{Message, Packet, Usage};
-use blackbox_traffic::note::Note;
-use blackbox_traffic::win::{check, ticks, ticks_per_second, wide, Event, Handle, Result};
-use blackbox_traffic::{GAME, SERVICE, VERSION};
+use lagsight_traffic::message::{Message, Packet, Usage};
+use lagsight_traffic::note::Note;
+use lagsight_traffic::win::{check, ticks, ticks_per_second, wide, Event, Handle, Result};
+use lagsight_traffic::{GAME, SERVICE, VERSION};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, MutexGuard};

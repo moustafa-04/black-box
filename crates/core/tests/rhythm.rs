@@ -1,14 +1,14 @@
 //! Lines with a beat of their own. Something that happens once a second meets every ping to one
 //! server and none to another one, if the pings keep time as well. That is no fault of a place.
 
-use blackbox_core::diagnosis::{FaultKind, Level, Segment};
-use blackbox_core::engine::State;
-use blackbox_core::incident::Incident;
-use blackbox_core::model::{Role, Target};
-use blackbox_core::moment::Cause;
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World, QUIET_GAME, UPSTREAM};
-use blackbox_core::window::Shows;
+use lagsight_core::diagnosis::{FaultKind, Level, Segment};
+use lagsight_core::engine::State;
+use lagsight_core::incident::Incident;
+use lagsight_core::model::{Role, Target};
+use lagsight_core::moment::Cause;
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, World, QUIET_GAME, UPSTREAM};
+use lagsight_core::window::Shows;
 
 /// Everything is kept back for 30 ms about once a second, all day long.
 const BEAT: Fault = Fault::Holds(Segment::Provider, 1_002.0, 30.0);

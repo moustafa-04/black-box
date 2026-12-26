@@ -1,21 +1,17 @@
 //! What the shell needs from Windows. Elsewhere, where the app is only ever tried out, simple
 //! stand-ins do.
 
-use blackbox_core::language::Language;
-use blackbox_core::{log, tr};
+use lagsight_core::language::Language;
+use lagsight_core::log;
 use serde::Serialize;
 
-/// The uninstaller removes the entry with this name.
-pub const NAME: &str = "الصندوق الأسود";
-/// What the app calls itself.
-pub fn name() -> &'static str {
-    tr!(NAME, "Black Box")
-}
+/// What the app calls itself, in every language. The uninstaller removes the entry with this name.
+pub const NAME: &str = "Lagsight";
 
 /// The language to begin with, until the user chooses one.
 pub fn language() -> Language {
     #[cfg(windows)]
-    let arabic = blackbox_platform::desktop::speaks_arabic();
+    let arabic = lagsight_platform::desktop::speaks_arabic();
     #[cfg(not(windows))]
     let arabic = true;
     if arabic {
@@ -41,11 +37,11 @@ pub enum Service {
 #[cfg(windows)]
 mod imp {
     use super::Service;
-    pub use blackbox_platform::autostart::{is_on, set};
-    pub use blackbox_platform::desktop::{
+    pub use lagsight_platform::autostart::{is_on, set};
+    pub use lagsight_platform::desktop::{
         choose, color_title_bar, offer_icon_again, small_icon_size, Entry,
     };
-    use blackbox_platform::service::{self, Installed};
+    use lagsight_platform::service::{self, Installed};
 
     pub fn service() -> Service {
         match service::installed() {

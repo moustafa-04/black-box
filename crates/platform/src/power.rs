@@ -1,7 +1,7 @@
 //! Sleep and wake-up.
 
-use blackbox_core::log;
-use blackbox_core::runner::Events;
+use lagsight_core::log;
+use lagsight_core::runner::Events;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::NO_ERROR;

@@ -22,4 +22,3 @@ export const locale = !english
 
 document.documentElement.lang = english ? 'en' : 'ar';
 document.documentElement.dir = english ? 'ltr' : 'rtl';
-document.title = t('الصندوق الأسود', 'Black Box');

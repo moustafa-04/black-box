@@ -1,15 +1,15 @@
 //! The game's own packets, as the optional service reports them.
 
-use blackbox_core::diagnosis::{FaultKind, Level, Note, Segment};
-use blackbox_core::engine::State;
-use blackbox_core::incident::Incident;
-use blackbox_core::model::{Outcome, Role, Sample, Target};
-use blackbox_core::moment::{Cause, Explanation};
-use blackbox_core::pc::Load;
-use blackbox_core::schedule::Mode;
-use blackbox_core::sim::{targets, Fault, World, GAME, QUIET_GAME, UPSTREAM};
-use blackbox_core::stream::Direction;
-use blackbox_core::window::Shows;
+use lagsight_core::diagnosis::{FaultKind, Level, Note, Segment};
+use lagsight_core::engine::State;
+use lagsight_core::incident::Incident;
+use lagsight_core::model::{Outcome, Role, Sample, Target};
+use lagsight_core::moment::{Cause, Explanation};
+use lagsight_core::pc::Load;
+use lagsight_core::schedule::Mode;
+use lagsight_core::sim::{targets, Fault, World, GAME, QUIET_GAME, UPSTREAM};
+use lagsight_core::stream::Direction;
+use lagsight_core::window::Shows;
 use std::net::Ipv4Addr;
 
 const CABLE: Segment = Segment::RouterProvider;

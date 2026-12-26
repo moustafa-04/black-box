@@ -1,5 +1,5 @@
 {
   "bundle": {
-    "resources": { "../target/release/blackbox-traffic.exe": "blackbox-traffic.exe" }
+    "resources": { "../target/release/lagsight-traffic.exe": "lagsight-traffic.exe" }
   }
 }

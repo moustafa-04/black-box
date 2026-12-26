@@ -28,8 +28,8 @@ jobs:
       - run: rustup component add clippy rustfmt
       - run: cargo fmt --all --check
       # The other two need Windows.
-      - run: cargo clippy -p blackbox-core -p blackbox-overlay -p blackbox-traffic --all-targets -- -D warnings
-      - run: cargo test -p blackbox-core -p blackbox-overlay -p blackbox-traffic
+      - run: cargo clippy -p lagsight-core -p lagsight-overlay -p lagsight-traffic --all-targets -- -D warnings
+      - run: cargo test -p lagsight-core -p lagsight-overlay -p lagsight-traffic
 
   windows:
     runs-on: windows-latest
@@ -42,8 +42,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci --prefix ui --no-audit --no-fund
       - run: npm run check --prefix ui
-      - run: cargo test -p blackbox-platform -p blackbox-traffic -- --nocapture --test-threads=1
-      - run: cargo build --release -p blackbox-traffic
+      - run: cargo test -p lagsight-platform -p lagsight-traffic -- --nocapture --test-threads=1
+      - run: cargo build --release -p lagsight-traffic
       - run: ui/node_modules/.bin/tauri build --config src-tauri/installer/service.json
       - uses: actions/upload-artifact@v7
         with:

@@ -1,8 +1,8 @@
 //! What is sent, how often, and what is recorded about it.
 
-use blackbox_core::model::{Outcome, Role};
-use blackbox_core::schedule::{Mode, LARGE_PAYLOAD};
-use blackbox_core::sim::{targets, Fault, World, SERVER_A};
+use lagsight_core::model::{Outcome, Role};
+use lagsight_core::schedule::{Mode, LARGE_PAYLOAD};
+use lagsight_core::sim::{targets, Fault, World, SERVER_A};
 use std::collections::BTreeMap;
 
 fn sends_per_second(world: &World, from: i64, seconds: f64) -> BTreeMap<Role, f64> {
@@ -93,7 +93,7 @@ fn latency_jitter_and_loss_match_the_network() {
     let mut world = World::new(6, targets(false, false));
     world.net.stray_loss = 0.0;
     world.net.faults.push(Fault::Loss(
-        blackbox_core::diagnosis::Segment::Provider,
+        lagsight_core::diagnosis::Segment::Provider,
         0.25,
     ));
     // Average many minutes, because one minute holds only sixty packets.
@@ -119,7 +119,7 @@ fn every_probe_ends_up_in_storage_exactly_once() {
     let mut world = World::new(7, targets(false, true));
     world.run(120.0);
     world.run_with(
-        Fault::Loss(blackbox_core::diagnosis::Segment::PcRouter, 0.3),
+        Fault::Loss(lagsight_core::diagnosis::Segment::PcRouter, 0.3),
         60.0,
     );
     world.run(5.0);

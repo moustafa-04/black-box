@@ -7,10 +7,10 @@ mod system;
 mod tray;
 mod window;
 
-use blackbox_core::language::{self, Language};
-use blackbox_core::runner::{Monitor, Storage};
-use blackbox_core::simulation::Simulation;
-use blackbox_core::{log, logfile, store};
+use lagsight_core::language::{self, Language};
+use lagsight_core::runner::{Monitor, Storage};
+use lagsight_core::simulation::Simulation;
+use lagsight_core::{log, logfile, store};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -136,14 +136,14 @@ fn in_words(language: Language) -> String {
 
 #[cfg(windows)]
 fn monitor(folder: PathBuf) -> Monitor {
-    Monitor::start(Storage::Folder(folder), blackbox_platform::Windows::new)
+    Monitor::start(Storage::Folder(folder), lagsight_platform::Windows::new)
 }
 
 /// Elsewhere there is nothing to measure with, so the pretend network stands in.
 #[cfg(not(windows))]
 fn monitor(folder: PathBuf) -> Monitor {
     Monitor::start(Storage::Folder(folder), |events| {
-        blackbox_core::sim::Pretend::new(1, events)
+        lagsight_core::sim::Pretend::new(1, events)
     })
 }
 
@@ -161,7 +161,7 @@ fn main() {
             let folder = app.path().app_local_data_dir()?;
             std::fs::create_dir_all(&folder)?;
             logfile::open(&folder);
-            let new_here = !folder.join("blackbox.db").exists();
+            let new_here = !folder.join("lagsight.db").exists();
             app.manage(App {
                 real: Arc::new(monitor(folder.clone())),
                 simulation: Mutex::default(),

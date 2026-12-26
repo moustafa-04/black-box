@@ -1,11 +1,11 @@
 //! The icon beside the clock. It follows the monitor whether the window is open or not.
 
-use crate::system::name;
+use crate::system::NAME;
 use crate::{play, window, App};
-use blackbox_core::runner::Status;
-use blackbox_core::text::Tone;
-use blackbox_core::{log, tr};
-use blackbox_overlay::icon;
+use lagsight_core::runner::Status;
+use lagsight_core::text::Tone;
+use lagsight_core::{log, tr};
+use lagsight_overlay::icon;
 use std::time::{Duration, Instant};
 use tauri::image::Image;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -35,7 +35,7 @@ pub fn create(handle: &AppHandle) -> tauri::Result<()> {
     let tray = TrayIconBuilder::with_id("main")
         .icon(picture(&waiting))
         // Windows 11 keeps reading out the first thing that the icon said, before what it says now.
-        .tooltip(name())
+        .tooltip(NAME)
         .show_menu_on_left_click(false)
         .show_menu_on_right_click(false)
         .on_tray_icon_event(|tray, event| {
@@ -155,7 +155,7 @@ fn tooltip(face: &Face) -> String {
     let what = if face.simulated {
         tr!("محاكاة", "Simulation")
     } else {
-        name()
+        NAME
     };
     format!("{what}: {}", face.sentence)
 }
@@ -165,7 +165,7 @@ fn tooltip(face: &Face) -> String {
 fn open_menu(handle: &AppHandle) {
     use crate::play::When;
     use crate::system::{self, Entry};
-    use blackbox_core::schedule::Mode;
+    use lagsight_core::schedule::Mode;
 
     let handle = handle.clone();
     std::thread::spawn(move || {
@@ -189,7 +189,7 @@ fn open_menu(handle: &AppHandle) {
             Entry::default(),
             Entry {
                 default: true,
-                ..item(tr!("افتح الصندوق الأسود", "Open Black Box"))
+                ..item(tr!("افتح Lagsight", "Open Lagsight"))
             },
             Entry {
                 checked: match_mode,

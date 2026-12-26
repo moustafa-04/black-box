@@ -1,6 +1,6 @@
 //! The few things about windows, menus and icons that Tauri does not offer.
 
-use blackbox_core::language::{self, Language};
+use lagsight_core::language::{self, Language};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use windows_sys::w;

@@ -3,10 +3,10 @@
 
 use crate::icon;
 use crate::text::{Font, Line};
-use blackbox_core::glance::Glance;
-use blackbox_core::language::{self, Language};
-use blackbox_core::text::Tone;
-use blackbox_core::tr;
+use lagsight_core::glance::Glance;
+use lagsight_core::language::{self, Language};
+use lagsight_core::text::Tone;
+use lagsight_core::tr;
 
 type Color = [u8; 3];
 
@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(width("41"), width("88"));
     }
 
-    /// Writes the pictures for looking at them: `PICTURES=folder cargo test -p blackbox-overlay`.
+    /// Writes the pictures for looking at them: `PICTURES=folder cargo test -p lagsight-overlay`.
     #[test]
     fn they_can_be_looked_at() {
         let Some(folder) = std::env::var_os("PICTURES") else {

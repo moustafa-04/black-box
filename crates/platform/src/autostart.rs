@@ -86,9 +86,9 @@ mod tests {
 
     #[test]
     fn it_can_be_switched_on_and_off() {
-        let name = "الصندوق الأسود (تجربة)";
+        let name = "Lagsight (تجربة)";
         assert!(!is_on(name));
-        set(name, Some(r#""C:\app\blackbox.exe" --background"#)).unwrap();
+        set(name, Some(r#""C:\app\lagsight.exe" --background"#)).unwrap();
         assert!(is_on(name));
 
         // What the Task Manager writes when somebody switches the entry off there.
@@ -107,7 +107,7 @@ mod tests {
         };
         check(status).unwrap();
         assert!(!is_on(name));
-        set(name, Some("blackbox.exe")).unwrap();
+        set(name, Some("lagsight.exe")).unwrap();
         assert!(is_on(name));
 
         set(name, None).unwrap();

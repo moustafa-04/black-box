@@ -12,12 +12,12 @@ mod power;
 mod traffic;
 
 /// Whether the optional service is there, and how to install and remove it.
-pub use blackbox_traffic::client as service;
+pub use lagsight_traffic::client as service;
 
-use blackbox_core::model::{LinkInfo, ProbeRequest};
-use blackbox_core::pc::Counters;
-use blackbox_core::route::Echo;
-use blackbox_core::runner::{Events, Platform};
+use lagsight_core::model::{LinkInfo, ProbeRequest};
+use lagsight_core::pc::Counters;
+use lagsight_core::route::Echo;
+use lagsight_core::runner::{Events, Platform};
 use std::net::Ipv4Addr;
 
 #[derive(Debug)]

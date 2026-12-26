@@ -1,8 +1,9 @@
 [package]
-name = "blackbox-core"
+name = "lagsight-core"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Platform-independent measuring, storage and diagnosis"
 
 [dependencies]

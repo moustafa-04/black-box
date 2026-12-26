@@ -1,8 +1,8 @@
 //! The pipe through which the app listens to the service. Only programs that somebody uses at this
 //! PC can open it, and only to read.
 
-use blackbox_traffic::win::{check, last_error, wide, End, Event, Handle, Result};
-use blackbox_traffic::PIPE;
+use lagsight_traffic::win::{check, last_error, wide, End, Event, Handle, Result};
+use lagsight_traffic::PIPE;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{
     LocalFree, ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_TIMEOUT,

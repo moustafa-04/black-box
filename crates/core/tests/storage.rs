@@ -1,14 +1,14 @@
 //! "Keep raw data for 7 days, then per-minute summaries for 1 year."
 
-use blackbox_core::diagnosis::{FaultKind, Hint, Level, Segment};
-use blackbox_core::engine::{Effect, Record};
-use blackbox_core::incident::{Change, Incident};
-use blackbox_core::model::*;
-use blackbox_core::moment::{Cause, Explanation, Facts, Moment};
-use blackbox_core::pc::{Load, Part, Share, Usage};
-use blackbox_core::sim;
-use blackbox_core::store::{Store, DAY_MS, DNS_TARGET, KEEP_RAW_MS, KEEP_SUMMARY_MS};
-use blackbox_core::stream::{Direction, Second};
+use lagsight_core::diagnosis::{FaultKind, Hint, Level, Segment};
+use lagsight_core::engine::{Effect, Record};
+use lagsight_core::incident::{Change, Incident};
+use lagsight_core::model::*;
+use lagsight_core::moment::{Cause, Explanation, Facts, Moment};
+use lagsight_core::pc::{Load, Part, Share, Usage};
+use lagsight_core::sim;
+use lagsight_core::store::{Store, DAY_MS, DNS_TARGET, KEEP_RAW_MS, KEEP_SUMMARY_MS};
+use lagsight_core::stream::{Direction, Second};
 use std::path::PathBuf;
 
 const T0: i64 = 1_800_000_000_000 / 60_000 * 60_000;
@@ -19,14 +19,14 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Folder {
-        let path = std::env::temp_dir().join(format!("blackbox-{name}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lagsight-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Folder(path)
     }
 
     fn database(&self) -> PathBuf {
-        self.0.join("blackbox.db")
+        self.0.join("lagsight.db")
     }
 }
 
@@ -284,7 +284,7 @@ fn a_known_device_gets_its_id_back() {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), again.len());
-    assert!(!ids.contains(&blackbox_core::store::DNS_TARGET));
+    assert!(!ids.contains(&lagsight_core::store::DNS_TARGET));
 }
 
 #[test]

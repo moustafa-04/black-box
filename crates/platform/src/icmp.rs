@@ -3,9 +3,9 @@
 //! One thread sends every probe and receives every answer. It does nothing else and runs at the
 //! highest ordinary priority, so a game that keeps all cores busy does not distort the times.
 
-use blackbox_core::model::{LossCause, Outcome, ProbeRequest};
-use blackbox_core::route::Echo;
-use blackbox_core::runner::Events;
+use lagsight_core::model::{LossCause, Outcome, ProbeRequest};
+use lagsight_core::route::Echo;
+use lagsight_core::runner::Events;
 use std::ffi::c_void;
 use std::net::Ipv4Addr;
 use std::ptr::{null, null_mut};

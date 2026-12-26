@@ -2,8 +2,8 @@
 //! this program starts.
 
 use crate::pipe::Access;
-use blackbox_traffic::win::{as_administrator, check, check_code, wide, Result, Service};
-use blackbox_traffic::{LISTED, LISTED_VERSION, PROGRAM, SERVICE, VERSION};
+use lagsight_traffic::win::{as_administrator, check, check_code, wide, Result, Service};
+use lagsight_traffic::{LISTED, LISTED_VERSION, PROGRAM, SERVICE, VERSION};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -28,11 +28,11 @@ use windows_sys::Win32::System::Services::{
 };
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
 
-const FOLDER: &str = "BlackBox";
+const FOLDER: &str = "Lagsight";
 
-const TITLE: &str = "الصندوق الأسود: خدمة توقيت الحزم (Black Box: packet timing)";
-const MAKER: &str = "الصندوق الأسود";
-const ABOUT: &str = "تقرأ من سجل ويندوز عنوان كل حزمة ترسلها اللعبة أو تستقبلها وحجمها ووقتها، ولا تقرأ محتواها أبدًا. تعمل أثناء اللعب فقط، ويشغّلها تطبيق الصندوق الأسود. Reads the address, size and time of the game's packets from the notes of Windows, never what is in them. Runs only during play, when the app starts it.";
+const TITLE: &str = "Lagsight: packet timing (توقيت الحزم)";
+const MAKER: &str = "Lagsight";
+const ABOUT: &str = "تقرأ من سجل ويندوز عنوان كل حزمة ترسلها اللعبة أو تستقبلها وحجمها ووقتها، ولا تقرأ محتواها أبدًا. تعمل أثناء اللعب فقط، ويشغّلها تطبيق Lagsight. Reads the address, size and time of the game's packets from the notes of Windows, never what is in them. Runs only during play, when the app starts it.";
 
 /// The account with the fewest rights that is still allowed to listen to the notes of Windows.
 const ACCOUNT: &str = r"NT AUTHORITY\LocalService";

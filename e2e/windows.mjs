@@ -277,7 +277,7 @@ export const openWebViews = (port) =>
 export const processes = () =>
   powershell(`
     Get-CimInstance Win32_Process |
-      Where-Object { $_.Name -match 'blackbox|webview' -and $_.CommandLine -notmatch '--type=' } |
+      Where-Object { $_.Name -match 'lagsight|webview' -and $_.CommandLine -notmatch '--type=' } |
       ForEach-Object { "$($_.ProcessId) $($_.Name): $($_.CommandLine -replace ' --', "\`n  --")" }
     Get-NetTCPConnection -State Listen | Where-Object LocalPort -gt 1024 |
       ForEach-Object { "port $($_.LocalPort) by $((Get-Process -Id $_.OwningProcess).Name)" }
@@ -336,7 +336,7 @@ export function startGame(program, args = []) {
 /** Where the small window over the game is, or nothing while it is hidden. */
 export function overlay() {
   const place = powershell(`${NATIVE}
-    $window = [Native.Api]::FindVisible('BlackBoxOverlay')
+    $window = [Native.Api]::FindVisible('LagsightOverlay')
     if ($window -ne [IntPtr]::Zero) {
       $area = [Native.Api]::PlaceOf($window)
       "$($area.X) $($area.Y) $($area.Width) $($area.Height)"
@@ -422,7 +422,7 @@ export const answer = (button, picture) =>
 /** The icon beside the clock, or behind the arrow there, where Windows puts new ones. */
 const SEEK_ICON = `${EYES}
   $places = 'Shell_TrayWnd', 'TopLevelWindowForOverflowXamlIsland', 'NotifyIconOverflowWindow'
-  $mine = '(الصندوق الأسود|محاكاة|Black Box|Simulation): '
+  $mine = '(Lagsight|محاكاة|Simulation): '
   $icon = Named $places $mine
   if (-not $icon) {
     $arrow = Named 'Shell_TrayWnd' 'hidden icons|chevron'

@@ -1,17 +1,18 @@
 [package]
-name = "blackbox"
+name = "lagsight"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "الصندوق الأسود"
+license.workspace = true
+description = "Lagsight: finds where internet and game lag comes from"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-blackbox-core = { path = "../crates/core" }
-blackbox-overlay = { path = "../crates/overlay" }
-blackbox-platform = { path = "../crates/platform" }
+lagsight-core = { path = "../crates/core" }
+lagsight-overlay = { path = "../crates/overlay" }
+lagsight-platform = { path = "../crates/platform" }
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }

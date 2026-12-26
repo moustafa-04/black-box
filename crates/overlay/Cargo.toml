@@ -1,12 +1,13 @@
 [package]
-name = "blackbox-overlay"
+name = "lagsight-overlay"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "The small window over the game, and the key that marks a moment of lag"
 
 [dependencies]
-blackbox-core = { path = "../core" }
+lagsight-core = { path = "../core" }
 ab_glyph_rasterizer = "0.1"
 rustybuzz = "0.20"
 serde.workspace = true

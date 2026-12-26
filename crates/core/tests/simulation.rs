@@ -1,14 +1,14 @@
 //! Simulation mode in real time, as the window and the tray use it.
 
-use blackbox_core::diagnosis::Segment;
-use blackbox_core::incident::Incident;
-use blackbox_core::model::{GapReason, Role, Target};
-use blackbox_core::route;
-use blackbox_core::runner::Status;
-use blackbox_core::sim::targets;
-use blackbox_core::simulation::{Scenario, Simulation};
-use blackbox_core::store::Store;
-use blackbox_core::text;
+use lagsight_core::diagnosis::Segment;
+use lagsight_core::incident::Incident;
+use lagsight_core::model::{GapReason, Role, Target};
+use lagsight_core::route;
+use lagsight_core::runner::Status;
+use lagsight_core::sim::targets;
+use lagsight_core::simulation::{Scenario, Simulation};
+use lagsight_core::store::Store;
+use lagsight_core::text;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn route_with_names() -> Vec<Target> {

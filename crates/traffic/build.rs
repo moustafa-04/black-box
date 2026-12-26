@@ -7,8 +7,8 @@ fn main() {
 
     // Windows shows this name when it asks whether the service may be installed.
     let mut about = tauri_winres::WindowsResource::new();
-    about.set("FileDescription", "الصندوق الأسود: خدمة توقيت الحزم");
-    about.set("ProductName", "الصندوق الأسود");
+    about.set("FileDescription", "Lagsight: packet timing (توقيت الحزم)");
+    about.set("ProductName", "Lagsight");
     about.set_icon("../../src-tauri/icons/icon.ico");
     println!("cargo:rerun-if-changed=../../src-tauri/icons/icon.ico");
     about
