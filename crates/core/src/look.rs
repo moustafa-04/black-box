@@ -1,7 +1,7 @@
 //! Everything that is known about one moment: what was wrong, what every device answered around it,
 //! and what this PC did.
 
-use crate::baseline;
+use crate::baseline::{self, Minute, Usual};
 use crate::diagnosis::{FaultKind, Level};
 use crate::incident::Incident;
 use crate::model::{Role, Sample, Target, TargetId};
@@ -252,24 +252,29 @@ fn devices(store: &Store, at: i64) -> Result<Vec<Device>> {
     }
     let day = store.minutes(from - DAY_MS, to + MINUTE_MS)?;
     let targets = store.known_targets()?;
-    let mut usual: HashMap<TargetId, Vec<u32>> = HashMap::new();
+    let mut usual: HashMap<TargetId, Vec<Minute>> = HashMap::new();
     for minute in &day {
-        let medians = usual.entry(minute.target).or_default();
-        medians.extend(minute.p50_us);
+        let minutes = usual.entry(minute.target).or_default();
+        minutes.extend(minute.p50_us.map(|median| {
+            let high = minute.p95_us.unwrap_or(median);
+            Minute::new(median, high, minute.jitter_us.unwrap_or(0))
+        }));
     }
-    let usual: HashMap<TargetId, u32> = usual
+    let usual: HashMap<TargetId, Usual> = usual
         .into_iter()
-        .filter_map(|(id, mut medians)| Some((id, baseline::usual(&mut medians)?)))
+        .filter_map(|(id, all)| Some((id, baseline::from_minutes(all.into_iter())?)))
         .collect();
     let outside = targets.iter().filter(|t| t.role == Role::Internet);
     let outside = outside.filter_map(|t| usual.get(&t.id).copied());
-    let margin = baseline::late_margin_us(outside);
+    let router = targets.iter().find(|t| t.role == Role::Router);
+    let router = router.and_then(|t| usual.get(&t.id).copied());
+    let margin = baseline::late_margin_us(outside, router);
 
     let minute = at.div_euclid(MINUTE_MS);
     let mut devices = Vec::new();
     for target in &targets {
         let own: Vec<&Sample> = samples.iter().filter(|s| s.target == target.id).collect();
-        let slow = usual.get(&target.id).map(|usual| usual + margin);
+        let slow = usual.get(&target.id).map(|usual| usual.us + margin);
         let summary = day
             .iter()
             .find(|m| m.minute == minute && m.target == target.id);

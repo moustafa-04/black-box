@@ -4,6 +4,7 @@ use crate::play::{self, When};
 use crate::system::{self, Service};
 use crate::{window, App};
 use lagsight_core::language::{self, Language};
+use lagsight_core::line::Line;
 use lagsight_core::look::{self, Look};
 use lagsight_core::model::{Role, Target};
 use lagsight_core::pc::TITLES;
@@ -226,6 +227,12 @@ pub fn set_overlay(app: State<App>, when: When) {
 pub fn set_language(app: State<App>, window: WebviewWindow, language: Language) {
     app.speak(language);
     let _ = window.set_title(system::NAME);
+}
+
+/// How the internet gets into this home. Faults get other names then, in the past too.
+#[tauri::command(async)]
+pub fn set_line(app: State<App>, line: Line) {
+    app.choose_line(line);
 }
 
 #[tauri::command(async)]

@@ -1,6 +1,8 @@
 //! Runs the engine on a thread of its own and connects it to the network, the disk and the window.
 
+use crate::baseline::Minute;
 use crate::engine::{Effect, Engine, Snapshot};
+use crate::line::{self, Line};
 use crate::model::*;
 use crate::path::{self, Leg};
 use crate::pc::{Counters, Load, Measured, Meter, Title};
@@ -186,6 +188,8 @@ pub struct Status {
     pub route: Option<Route>,
     pub tracing: bool,
     pub route_confirmed: bool,
+    /// What the user says about the connection.
+    pub line: Line,
     pub game: Option<Game>,
     pub listening: Listening,
     pub storage_error: Option<String>,
@@ -363,6 +367,10 @@ struct Runner<P> {
     /// When to look for the route by itself, until the user has confirmed it.
     next_trace: Option<i64>,
     next_link: i64,
+    /// It is about this PC, and not only pretended.
+    is_real: bool,
+    /// The way out when the route was last looked at.
+    traced_from: Option<LinkInfo>,
     next_look: i64,
     next_flush: i64,
     meter: Meter,
@@ -384,6 +392,7 @@ impl<P: Platform> Runner<P> {
             Storage::Memory(route) => (store_in_memory(route, now.wall), None),
         };
 
+        let is_real = matches!(storage, Storage::Folder(_));
         let link = platform.link();
         let last_seen = match storage {
             Storage::Folder(_) => readable(store.last_seen()).flatten(),
@@ -411,6 +420,8 @@ impl<P: Platform> Runner<P> {
             tracing: false,
             next_trace: confirmed.is_none().then_some(now.mono),
             next_link: now.mono + LINK_EVERY_MS,
+            is_real,
+            traced_from: None,
             next_look: now.mono,
             next_flush: now.mono + FLUSH_EVERY_MS,
             meter: Meter::default(),
@@ -562,6 +573,7 @@ impl<P: Platform> Runner<P> {
             route: self.route.clone(),
             tracing: self.tracing,
             route_confirmed: self.route_confirmed,
+            line: line::chosen(),
             game: self.game.clone(),
             listening: self.listening,
             storage_error: self.memory_only.clone().or(self.write_error.clone()),
@@ -711,10 +723,10 @@ impl<P: Platform> Runner<P> {
         };
         match self.store.remember_target(&target) {
             Ok(target) => {
-                let medians = self.usual_day(now, target.id);
+                let minutes = self.usual_day(now, target.id);
                 let id = target.id;
                 self.engine.set_game(now, target, server, shows);
-                self.engine.seed_baseline(id, medians);
+                self.engine.seed_baseline(id, minutes);
             }
             Err(error) => self.note_storage(Err(error)),
         }
@@ -725,8 +737,20 @@ impl<P: Platform> Runner<P> {
     fn check_link(&mut self, now: Now) {
         let link = self.platform.link();
         self.engine.on_link(now, link);
+        if self.is_real {
+            line::set_mobile(link.medium == Medium::Mobile);
+        }
+        // Another network has another route. What the user has confirmed stays.
+        let moved = self
+            .traced_from
+            .is_some_and(|before| before.gateway != link.gateway || before.medium != link.medium);
+        let up = link.state == LinkState::Up;
+        if moved && up && !self.route_confirmed && self.next_trace.is_none() {
+            self.next_trace = Some(now.mono);
+        }
         let due = self.next_trace.is_some_and(|t| now.mono >= t);
-        if due && link.gateway.is_some() && !self.tracing {
+        // Without a gateway, the PC itself is connected to the provider.
+        if due && up && !self.tracing {
             self.next_trace = Some(now.mono + TRACE_AGAIN_MS);
             self.trace();
         }
@@ -737,7 +761,9 @@ impl<P: Platform> Runner<P> {
             return;
         }
         self.tracing = true;
-        let gateway = self.platform.link().gateway;
+        let link = self.platform.link();
+        self.traced_from = Some(link);
+        let gateway = link.gateway;
         self.background("route", move |platform| {
             let echo = |address: Ipv4Addr, ttl, timeout_ms| platform.echo(address, ttl, timeout_ms);
             Event::Route(route::trace(&echo, gateway))
@@ -773,16 +799,16 @@ impl<P: Platform> Runner<P> {
         let effects = self.engine.set_targets(now, targets.clone());
         self.carry_out(effects);
         for target in &targets {
-            let medians = self.usual_day(now, target.id);
-            self.engine.seed_baseline(target.id, medians);
+            let minutes = self.usual_day(now, target.id);
+            self.engine.seed_baseline(target.id, minutes);
         }
         self.targets = targets;
     }
 
     /// How fast this target answered in every minute of the last day.
-    fn usual_day(&self, now: Now, target: TargetId) -> Vec<u32> {
+    fn usual_day(&self, now: Now, target: TargetId) -> Vec<Minute> {
         let day = now.wall - DAY_MS;
-        readable(self.store.medians(target, day, now.wall)).unwrap_or_default()
+        readable(self.store.usual_minutes(target, day, now.wall)).unwrap_or_default()
     }
 
     // ---- storage --------------------------------------------------------------------------

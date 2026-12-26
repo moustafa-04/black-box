@@ -45,6 +45,9 @@ pub struct Route {
     pub hops: Vec<Hop>,
     /// Whether the far end answered.
     pub complete: bool,
+    /// The PC has no router: it dials in itself, or has a SIM card or a VPN.
+    #[serde(default)]
+    pub direct: bool,
 }
 
 type Ping<'a> = &'a (dyn Fn(Ipv4Addr, Option<u8>, u32) -> Echo + Sync);
@@ -152,6 +155,7 @@ pub fn trace(echo: Ping, gateway: Option<Ipv4Addr>) -> Route {
     Route {
         hops,
         complete: end.is_some(),
+        direct: gateway.is_none(),
     }
 }
 
@@ -161,13 +165,31 @@ pub fn is_private(address: Ipv4Addr) -> bool {
     address.is_private() || address.is_link_local() || (a == 100 && (64..128).contains(&b))
 }
 
+/// Hardly any provider uses these addresses for its own devices, but nearly every router for homes
+/// does.
+fn is_home(address: Ipv4Addr) -> bool {
+    matches!(address.octets(), [192, 168, ..])
+}
+
+/// A second router at home is not far away.
+const NEARBY_US: u32 = 10_000;
+
 /// What the app measures until the user has confirmed the route: the first hop is the router and
-/// the next one belongs to the provider. A router in between cannot be told apart from here.
+/// the next one belongs to the provider. If that looks like a second router at home, such as the
+/// one of the provider behind the user's own, the provider comes after it.
 pub fn suggest(route: &Route) -> Vec<Target> {
     let mut targets = Vec::new();
-    let mut hops = route.hops.iter();
-    if let Some(router) = hops.next() {
-        targets.extend(target(router, Role::Router));
+    let mut hops = route.hops.iter().peekable();
+    if !route.direct {
+        if let Some(router) = hops.next() {
+            targets.extend(target(router, Role::Router));
+        }
+        let second = |hop: &&Hop| {
+            hop.address.is_some_and(is_home) && hop.rtt_us.is_none_or(|rtt| rtt < NEARBY_US)
+        };
+        if let Some(middle) = hops.next_if(|hop| second(hop)) {
+            targets.extend(target(middle, Role::Middle));
+        }
     }
     if let Some(provider) = hops.find(|h| h.address.is_some()) {
         targets.extend(target(provider, Role::Provider));
@@ -285,6 +307,35 @@ mod tests {
         );
         assert_eq!(route.hops[1].address, None);
         assert_eq!(suggest(&route)[1].address, UPSTREAM);
+    }
+
+    #[test]
+    fn a_second_router_at_home_is_not_the_provider() {
+        const SECOND: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 1);
+        let roles = |devices: &'static [Ipv4Addr], gateway| {
+            let route = trace(&path(devices, &[], &[]), gateway);
+            let targets = suggest(&route).into_iter().filter(|t| t.role.is_chain());
+            targets.map(|t| (t.role, t.address)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            roles(&[ROUTER, SECOND, UPSTREAM], Some(ROUTER)),
+            [
+                (Role::Router, ROUTER),
+                (Role::Middle, SECOND),
+                (Role::Provider, UPSTREAM)
+            ]
+        );
+        // The provider may well hide.
+        assert_eq!(
+            roles(&[ROUTER, SECOND], Some(ROUTER)),
+            [(Role::Router, ROUTER), (Role::Middle, SECOND)]
+        );
+        assert_eq!(roles(&[ROUTER], Some(ROUTER)), [(Role::Router, ROUTER)]);
+        // A PC that dials in itself, or has a SIM card.
+        assert_eq!(
+            roles(&[MIKROTIK, UPSTREAM], None),
+            [(Role::Provider, MIKROTIK)]
+        );
     }
 
     #[test]

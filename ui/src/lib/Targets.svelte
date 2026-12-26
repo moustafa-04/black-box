@@ -12,6 +12,8 @@
     unknown: t('غير معروف', 'unknown'),
     ethernet: t('كبل', 'cable'),
     wifi: t('واي فاي', 'Wi-Fi'),
+    mobile: t('شريحة اتصال', 'SIM card'),
+    dialed: t('اتصال مباشر بالمزوّد', 'dialed in directly'),
     tunnel: 'VPN',
   };
   let open = $state(false);

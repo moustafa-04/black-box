@@ -77,7 +77,9 @@ pub fn current() -> LinkInfo {
     let medium = match adapter.as_ref().map(|a| a.Type) {
         Some(IF_TYPE_ETHERNET_CSMACD) => Medium::Ethernet,
         Some(IF_TYPE_IEEE80211) => Medium::Wifi,
-        Some(IF_TYPE_PPP | IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL) => Medium::Tunnel,
+        Some(IF_TYPE_WWANPP | IF_TYPE_WWANPP2) => Medium::Mobile,
+        Some(IF_TYPE_PPP) => Medium::Dialed,
+        Some(IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL) => Medium::Tunnel,
         _ => Medium::Unknown,
     };
     let speed_mbps = adapter.and_then(|a| u32::try_from(a.TransmitLinkSpeed / 1_000_000).ok());

@@ -12,6 +12,7 @@
 //! * the game's own packets only show what gets lost on the way here, so they can convict but not
 //!   acquit. If they alone falter, the game server or its route is to blame.
 
+use crate::line;
 use crate::model::{Role, TargetId};
 use crate::stats::{ln_add, ln_frequent, ln_rare, ln_unknown};
 use crate::stream::Compared;
@@ -19,11 +20,14 @@ use crate::window::{Counts, Kind, Shows, Window};
 use serde::{Deserialize, Serialize};
 
 /// The most bad results, as a share, that a healthy line may have.
-fn background(kind: Kind) -> f64 {
+fn background(kind: Kind, over_wifi: bool) -> f64 {
+    let stray = line::current().stray_loss();
     match kind {
-        Kind::Loss => 0.005,
+        Kind::Loss => stray,
+        // Between the PC and the router, what a neighbour drowns out is sent again.
+        Kind::Late | Kind::Trouble if over_wifi => 0.06,
         Kind::Late | Kind::Trouble => 0.03,
-        Kind::LargeLoss => 0.01,
+        Kind::LargeLoss => stray.max(0.01),
     }
 }
 
@@ -187,6 +191,8 @@ pub struct Witnesses<'a> {
     pub stations: Vec<Station<'a>>,
     /// What arrives from the game server, if anybody listens to that.
     pub stream: Option<&'a Window>,
+    /// The PC has no cable to the router.
+    pub over_wifi: bool,
 }
 
 /// One fault, located.
@@ -503,7 +509,8 @@ pub(crate) fn links_before(chain: &[Role], index: usize) -> Vec<Segment> {
     match (from, chain.get(index)) {
         (None, Some(Role::Router)) => vec![PcRouter],
         (None, Some(Role::Middle)) => vec![PcRouter, RouterMiddle],
-        (None, Some(_)) => vec![PcRouter, RouterProvider],
+        // The PC itself is connected to the provider, without a router.
+        (None, Some(_)) => vec![RouterProvider],
         (None, None) => vec![PcRouter, RouterProvider, Provider],
         (Some(Role::Router), Some(Role::Middle)) => vec![RouterMiddle],
         (Some(Role::Router), Some(_)) => vec![RouterProvider],
@@ -621,9 +628,9 @@ fn is_no_chance(good_in_row: usize, bad: usize, total: usize) -> bool {
 
 /// When a fault most likely began, given all results in the order they were sent, each with whether
 /// it was bad. A single packet that got lost long before the others is not a part of it.
-fn beginning(results: &[(i64, bool)], kind: Kind) -> Option<i64> {
+fn beginning(results: &[(i64, bool)], by_chance: f64) -> Option<i64> {
     // Most healthy lines are far better than they would have to be.
-    let by_chance = background(kind) / 5.0;
+    let by_chance = by_chance / 5.0;
     let bad: Vec<usize> = (0..results.len()).filter(|i| results[*i].1).collect();
     let end = bad.last()? + 1;
     let begins = (0..bad.len()).max_by(|a, b| {
@@ -670,6 +677,7 @@ struct Search<'a> {
     leaf_roles: Vec<Role>,
     horizon: i64,
     rules: Rules,
+    over_wifi: bool,
 }
 
 impl<'a> Search<'a> {
@@ -702,6 +710,7 @@ impl<'a> Search<'a> {
             }),
             horizon,
             rules: Rules { neighbour, ..rules },
+            over_wifi: witnesses.over_wifi,
         })
     }
 
@@ -737,7 +746,13 @@ impl<'a> Search<'a> {
 
     fn weigh(&self, kind: Kind, results: &Results, habits: &[Habit]) -> Posterior {
         let roles = &self.leaf_roles;
-        explain(results, habits, roles, background(kind), self.rules)
+        explain(
+            results,
+            habits,
+            roles,
+            background(kind, self.over_wifi),
+            self.rules,
+        )
     }
 
     /// What explains the results sent after `from` and up to `to`.
@@ -974,7 +989,7 @@ impl<'a> Search<'a> {
         };
         // How large it is follows from the time since it began. The first bad packet itself does not
         // count, because it was picked for being bad.
-        let begun = beginning(&results, kind).unwrap_or(first_bad);
+        let begun = beginning(&results, background(kind, self.over_wifi)).unwrap_or(first_bad);
         let until = if over { last_bad } else { to };
         let mut pings = Counts::default();
         for station in affected.iter().filter(|s| s.shows != Shows::Arrival) {

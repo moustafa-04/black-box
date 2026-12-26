@@ -106,6 +106,8 @@ pub struct Figures {
     pub lost: u32,
     pub last_us: Option<u32>,
     pub median_us: Option<u32>,
+    /// 19 of 20 replies took no longer.
+    pub high_us: Option<u32>,
     pub jitter_us: Option<u32>,
 }
 
@@ -131,6 +133,13 @@ impl Window {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    /// What took no longer than this was not late after all.
+    pub fn forgive(&mut self, us: u32) {
+        for entry in &mut self.entries {
+            entry.late &= entry.rtt_us.is_none_or(|rtt| rtt > us);
+        }
     }
 
     /// Drops what was sent from `from` up to `to` and got lost.
@@ -186,6 +195,7 @@ impl Window {
         figures.last_us = rtts.last().copied();
         figures.jitter_us = stats::jitter(rtts.iter().copied());
         figures.median_us = stats::median(&mut rtts);
+        figures.high_us = stats::percentile(&mut rtts, 0.95);
         figures
     }
 }

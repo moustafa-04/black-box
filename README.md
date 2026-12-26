@@ -7,7 +7,7 @@
 **See where your lag comes from.**
 
 Lagsight watches your internet connection around the clock and tells you, in one plain sentence,
-which part is at fault: your PC, your router, the cable, your provider or the game server.
+which part is at fault: your PC, your router, the line, your provider or the game server.
 
 [![CI](https://github.com/moustafa-04/black-box/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -17,7 +17,7 @@ which part is at fault: your PC, your router, the cable, your provider or the ga
 
 </div>
 
-![Lagsight says that the internet is cut and that the cable or the middle router is the reason](docs/pictures/fault.png)
+![Lagsight says that the internet is cut and that the problem is on the line to the provider](docs/pictures/fault.png)
 
 ## Why Lagsight
 
@@ -34,6 +34,8 @@ did not, and works out which link failed. When the evidence is weak, it says so 
   screen, and the broken link stands out at once.
 - **Says how sure it is.** Every verdict comes with a level of confidence. A single lost packet is
   never called a fault.
+- **Knows your kind of connection.** Fiber, DSL, TV cable, 4G and 5G, satellite, radio or a plain
+  network cable: it learns what is normal for your line and tells you what to check first.
 - **Explains lag in a match.** Press <kbd>F8</kbd> when you feel it. Lagsight keeps the 30 seconds
   before and after, and looks for the cause.
 - **Sums up what you played.** Afterwards you get one conclusion, such as “5 moments of lag, 4 of
@@ -55,7 +57,7 @@ did not, and works out which link failed. When the evidence is weak, it says so 
 1. Download `Lagsight_…_x64-setup.exe` from the [latest release](../../releases/latest).
 2. Run it. It needs no administrator rights.
 3. On the first start, Lagsight finds the devices on your route by itself. Check them, give them
-   names if you like, and you are done.
+   names if you like, say how the internet gets into your home, and you are done.
 
 **Windows may show a blue “Windows protected your PC” window.** The installer is not signed, because
 a certificate costs money every year. To go on, choose *More info*, then *Run anyway*. Every release
@@ -63,10 +65,28 @@ is built and tested in public by GitHub Actions. You can check that your downloa
 file with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify Lagsight_0.7.0_x64-setup.exe --repo moustafa-04/black-box
+gh attestation verify Lagsight_0.8.0_x64-setup.exe --repo moustafa-04/black-box
 ```
 
 To update, install the new version over the old one. Your history stays.
+
+## Connections
+
+| Connection | What Lagsight does with it |
+|---|---|
+| Fiber, DSL, TV cable, network cable | Small changes stand out at once, because these lines are steady |
+| 4G and 5G, satellite such as Starlink, antenna on the roof | Learns how much the line always wavers, and reports only what goes beyond that |
+| Wi-Fi between your PC and the router | Tells trouble with the Wi-Fi from trouble with the line |
+| Two routers in a row, or a mesh | Recognizes the second router in most homes and measures it separately |
+| A PC with a SIM card, or one that dials in by itself | Measures from the PC straight to the provider |
+| VPN | Sees only the way through the VPN, and says so |
+
+You do not have to know your kind of connection. If you choose it, faults get their proper names and
+the advice fits, such as the lights to look at on a fiber box. For satellite, mobile and radio
+links, Lagsight also allows for the few packets that they lose all the time.
+
+These kinds were tried on simulated lines, not on a real one of each. If a verdict is wrong on
+yours, please [tell us](../../issues).
 
 ## Games
 
@@ -108,12 +128,12 @@ A fault in one link affects everything behind it, so *who* is affected gives the
 | What answers | Where the fault is |
 |---|---|
 | Not even the router | Between your PC and the router |
-| The router, but nothing behind it | The cable or a router in between |
+| The router, but nothing behind it | The line to the provider |
 | The provider's device, but not the internet | The provider |
 | Everything except the game | The game server or the way to it |
 | Everything behind a device, but not the device itself | Nowhere: it just ignores pings |
 
-Behind this simple table is a calculation of probabilities that copes with weak cables, crowded
+Behind this simple table is a calculation of probabilities that copes with weak lines, crowded
 lines, faults that come and go, and devices that answer when they like.
 [How a verdict is reached](docs/DIAGNOSIS.md) explains it in full.
 

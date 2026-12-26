@@ -53,6 +53,12 @@ pub enum Fault {
     Hiccups(Segment, u32, u32),
     /// This link adds so many milliseconds, varying by up to a third.
     Delay(Segment, f64),
+    /// This link takes so many milliseconds longer all the time, and wavers by so many more on
+    /// average.
+    Wavers(Segment, f64, f64),
+    /// This share of packets takes up to so many milliseconds longer on this link, as over the air,
+    /// where what was not understood is sent again.
+    Resends(Segment, f64, f64),
     /// Every so many milliseconds this link keeps back what it is given, for as long as the second
     /// number says.
     Holds(Segment, f64, f64),
@@ -110,6 +116,7 @@ impl Rng {
 
 #[derive(Debug, Clone)]
 pub struct Network {
+    pub medium: Medium,
     rng: Rng,
     pub faults: Vec<Fault>,
     /// Packets that `Fault::Hiccups` has counted.
@@ -158,6 +165,7 @@ fn crosses(role: Role, segment: Segment) -> bool {
 impl Network {
     pub fn new(seed: u64) -> Self {
         Network {
+            medium: Medium::Ethernet,
             rng: Rng::new(seed),
             faults: Vec::new(),
             passed: 0,
@@ -201,6 +209,14 @@ impl Network {
                 }
                 Fault::Delay(s, extra) if crosses(role, s) => {
                     ms += extra * (1.0 + (self.rng.unit() - 0.5) * 0.66);
+                }
+                Fault::Wavers(s, longer, by) if crosses(role, s) => {
+                    ms += longer + self.rng.exponential(by);
+                }
+                Fault::Resends(s, share, longer) if crosses(role, s) => {
+                    if self.rng.unit() < share {
+                        ms += longer * self.rng.unit();
+                    }
                 }
                 Fault::Holds(s, every, lasts) if crosses(role, s) => {
                     // The home is close to it, so it passes there right away and at the very end.
@@ -293,7 +309,7 @@ impl Network {
         }
         LinkInfo {
             state: LinkState::Up,
-            medium: Medium::Ethernet,
+            medium: self.medium,
             gateway: Some(ROUTER),
             speed_mbps: Some(1_000),
         }

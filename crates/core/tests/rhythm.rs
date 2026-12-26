@@ -1,6 +1,7 @@
 //! Lines with a beat of their own. Something that happens once a second meets every ping to one
 //! server and none to another one, if the pings keep time as well. That is no fault of a place.
 
+use lagsight_core::baseline::Minute;
 use lagsight_core::diagnosis::{FaultKind, Level, Segment};
 use lagsight_core::engine::State;
 use lagsight_core::incident::Incident;
@@ -30,7 +31,7 @@ fn in_a_match(seed: u64) -> World {
     };
     world.measure(neighbour, QUIET_GAME, Shows::Delay);
     // How fast it usually is, is known from other matches.
-    world.engine.seed_baseline(7, [66_000; 600]);
+    world.engine.seed_baseline(7, [Minute::steady(66_000); 600]);
     world.run(60.0);
     world
 }

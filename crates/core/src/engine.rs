@@ -4,7 +4,7 @@
 //! The engine does no I/O and never reads a clock. The caller passes the time in and carries out
 //! the returned effects, so tests can push days of traffic through it in seconds.
 
-use crate::baseline::{self, Baseline};
+use crate::baseline::{self, Baseline, Minute};
 use crate::diagnosis::{self, FaultKind, Finding, Hint, Level, Note, Segment};
 use crate::incident::{self, Change, Incident, Tracker};
 use crate::model::*;
@@ -190,7 +190,23 @@ pub struct Snapshot {
     pub moment: Option<Moment>,
     /// The game server, while the game talks to one and somebody listens.
     pub server: Option<ServerView>,
+    /// Set when the reply times go up and down a lot even while nothing is wrong.
+    pub wavers: Option<Wavers>,
 }
+
+/// A habit of the line, and not a fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Wavers {
+    /// One answer in 20 takes so much longer.
+    pub us: u32,
+    /// It is the Wi-Fi between the PC and the router, and not the line.
+    pub at_home: bool,
+}
+
+/// Less than this is hard to feel.
+const WAVERS_US: u32 = 20_000;
+/// The same for Wi-Fi, where the user can do something about it.
+const WIFI_WAVERS_US: u32 = 8_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Large {
@@ -345,7 +361,12 @@ pub struct Engine {
     /// The latest one.
     moment: Option<Moment>,
     waits: Waits,
+    /// How much later than usual a reply may be, as far as it is known.
+    margin_us: u32,
 }
+
+/// Smaller changes of it make no difference.
+const LEARNED_US: u32 = 3_000;
 
 impl Engine {
     /// `last_seen` is the time of the last stored measurement, if there is one.
@@ -389,6 +410,7 @@ impl Engine {
             felt: Vec::new(),
             moment: None,
             waits: Waits::new(2 << 32),
+            margin_us: u32::MAX - LEARNED_US,
         };
         engine.set_targets(now, targets);
         engine
@@ -447,11 +469,11 @@ impl Engine {
         effects
     }
 
-    /// Teaches a target's usual latency from stored per-minute medians, oldest first.
-    pub fn seed_baseline(&mut self, target: TargetId, medians: impl IntoIterator<Item = u32>) {
+    /// Teaches a target's usual latency from stored minutes, oldest first.
+    pub fn seed_baseline(&mut self, target: TargetId, minutes: impl IntoIterator<Item = Minute>) {
         if let Some(s) = self.stations.iter_mut().find(|s| s.target.id == target) {
             if s.baseline.is_new() {
-                s.baseline.seed(medians);
+                s.baseline.seed(minutes);
             }
         }
     }
@@ -488,8 +510,10 @@ impl Engine {
             self.next_minute = now.mono + 60_000;
             for s in &mut self.stations {
                 let figures = s.window.figures(now.mono - 60_000, now.mono);
-                if let (Some(median), true) = (figures.median_us, figures.sent >= 20) {
-                    s.baseline.push_minute(median);
+                let minute = figures.median_us.zip(figures.high_us);
+                if let Some((median, high)) = minute.filter(|_| figures.sent >= 20) {
+                    let jitter = figures.jitter_us.unwrap_or(0);
+                    s.baseline.push_minute(Minute::new(median, high, jitter));
                 }
             }
             out.extend(self.current_match());
@@ -711,7 +735,26 @@ impl Engine {
                 .clone()
                 .filter(|m| now.wall - m.at < REMEMBER_MOMENT_MS),
             server: self.stream.view(),
+            wavers: self.wavers(),
         }
+    }
+
+    fn wavers(&self) -> Option<Wavers> {
+        let least = |role: Role| {
+            let these = self.stations.iter().filter(|s| s.target.role == role);
+            let usual = these.filter_map(|s| s.baseline.usual());
+            usual.map(|usual| usual.wavers_us).min()
+        };
+        let router = least(Role::Router).unwrap_or(0);
+        let line = least(Role::Internet)?.saturating_sub(router);
+        let at_home = router > line;
+        let (us, enough) = match at_home {
+            true if self.link.medium == Medium::Wifi => (router, WIFI_WAVERS_US),
+            // A cable does not waver. If it does, it is a fault.
+            true => return None,
+            false => (line, WAVERS_US),
+        };
+        (us >= enough).then_some(Wavers { us, at_home })
     }
 
     // ---- time and sleep -------------------------------------------------------------------
@@ -945,9 +988,22 @@ impl Engine {
         if probe.sent.mono < self.live_since {
             return;
         }
+        let mut home = self.stations.iter();
+        let router = home.find(|s| s.target.role == Role::Router);
+        let router = router.and_then(|s| s.baseline.usual());
         let outside = self.stations.iter();
         let outside = outside.filter(|s| s.target.role == Role::Internet);
-        let margin = baseline::late_margin_us(outside.filter_map(|s| s.baseline.value()));
+        let margin = baseline::late_margin_us(outside.filter_map(|s| s.baseline.usual()), router);
+        if margin > self.margin_us + LEARNED_US {
+            // The line turns out to waver, so what was taken for late before was not.
+            for s in &mut self.stations {
+                if let Some(usual) = s.baseline.value() {
+                    s.window.forgive(usual + margin);
+                }
+            }
+            self.margin_us = margin;
+        }
+        self.margin_us = self.margin_us.min(margin);
         let Some(i) = self
             .stations
             .iter()
@@ -1250,6 +1306,7 @@ impl Engine {
         diagnosis::Witnesses {
             stations: stations.collect(),
             stream: self.stream.server().map(|_| self.stream.window()),
+            over_wifi: self.link.medium == Medium::Wifi,
         }
     }
 

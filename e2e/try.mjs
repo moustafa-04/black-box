@@ -352,17 +352,28 @@ await step('everything in English', async () => {
   };
   await button('Settings').click();
   await save('english-settings.png');
+  const kind = page.getByRole('combobox', { name: 'Kind of connection' });
+  assert.equal(await kind.inputValue(), 'unknown');
   await button('Simulate faults').click();
-  await button('Cut cable').click();
-  const where = 'the problem is in the cable or the middle router';
+  await button('Cut line').click();
+  const where = 'the problem is on the line to the provider';
   await until('the cut cable is found', 25, async () =>
     (await page.locator('h1').innerText()).replace(/\s+/g, ' ').includes(`and ${where}`),
   );
   await sleep(1_200);
-  await save('english-cut-cable.png');
+  await save('english-cut-line.png');
   await noArabic();
   await checkIcon(`Simulation: The internet is cut, and ${where}`, 'icon-english.png');
   assert(windows.overlay(), 'the simulation does not show the small window');
+  await button('Settings').click();
+  await kind.selectOption('fiber');
+  await until('the fault has the name of the line', 5, async () =>
+    (await page.locator('h1').innerText()).replace(/\s+/g, ' ').includes('on the fiber line'),
+  );
+  await save('english-fiber.png');
+  await noArabic();
+  await kind.selectOption('unknown');
+  await page.keyboard.press('Escape');
   await part('timeline').scrollIntoViewIfNeeded();
   await calm();
   await save('english-timeline.png');
@@ -633,10 +644,10 @@ await step('the simulation leaves the real log alone', async () => {
   await button('الإعدادات').click();
   await save('settings.png');
   await button('محاكاة الأعطال').click();
-  const cable = 'من الكبل أو الراوتر الوسيط';
+  const line = 'في الخط إلى المزوّد';
   for (const [scenario, says, picture] of [
-    ['كبل ضعيف', `المشكلة ${cable}`, 'weak-cable'],
-    ['كبل مقطوع', `الإنترنت مقطوع، والمشكلة ${cable}`, 'cut-cable'],
+    ['خط ضعيف', `المشكلة ${line}`, 'weak-line'],
+    ['خط مقطوع', `الإنترنت مقطوع، والمشكلة ${line}`, 'cut-line'],
     ['بطء عند المزوّد', 'المشكلة من المزوّد', 'slow-provider'],
     ['تعطّل الـDNS', 'المواقع لا تُفتح، والمشكلة من الـDNS', 'names-fail'],
     ['سكون الجهاز', 'لا توجد بيانات بعد', 'sleep'],

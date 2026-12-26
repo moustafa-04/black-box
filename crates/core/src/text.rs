@@ -1,10 +1,11 @@
 //! Every sentence the app says about the network, in both languages and in one place.
 
 use crate::diagnosis::{FaultKind, Hint, Level, Note, Segment};
-use crate::engine::{FindingView, Snapshot, State};
+use crate::engine::{FindingView, Snapshot, State, Wavers};
 use crate::incident::Incident;
 use crate::language::{current, Language};
-use crate::model::{GapReason, LinkState, Role, Target, TargetId};
+use crate::line::{self, Line};
+use crate::model::{GapReason, LinkState, Medium, Role, Target, TargetId};
 use crate::moment::{self, Cause, Explanation, Facts, Moment};
 use crate::path;
 use crate::pc::{Load, Part, Usage};
@@ -113,6 +114,15 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
             vec![tr!("نحتاج بضع ثوانٍ قبل الحكم.", "A few seconds are needed before a verdict.").to_owned()],
         ),
     };
+    if snapshot.state == State::Healthy {
+        details.extend(snapshot.wavers.map(wavers));
+    }
+    if snapshot.link.medium == Medium::Tunnel && snapshot.state != State::Disconnected {
+        details.push(
+            tr!("جهازك متصل عبر VPN، فلا يظهر إلا الطريق الذي يمر به. أوقفه لتعرف مكان المشكلة بدقة.", "Your PC is connected through a VPN, so only the way through it can be seen. Turn it off to learn exactly where a problem is.")
+                .to_owned(),
+        );
+    }
     let playing = snapshot.mode == Mode::Match;
     if let Some(load) = snapshot.strained.as_ref().filter(|_| playing) {
         details.push(strained(load));
@@ -223,10 +233,25 @@ pub(crate) fn known_place(finding: &FindingView) -> Option<Segment> {
 pub fn blame(segment: Segment) -> &'static str {
     match segment {
         Segment::PcRouter => tr!("بين جهازك والراوتر", "between your PC and the router"),
-        Segment::RouterProvider => tr!(
-            "من الكبل أو الراوتر الوسيط",
-            "in the cable or the middle router"
-        ),
+        Segment::RouterProvider => match line::current() {
+            Line::Unknown => tr!("في الخط إلى المزوّد", "on the line to the provider"),
+            Line::Fiber => tr!("في خط الألياف", "on the fiber line"),
+            Line::Dsl => tr!("في خط الهاتف (DSL)", "on the phone line (DSL)"),
+            Line::Coax => tr!("في خط الكيبل", "on the cable line"),
+            Line::Mobile => tr!(
+                "في شبكة الجوال أو إشارتها",
+                "in the mobile network or its signal"
+            ),
+            Line::Satellite => tr!("في وصلة القمر الصناعي", "on the satellite link"),
+            Line::Radio => tr!(
+                "في الوصلة اللاسلكية إلى المزوّد",
+                "on the radio link to the provider"
+            ),
+            Line::Cable => tr!(
+                "من الكبل أو الراوتر الوسيط",
+                "in the cable or the middle router"
+            ),
+        },
         Segment::RouterMiddle => tr!(
             "بين الراوتر والراوتر الوسيط",
             "between the router and the middle router"
@@ -317,12 +342,60 @@ fn explain(finding: &FindingView) -> Vec<String> {
         }
         _ => None,
     };
+    let hint = match &finding.segments[..] {
+        [RouterProvider | MiddleProvider] => of_line(finding.hint, flaps).or(hint),
+        _ => hint,
+    };
     let congested = finding.hint == Some(Hint::Congestion);
     match finding.usage.as_ref().filter(|_| congested) {
         Some(usage) => details.extend(own_traffic(usage)),
         None => details.extend(hint.map(str::to_owned)),
     }
     details
+}
+
+/// What to look at when a line of this kind is in trouble. There is nothing special to say about a
+/// network cable, or when nobody has said what kind it is and it only wavers.
+fn of_line(hint: Option<Hint>, flaps: bool) -> Option<&'static str> {
+    use Line::*;
+    let cut = flaps || hint == Some(Hint::Cut);
+    Some(match (line::current(), hint) {
+        (Cable, _) => return None,
+        (Unknown, _) if cut => tr!("تحقّق من أضواء الراوتر أو المودم ومن الكبل الواصل إليه. إن كانت سليمة فالأقرب أن العطل عند المزوّد.", "Check the lights of the router or modem, and the cable that leads to it. If they look fine, the fault is most likely on the provider's side."),
+        (Fiber, _) if cut => tr!("تحقّق من ضوء PON أو LOS على جهاز الألياف. إن كان أحمر أو يومض فالخط نفسه مقطوع، وإصلاحه على المزوّد.", "Check the PON or LOS light of the fiber box. If it is red or blinks, the line itself is cut, and the provider has to repair it."),
+        (Dsl, _) if cut => tr!("تحقّق من ضوء DSL على الراوتر ومن سلك الهاتف. إن كان الضوء يومض فالراوتر يحاول الاتصال من جديد.", "Check the DSL light of the router and the phone wire. If the light blinks, the router is trying to connect again."),
+        (Coax, _) if cut => tr!("تحقّق من ضوء Online على المودم، ومن أن طرف الكيبل مشدود جيدًا.", "Check the Online light of the modem, and that the connector of the cable is tight."),
+        (Mobile, _) if cut => tr!("قد تكون الإشارة ضعفت، أو توقف البرج، أو انتهت الباقة.", "The signal may be too weak, the tower may be down, or the data plan may be used up."),
+        (Satellite, _) if cut => tr!("قد يحجب شيء السماء عن الطبق، مثل شجرة أو مطر غزير أو ثلج.", "Something may block the view of the dish to the sky, such as a tree, heavy rain or snow."),
+        (Radio, _) if cut => tr!("قد يكون الهوائي بلا كهرباء أو تحرّك من مكانه، أو توقف البرج.", "The antenna may be without power or out of place, or the tower may be down."),
+        (Unknown, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه خطًا ضعيفًا أو طرف كبل مرتخيًا.", "Packets are lost without longer reply times. This looks like a weak line or a loose connector."),
+        (Fiber, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه سلك ألياف مثنيًا أو طرفًا متسخًا، أو كبلًا ضعيفًا بين جهاز الألياف والراوتر.", "Packets are lost without longer reply times. This looks like a bent fiber or a dirty connector, or a weak cable between the fiber box and the router."),
+        (Dsl, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه تشويشًا على سلك الهاتف أو فلترًا ضعيفًا.", "Packets are lost without longer reply times. This looks like noise on the phone wire or a bad filter."),
+        (Coax, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه طرفًا مرتخيًا أو موزّعًا ضعيفًا على الكيبل.", "Packets are lost without longer reply times. This looks like a loose connector or a bad splitter on the cable."),
+        (Mobile, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه إشارة ضعيفة. جرّب الجهاز قرب نافذة.", "Packets are lost without longer reply times. This looks like a weak signal. Try the device near a window."),
+        (Satellite, Some(Hint::WeakLink)) => tr!("تضيع الحزم أكثر من المعتاد في الأقمار الصناعية. قد يحجب شيء جزءًا من السماء عن الطبق.", "More packets are lost than is usual for satellites. Something may block a part of the sky for the dish."),
+        (Radio, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه إشارة ضعيفة أو هوائيًا تحرّك من مكانه.", "Packets are lost without longer reply times. This looks like a weak signal or an antenna that has moved."),
+        (Mobile | Satellite | Radio, Some(Hint::Congestion)) => tr!("زمن الاستجابة أعلى من معتاده، وهذا يشبه ازدحامًا، إما عند المزوّد أو من تنزيل في البيت.", "Reply times are longer than usual for this line. This looks like congestion, either at the provider or from a download at home."),
+        _ => return None,
+    })
+}
+
+/// What a healthy line does all the time, so that nobody wonders about the numbers.
+fn wavers(wavers: Wavers) -> String {
+    let by = ms(f64::from(wavers.us) / 1000.0);
+    if wavers.at_home {
+        return trf!(
+            "الواي فاي عندك يتذبذب عادةً بنحو {by}. الكبل أثبت في اللعب.",
+            "Your Wi-Fi usually wavers by about {by}. A cable is steadier for games."
+        );
+    }
+    if line::current().is_wireless() {
+        return trf!(
+            "خطك يتذبذب عادةً بنحو {by}، وهذا طبيعي في هذا النوع من الاتصال.",
+            "Your line usually wavers by about {by}, which is normal for this kind of connection."
+        );
+    }
+    trf!("خطك يتذبذب عادةً بنحو {by} حتى وهو سليم، لذلك لا يُحسب هذا عطلًا.", "Your line usually wavers by about {by} even when nothing is wrong, so this does not count as a fault.")
 }
 
 /// What this PC has to do with a line that is slow now.
@@ -699,7 +772,16 @@ pub fn just_over() -> &'static str {
 pub fn word(segment: Segment) -> &'static str {
     match segment {
         Segment::PcRouter => tr!("الراوتر", "Router"),
-        Segment::RouterProvider => tr!("الكبل", "Cable"),
+        Segment::RouterProvider => match line::current() {
+            Line::Unknown => tr!("الخط", "Line"),
+            Line::Fiber => tr!("الألياف", "Fiber"),
+            Line::Dsl => tr!("خط الهاتف", "Phone line"),
+            Line::Coax => tr!("خط الكيبل", "Cable line"),
+            Line::Mobile => tr!("شبكة الجوال", "Mobile"),
+            Line::Satellite => tr!("القمر", "Satellite"),
+            Line::Radio => tr!("اللاسلكي", "Radio link"),
+            Line::Cable => tr!("الكبل", "Cable"),
+        },
         Segment::RouterMiddle => tr!("قبل الوسيط", "Before middle router"),
         Segment::MiddleProvider => tr!("بعد الوسيط", "After middle router"),
         Segment::Provider => tr!("المزوّد", "Provider"),
@@ -775,7 +857,11 @@ pub fn suspect(verdict: &Explanation) -> String {
 // ---- the simulation ---------------------------------------------------------------------------
 
 pub fn scenario(scenario: Scenario) -> &'static str {
+    let cable = line::current() == Line::Cable;
     match scenario {
+        Scenario::CableWeak if !cable => tr!("خط ضعيف", "Weak line"),
+        Scenario::CableFlaps if !cable => tr!("خط يتقطع", "Dropping line"),
+        Scenario::CableCut if !cable => tr!("خط مقطوع", "Cut line"),
         Scenario::Fine => tr!("الإنترنت سليم", "The internet is fine"),
         Scenario::RouterLoss => tr!("ضعف قبل الراوتر", "Weak link before the router"),
         Scenario::CableWeak => tr!("كبل ضعيف", "Weak cable"),
@@ -828,7 +914,7 @@ pub fn pretends(scenario: Scenario) -> String {
                 isolate("steam.exe")
             );
         }
-        Scenario::CableFlaps => tr!("ينقطع الكبل بين الراوتر وجهاز المزوّد نحو 3 ثوانٍ، كل 9 ثوانٍ.", "The cable between the router and the provider's device drops for about 3 seconds, every 9 seconds."),
+        Scenario::CableFlaps => tr!("ينقطع الخط بين الراوتر وجهاز المزوّد نحو 3 ثوانٍ، كل 9 ثوانٍ.", "The line between the router and the provider's device drops for about 3 seconds, every 9 seconds."),
         Scenario::CableCut => tr!("لا يمر شيء بين الراوتر وجهاز المزوّد.", "Nothing gets through between the router and the provider's device."),
         Scenario::ProviderSlow => {
             return trf!("يتأخر كل رد نحو {} بعد جهاز المزوّد.", "Every reply is about {} late behind the provider's device.", ms(120.0));
@@ -960,7 +1046,11 @@ pub fn aftermath(incident: &Incident) -> Vec<String> {
         }
         _ => return details,
     };
-    details.push(hint.to_owned());
+    let own = match &incident.segments[..] {
+        [RouterProvider | MiddleProvider] => of_line(incident.hint, false),
+        _ => None,
+    };
+    details.push(own.unwrap_or(hint).to_owned());
     details
 }
 
@@ -1480,7 +1570,7 @@ pub fn more_on_lags(
             tr!("قد يكون السبب من اللعبة نفسها أو من خادمها، أو انقطاعًا أقصر من أن يُقاس.", "The reason may be the game itself or its server, or an outage too short to be measured.").to_owned(),
         ),
         Outcome::Single(culprits, _) if culprits[..] == [CABLE] => {
-            details.push(cable_or_middle().to_owned());
+            details.extend(cable_or_middle().map(str::to_owned));
         }
         Outcome::Mostly {
             culprit,
@@ -1489,7 +1579,8 @@ pub fn more_on_lags(
             others,
             ..
         } => {
-            details.extend((*culprit == CABLE).then(|| cable_or_middle().to_owned()));
+            let cable = cable_or_middle().filter(|_| *culprit == CABLE);
+            details.extend(cable.map(str::to_owned));
             if *weak && *level > Level::Low {
                 details.push(tr!("قد لا تكفي لحظة وحدها، لكن تكرار المكان نفسه يرجّح السبب.", "One moment alone may not be enough, but the same place again and again points to the reason.").to_owned());
             }
@@ -1504,11 +1595,11 @@ pub fn more_on_lags(
     details
 }
 
-fn cable_or_middle() -> &'static str {
-    tr!(
+fn cable_or_middle() -> Option<&'static str> {
+    (line::current() == Line::Cable).then_some(tr!(
         "أي من الكبل أو الراوتر الوسيط.",
         "Either the cable or the middle router."
-    )
+    ))
 }
 fn no_reason() -> &'static str {
     tr!("بلا سبب ظاهر", "without a visible reason")
@@ -2088,5 +2179,61 @@ mod tests {
         assert_eq!(packets(2), "حزمتان");
         assert_eq!(packets(7), "7 حزم");
         assert_eq!(packets(12), "12 حزمة");
+    }
+
+    #[test]
+    fn every_kind_of_line_is_called_by_its_name() {
+        let faults = [
+            Fault::Cut(Segment::RouterProvider),
+            Fault::Loss(Segment::RouterProvider, 0.3),
+        ];
+        for language in [Language::Arabic, Language::English] {
+            for fault in faults {
+                let mut said = Vec::new();
+                for kind in Line::ALL {
+                    let headline = crate::language::within(language, || {
+                        line::within(kind, || {
+                            let mut world = World::new(5, targets(false, false));
+                            world.run(60.0);
+                            world.run_with(fault, 30.0);
+                            headline(&world.engine.snapshot())
+                        })
+                    });
+                    let whole = format!("{} {}", headline.title, headline.details.join(" "));
+                    let old = ["الراوتر الوسيط", "middle router"];
+                    let mentions = old.iter().any(|w| whole.contains(w));
+                    assert_eq!(mentions, kind == Line::Cable, "{kind:?}: {whole}");
+                    assert!(headline.details.len() >= 2, "{kind:?}: {whole}");
+                    assert!(!said.contains(&whole), "{kind:?}: {whole}");
+                    said.push(whole);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_line_always_does_is_explained() {
+        let mut world = World::new(5, targets(false, false));
+        world.net.faults = vec![Fault::Wavers(Segment::RouterProvider, 30.0, 14.0)];
+        world.run(300.0);
+        let said = |kind| line::within(kind, || headline(&world.engine.snapshot()));
+        let mobile = said(Line::Mobile);
+        assert_eq!(mobile.title, "ممتاز");
+        assert!(mobile.details[1].contains("طبيعي"), "{mobile:?}");
+        assert!(said(Line::Unknown).details[1].contains("لا يُحسب"));
+    }
+
+    #[test]
+    fn without_a_router_the_line_begins_at_the_pc() {
+        let mut targets = targets(false, false);
+        targets.retain(|t| t.role != Role::Router);
+        let mut world = World::new(5, targets);
+        world.run(60.0);
+        world.run_with(Fault::Cut(Segment::RouterProvider), 20.0);
+        let said = line::within(Line::Mobile, || headline(&world.engine.snapshot()));
+        assert_eq!(
+            said.title,
+            "الإنترنت مقطوع، والمشكلة في شبكة الجوال أو إشارتها"
+        );
     }
 }

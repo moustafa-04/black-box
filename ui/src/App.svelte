@@ -7,6 +7,7 @@
   import Events from './lib/Events.svelte';
   import Felt from './lib/Felt.svelte';
   import { clock, duration } from './lib/format';
+  import Kind from './lib/Kind.svelte';
   import Mark from './lib/Mark.svelte';
   import Match from './lib/Match.svelte';
   import Path from './lib/Path.svelte';
@@ -135,6 +136,12 @@
     timeline?.open(at, { from: match.start - around, to: end + around });
   }
 
+  /** Another kind of line gives other names to the faults, and to the scenarios. */
+  async function renamed() {
+    await Promise.all([refresh(), refreshEvents(), refreshReviews()]);
+    about = await api.about();
+  }
+
   async function editRoute() {
     if (!status?.route) await api.trace();
     await refresh();
@@ -210,6 +217,7 @@
           onservice={() => service.show()}
           onquit={api.quit}
           onchange={refresh}
+          onrename={renamed}
         />
       {/if}
     </header>
@@ -238,6 +246,12 @@
             onsave={leaveSetup}
             onlater={leaveSetup}
           >
+            <div class="line">
+              <span id="kind">
+                {t('كيف يصل الإنترنت إلى بيتك؟', 'How does the internet get into your home?')}
+              </span>
+              <Kind line={status.line} labelledby="kind" onchange={renamed} />
+            </div>
             {#if about && !status.route_confirmed}
               <label class="switch start">
                 <input
@@ -361,6 +375,13 @@
 <Service bind:this={service} />
 
 <style>
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    margin-block-start: 1rem;
+  }
   :global(:root) {
     /* The content keeps its width, the fields behind it reach the edges of the window. */
     --side: max(2.25rem, (100vw - 60rem) / 2);

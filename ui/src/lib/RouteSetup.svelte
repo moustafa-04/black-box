@@ -31,7 +31,7 @@
   const names: Record<string, string> = {
     router: t('الراوتر', 'Router'),
     middle: t('الراوتر الوسيط', 'Middle router'),
-    provider: 'MikroTik',
+    provider: t('جهاز المزوّد', "Provider's device"),
   };
   /** Nobody's home is further than this from the provider's first device. */
   const SHOWN = 5;
@@ -104,8 +104,11 @@
 
   async function save() {
     const count = (role: Role) => rows.filter((r) => r.role === role).length;
-    if (count('provider') !== 1) {
-      message = t('اختر جهازًا واحدًا للمزوّد.', 'Choose one device for the provider.');
+    if (count('provider') > 1) {
+      message = t(
+        'اختر جهازًا واحدًا على الأكثر للمزوّد.',
+        'Choose one device at most for the provider.',
+      );
       return;
     }
     if (count('middle') > 1) {
@@ -113,7 +116,7 @@
       return;
     }
     const middle = rows.findIndex((r) => r.role === 'middle');
-    if (middle > rows.findIndex((r) => r.role === 'provider')) {
+    if (count('provider') && middle > rows.findIndex((r) => r.role === 'provider')) {
       message = t(
         'الراوتر الوسيط يأتي قبل جهاز المزوّد.',
         "The middle router comes before the provider's device.",
@@ -136,8 +139,8 @@
   </h1>
   <p>
     {t(
-      'هذه الأجهزة بالترتيب من جهازك إلى المزوّد. صحّح ما تعرف أنه مختلف، وسمّ كل جهاز كما تحب.',
-      'These are the devices in order, from your PC to the provider. Correct what you know to be different, and name each device as you like.',
+      'هذه الأجهزة بالترتيب من جهازك إلى المزوّد. صحّح ما تعرف أنه مختلف، وسمّ كل جهاز كما تحب. إن لم تكن متأكدًا فاترك التخمين كما هو.',
+      'These are the devices in order, from your PC to the provider. Correct what you know to be different, and name each device as you like. If you are not sure, keep the guess.',
     )}
   </p>
 
@@ -207,8 +210,8 @@
   <form onsubmit={add}>
     <label for="middle">
       {t(
-        'الراوتر الوسيط لا يظهر؟ إذا كنت تعرف عنوانه فأضفه:',
-        'The middle router is missing? If you know its address, add it:',
+        'عندك جهاز آخر في الطريق ولا يظهر؟ إذا كنت تعرف عنوانه فأضفه:',
+        'Another device of yours on the way is missing? If you know its address, add it:',
       )}
     </label>
     <input id="middle" class="ltr" bind:value={address} placeholder="192.168.1.1" />

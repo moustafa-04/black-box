@@ -8,6 +8,7 @@ pub mod engine;
 pub mod glance;
 pub mod incident;
 pub mod language;
+pub mod line;
 pub mod logfile;
 pub mod look;
 pub mod model;

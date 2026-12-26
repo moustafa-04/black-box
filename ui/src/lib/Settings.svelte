@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from './language';
+  import Kind from './Kind.svelte';
   import { api, type About, type Language, type Overlay, type Service, type Status } from './api';
 
   interface Props {
@@ -10,8 +11,18 @@
     onquit: () => void;
     /** Asks for the new state right away. */
     onchange: () => void;
+    /** Faults have other names from now on. */
+    onrename: () => void;
   }
-  let { about = $bindable(), status, oneditroute, onservice, onquit, onchange }: Props = $props();
+  let {
+    about = $bindable(),
+    status,
+    oneditroute,
+    onservice,
+    onquit,
+    onchange,
+    onrename,
+  }: Props = $props();
 
   const overlays: [Overlay, string][] = [
     ['always', t('دائمًا', 'Always')],
@@ -223,6 +234,28 @@
     </span>
   </button>
 
+  <h2>{t('الاتصال', 'Connection')}</h2>
+  <div class="row still">
+    <span id="line">
+      {t('نوع الاتصال', 'Kind of connection')}
+      <small>
+        {t(
+          'يحدد تسمية العطل، وما ينبغي فحصه أولًا.',
+          'Decides what a fault is called, and what to check first.',
+        )}
+      </small>
+    </span>
+  </div>
+  {#if status}
+    <div class="kind"><Kind line={status.line} labelledby="line" onchange={onrename} /></div>
+  {/if}
+  <button type="button" class="row" onclick={() => leave(oneditroute)} disabled={!status}>
+    <span>
+      {t('تعديل المسار', 'Edit the route')}
+      <small>{t('أسماء الأجهزة وأدوارها.', 'Names and roles of the devices.')}</small>
+    </span>
+  </button>
+
   <h2>{t('البرنامج', 'App')}</h2>
   <div class="row still"><span id="language">{t('اللغة', 'Language')}</span></div>
   <div class="choice" role="radiogroup" aria-labelledby="language">
@@ -257,12 +290,6 @@
       }}
     />
   </label>
-  <button type="button" class="row" onclick={() => leave(oneditroute)} disabled={!status}>
-    <span>
-      {t('تعديل المسار', 'Edit the route')}
-      <small>{t('أسماء الأجهزة وأدوارها.', 'Names and roles of the devices.')}</small>
-    </span>
-  </button>
   <button
     type="button"
     class="row"
@@ -379,6 +406,9 @@
   }
   .still {
     padding-block-end: 0.35rem;
+  }
+  .kind {
+    margin: 0 0.75rem 0.4rem;
   }
   .choice {
     display: flex;

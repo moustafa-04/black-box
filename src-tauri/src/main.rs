@@ -8,6 +8,7 @@ mod tray;
 mod window;
 
 use lagsight_core::language::{self, Language};
+use lagsight_core::line::{self, Line};
 use lagsight_core::runner::{Monitor, Storage};
 use lagsight_core::simulation::Simulation;
 use lagsight_core::{log, logfile, store};
@@ -92,6 +93,23 @@ impl App {
         log!("language: {:?}", language::current());
     }
 
+    /// What the user has said about the connection.
+    fn find_line(&self) {
+        let stored = self.real.query(|store| store.setting(line::SETTING));
+        let stored = stored.and_then(Result::ok).flatten();
+        line::set(stored.map_or(Line::Unknown, |text| line::parse(&text)));
+        log!("line: {:?}", line::current());
+    }
+
+    fn choose_line(&self, line: Line) {
+        line::set(line);
+        self.real.query(move |store| {
+            if let Err(error) = store.set_setting(line::SETTING, &line::in_words(line)) {
+                log!("the kind of line could not be saved: {error}");
+            }
+        });
+    }
+
     fn speak(&self, wanted: Language) {
         language::set(wanted);
         self.real.query(move |store| {
@@ -174,6 +192,7 @@ fn main() {
                 play: play::Play::default(),
             });
             app.state::<App>().find_language(new_here);
+            app.state::<App>().find_line();
             let ms = started.elapsed().as_millis();
             if in_background {
                 log!("starts in the background after {ms} ms");
@@ -190,6 +209,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::about,
             commands::set_language,
+            commands::set_line,
             commands::status,
             commands::events,
             commands::timeline,

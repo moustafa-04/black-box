@@ -2,6 +2,7 @@
 //!
 //! Records are collected in memory and written together every few seconds, so the disk can rest.
 
+use crate::baseline::Minute;
 use crate::diagnosis::FaultKind;
 use crate::engine::{Effect, Record};
 use crate::incident::{Change, Incident};
@@ -594,6 +595,17 @@ impl Store {
              ORDER BY minute",
             [from.div_euclid(MINUTE_MS), to.div_euclid(MINUTE_MS), target],
             |r| r.get(0),
+        )
+    }
+
+    /// The same with how much they waver.
+    pub fn usual_minutes(&self, target: TargetId, from: i64, to: i64) -> Result<Vec<Minute>> {
+        self.list(
+            "SELECT p50_us, coalesce(p95_us, p50_us), coalesce(jitter_us, 0) FROM minutes
+             WHERE minute >= ?1 AND minute < ?2 AND target = ?3 AND p50_us IS NOT NULL
+             ORDER BY minute",
+            [from.div_euclid(MINUTE_MS), to.div_euclid(MINUTE_MS), target],
+            |r| Ok(Minute::new(r.get(0)?, r.get(1)?, r.get(2)?)),
         )
     }
 

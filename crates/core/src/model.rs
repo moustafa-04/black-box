@@ -155,6 +155,10 @@ pub enum Medium {
     Unknown,
     Ethernet,
     Wifi,
+    /// A SIM card in the PC.
+    Mobile,
+    /// The PC dials in by itself, or a VPN that works the same way.
+    Dialed,
     /// A VPN or another virtual adapter carries the traffic.
     Tunnel,
 }

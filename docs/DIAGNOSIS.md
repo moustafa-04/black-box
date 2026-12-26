@@ -22,6 +22,20 @@ packet in 200, and no more than 3 in 100 replies are late, and any rate up to th
 any other. A fault is any rate above it. So a device that is a little late at times, as it always
 is, does not add up to a fault however long it is watched.
 
+These limits depend on the line. Radio waves get disturbed, and what was not understood is sent
+again, so a healthy 4G line has replies that take 100 ms longer all day. A reply is late when it
+takes longer than usual by 20 ms, by a quarter of the usual time (up to 50 ms), or by two and a half times
+what one reply in 20 of this very line takes longer anyway, whichever is most (up to 250 ms). The app learns
+that from the minutes of the last day (`crates/core/src/baseline.rs`). Only what goes up and down
+from one reply to the next counts as such a habit. A line that is slow for seconds at a time is
+crowded, and must not get used to it. Nor does the app get used to what wavers between the PC and
+the router: that may be Wi-Fi that the user can do something about. Over Wi-Fi, up to 6 in 100
+replies may be late instead, and the window says how much the Wi-Fi wavers.
+
+Lost packets are never learned, because a weak line loses them all the time as well. Only when the
+user says that the line is a mobile or radio link, it may lose one packet in 100, and a satellite
+link three in 200 (`crates/core/src/line.rs`).
+
 Nothing is said before at least 3 bad results, 100 ms apart. Until it is 95% certain that there is
 a fault at all, the headline itself is "غير مؤكد". Windows from 6 seconds to 15 minutes are judged
 side by side, so a short cut and a weak trickle are both found. Where a cut of a second was shows
@@ -181,6 +195,10 @@ The tests run the real engine against a simulated network in virtual time. They 
 | An outage is recorded as long as it was, whatever came before and after it | all of `outages.rs` |
 | The numbers are those of the fault | `a_fault_is_said_to_be_as_large_as_it_is`, `a_long_evening_is_as_bad_as_it_was_on_average` |
 | The window does not blink, and a fault that comes and goes is one incident | all of `returning.rs` |
+| What a healthy line of any kind does all the time is no fault | `the_habits_of_a_healthy_line_are_no_fault`, `a_new_line_says_soon_how_much_it_wavers`, `what_a_line_always_does_is_explained` |
+| A real fault on such a line is still found | `a_real_fault_stands_out_from_the_habits` |
+| Faults have the name of the line | `every_kind_of_line_is_called_by_its_name`, `without_a_router_the_line_begins_at_the_pc` |
+| A second router at home is not the provider | `a_second_router_at_home_is_not_the_provider` |
 | A crowded line is told from a weak cable, and what it loses is counted | `a_crowded_line_is_not_taken_for_a_weak_cable`, `the_log_knows_how_much_a_crowded_line_lost` |
 | No time is told of twice, and what is over does not count for what comes next | `a_weak_line_is_not_told_of_twice`, `what_is_over_does_not_count_for_what_comes_next` |
 | Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
@@ -263,6 +281,9 @@ know.
 
 - How fast a line usually is, while the app is new on it. It takes the reply times of the first
   minutes for usual. A line that is slow at that time does not look slow until it has been faster.
+- What kind of line it is. The user can say it, and it decides what a fault is called. Without that,
+  the app speaks of the line to the provider.
+- What lies on the way inside a VPN. The app says when the PC uses one.
 - An intermediate router that only passes traffic through, like a switch, does not show up on the
   route. A fault there looks exactly like a fault in the cable.
 - Other devices at home can fill the line. That looks similar to a weak cable, but it usually makes

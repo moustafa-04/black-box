@@ -3,6 +3,10 @@ import { listen } from '@tauri-apps/api/event';
 
 export type Language = 'arabic' | 'english';
 
+/** How the internet gets into this home. */
+export type Line =
+  'unknown' | 'fiber' | 'dsl' | 'coax' | 'mobile' | 'satellite' | 'radio' | 'cable';
+
 export type Role = 'router' | 'middle' | 'provider' | 'internet' | 'game';
 export type Level = 'low' | 'medium' | 'high';
 export type Tone = 'good' | 'waiting' | 'doubt' | 'bad';
@@ -124,13 +128,15 @@ export interface Status {
   dns: { state: 'unchecked' } | { state: 'works'; rtt_us: number } | { state: 'fails' };
   link: {
     state: 'unknown' | 'up' | 'down' | 'no_gateway';
-    medium: 'unknown' | 'ethernet' | 'wifi' | 'tunnel';
+    medium: 'unknown' | 'ethernet' | 'wifi' | 'mobile' | 'dialed' | 'tunnel';
     gateway: string | null;
     speed_mbps: number | null;
   };
   route: { hops: Hop[]; complete: boolean } | null;
   tracing: boolean;
   route_confirmed: boolean;
+  /** What the user says about it. */
+  line: Line;
   storage_error: string | null;
   load: Load | null;
   /** The latest moment at which the user felt lag, unless that is long ago. */
@@ -318,6 +324,7 @@ export const api = {
   setMatchMode: (on: boolean) => invoke<void>('set_match_mode', { on }),
   mark: () => invoke<void>('mark'),
   setLanguage: (language: Language) => invoke<void>('set_language', { language }),
+  setLine: (line: Line) => invoke<void>('set_line', { line }),
   setOthers: (on: boolean) => invoke<void>('set_others', { on }),
   setOverlay: (when: Overlay) => invoke<void>('set_overlay', { when }),
   moveOverlay: (on: boolean) => invoke<void>('move_overlay', { on }),

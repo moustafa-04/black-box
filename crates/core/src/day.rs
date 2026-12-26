@@ -1,6 +1,7 @@
 //! What the simulation has recorded before it begins: a day with trouble of all kinds and a few
 //! matches, so that there is something to look back at.
 
+use crate::baseline::Minute;
 use crate::diagnosis::Segment;
 use crate::engine::{Effect, Record};
 use crate::model::{Gap, GapReason, LossCause, Outcome, Role, Sample, Target};
@@ -211,8 +212,10 @@ impl Scene {
             let mut calm = || world.net.ping(target.role, target.address, false, now);
             let mut calm: Vec<u32> = (0..99).filter_map(|_| calm()).collect();
             let usual = stats::median(&mut calm);
-            let medians = usual.into_iter().cycle().take(KNOWN_MINUTES);
-            world.engine.seed_baseline(target.id, medians);
+            let minutes = usual.map(Minute::steady).into_iter().cycle();
+            world
+                .engine
+                .seed_baseline(target.id, minutes.take(KNOWN_MINUTES));
         }
         let silent = targets.iter().filter(|t| !t.answers_ping);
         world.net.faults = silent.map(|t| Fault::IgnoresPing(t.role)).collect();
