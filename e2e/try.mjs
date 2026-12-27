@@ -371,9 +371,15 @@ await step('everything in English', async () => {
     (await page.locator('h1').innerText()).replace(/\s+/g, ' ').includes('on the fiber line'),
   );
   await save('english-fiber.png');
+  // The settings name every language in its own words.
+  await page.keyboard.press('Escape');
   await noArabic();
+  await button('Settings').click();
   await kind.selectOption('unknown');
   await page.keyboard.press('Escape');
+  await until('the line has no name again', 5, async () =>
+    (await page.locator('h1').innerText()).replace(/\s+/g, ' ').includes(where),
+  );
   await part('timeline').scrollIntoViewIfNeeded();
   await calm();
   await save('english-timeline.png');
