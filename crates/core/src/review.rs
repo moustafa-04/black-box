@@ -4,7 +4,6 @@ use crate::diagnosis::{FaultKind, Level, Segment};
 use crate::incident::Incident;
 use crate::model::Role;
 use crate::moment::{Cause, Moment, AFTER_MS, BEFORE_MS, HANG_MS};
-use crate::pc::Load;
 use crate::stats;
 use crate::store::{Result, Store};
 use crate::stream::{Direction, FELT_MS};
@@ -102,40 +101,71 @@ pub enum Outcome {
     Unclear,
 }
 
+/// A match, or a whole time that the game ran.
+#[derive(Debug, Clone, Copy)]
+struct Stretch {
+    start: i64,
+    /// `None` while it is going on.
+    end: Option<i64>,
+    until: i64,
+    whole_session: bool,
+}
+
 /// The latest matches, newest first.
 pub fn reviews(store: &Store, now: i64, limit: u32) -> Result<Vec<Review>> {
+    let limit = limit as usize;
+    let stretches = stretches(store, now, limit)?;
+    let times: Vec<(i64, i64)> = stretches.iter().map(|s| (s.start, s.until)).collect();
+    let faults = store.incidents_in_each(&times)?;
     let mut reviews = Vec::new();
-    for (began, closed) in store.games(limit)? {
+    for (stretch, faults) in stretches.into_iter().zip(faults) {
+        if reviews.len() == limit {
+            break;
+        }
+        reviews.extend(review(store, stretch, faults)?);
+    }
+    Ok(reviews)
+}
+
+/// Enough of them for so many reviews, newest first.
+fn stretches(store: &Store, now: i64, limit: usize) -> Result<Vec<Stretch>> {
+    let stretch = |start, end: Option<i64>, whole_session| Stretch {
+        start,
+        end,
+        until: end.unwrap_or(now),
+        whole_session,
+    };
+    let mut stretches = Vec::new();
+    for (began, closed) in store.games(limit as u32)? {
         let mut matches = store.matches_between(began, closed.unwrap_or(now))?;
         matches.sort_by_key(|m| std::cmp::Reverse(m.start));
         for (i, played) in matches.iter().enumerate() {
             let goes_on = i == 0 && closed.is_none() && now - played.end < GOES_ON_MS;
             let end = (!goes_on).then_some(played.end);
-            reviews.extend(review(store, now, played.start, end, false)?);
+            stretches.push(stretch(played.start, end, false));
         }
         if matches.is_empty() {
-            reviews.extend(review(store, now, began, closed, true)?);
+            stretches.push(stretch(began, closed, true));
         }
-        if reviews.len() >= limit as usize {
+        // There may be nothing to say about the short ones.
+        let sure = stretches.iter().filter(|s| s.until - s.start >= WORTH_MS);
+        if sure.count() >= limit {
             break;
         }
     }
-    reviews.truncate(limit as usize);
-    Ok(reviews)
+    Ok(stretches)
 }
 
 /// `None` if there is nothing to say.
-fn review(
-    store: &Store,
-    now: i64,
-    start: i64,
-    end: Option<i64>,
-    whole_session: bool,
-) -> Result<Option<Review>> {
-    let until = end.unwrap_or(now);
+fn review(store: &Store, stretch: Stretch, faults: Vec<Incident>) -> Result<Option<Review>> {
+    let Stretch {
+        start,
+        end,
+        until,
+        whole_session,
+    } = stretch;
     let targets = store.targets()?;
     let middle = targets.iter().any(|t| t.role == Role::Middle);
-    let faults = store.incidents_between(start, until)?;
     let moments = store.moments_between(start, until + 1)?;
     let mut events = events(faults, moments, middle);
     if events.is_empty() && until - start < WORTH_MS {
@@ -504,17 +534,13 @@ fn remarks(store: &Store, start: i64, until: i64, events: &[Event]) -> Result<Ve
         };
         events.iter().any(covers)
     };
-    let silent = store.traffic(start, until)?.into_iter().filter(|second| {
-        second.receive_gap_ms >= FELT_MS && second.send_gap_ms < HANG_MS && !near(second.at)
-    });
-    let silent = silent.count() as u32;
+    let silent = store.silences(start, until, FELT_MS, HANG_MS)?;
+    let silent = silent.into_iter().filter(|at| !near(*at)).count() as u32;
     if silent >= OFTEN_SILENT {
         remarks.push(text::silent_server(silent));
     }
 
-    let loads = store.loads(start, until)?;
-    let busy = |l: &&(i64, Load)| l.1.cpu_pct >= BUSY_PCT;
-    let share = loads.iter().filter(busy).count() as f64 / loads.len().max(1) as f64;
+    let share = store.share_busy(start, until, BUSY_PCT)?;
     if share >= OFTEN_BUSY {
         remarks.push(text::busy_pc(share));
     }

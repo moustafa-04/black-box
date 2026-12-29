@@ -1,13 +1,16 @@
 //! "After a match: a timeline with every lag moment and its likely cause. One clear conclusion."
 
-use lagsight_core::diagnosis::{Level, Segment};
-use lagsight_core::model::{Role, Target};
+use lagsight_core::diagnosis::{FaultKind, Level, Segment};
+use lagsight_core::engine::{Effect, Record};
+use lagsight_core::incident::{Change, Incident};
+use lagsight_core::model::{Match, Role, Target};
 use lagsight_core::pc::{Load, Share};
 use lagsight_core::review::{reviews, Review};
 use lagsight_core::schedule::Mode;
 use lagsight_core::sim::{targets, Fault, Rng, World, GAME};
 use lagsight_core::store::Store;
 use lagsight_core::text::{whole_session, Tone};
+use std::net::SocketAddrV4;
 
 const CABLE: Segment = Segment::RouterProvider;
 
@@ -285,6 +288,77 @@ fn every_match_is_judged_for_itself() {
     assert_eq!(lags, [0, 2], "the newest comes first");
     assert_eq!(all[0].end, None, "it goes on");
     assert!(all[1].end.unwrap() < all[0].start);
+}
+
+/// Every match has the faults that reach into it, also where they reach into another one as well.
+#[test]
+fn a_fault_belongs_to_every_match_that_it_touches() {
+    const MINUTE: i64 = 60_000;
+    let at = |minute: i64| 1_800_000_000_000 + minute * MINUTE;
+    let mut store = Store::in_memory().unwrap();
+    // The clock was set back in the second game, so its matches overlap. The last one goes on.
+    let played = [(100, 120), (200, 230), (215, 240), (300, 310)];
+    for (start, end) in played {
+        store.apply(Effect::Store(Record::Match(Match {
+            start: at(start),
+            end: at(end),
+            server: SocketAddrV4::new(GAME, 26_503),
+        })));
+    }
+    let faults = [
+        (10, Some(105)), // hours before the first match
+        (110, Some(111)),
+        (120, Some(121)), // just when it is over
+        (220, Some(221)), // in both
+        (220, Some(222)),
+        (230, Some(231)), // just when the first of the two is over
+        (290, Some(300)), // until the last one begins
+        (305, None),
+    ];
+    for (key, (start, end)) in (1..).zip(faults) {
+        let fault = Incident {
+            key,
+            start: at(start),
+            end: end.map(at),
+            kind: FaultKind::Outage,
+            segments: vec![CABLE],
+            level: Level::High,
+            confidence: 0.99,
+            loss_pct: 100.0,
+            added_ms: 0.0,
+            hint: None,
+            direction: None,
+            stall_ms: None,
+            usage: None,
+        };
+        store.apply(Effect::Store(Record::Incident(Change::Write(fault))));
+    }
+    for (began, closed) in [(99, Some(125)), (199, Some(245)), (299, None)] {
+        store.note_game(true, at(began)).unwrap();
+        if let Some(closed) = closed {
+            store.note_game(false, at(closed)).unwrap();
+        }
+    }
+    store.flush(at(311)).unwrap();
+
+    let told = |now, limit| -> Vec<(i64, bool, Vec<i64>)> {
+        let minute = |ms: i64| (ms - at(0)) / MINUTE;
+        let all = reviews(&store, now, limit).unwrap().into_iter();
+        let lags = |r: &Review| r.lags.iter().map(|l| minute(l.start)).collect();
+        all.map(|r| (minute(r.start), r.end.is_none(), lags(&r)))
+            .collect()
+    };
+    let wanted = [
+        (300, true, vec![290, 305]),
+        (215, false, vec![220, 220, 230]),
+        (200, false, vec![220, 220]),
+        (100, false, vec![10, 110]),
+    ];
+    let now = at(311);
+    assert_eq!(told(now, 10), wanted);
+    for limit in 0..4 {
+        assert_eq!(told(now, limit), wanted[..limit as usize]);
+    }
 }
 
 #[test]
