@@ -249,7 +249,7 @@ impl Stage {
                     .faults
                     .push(Fault::IgnoresPing(Role::Provider)),
                 // Looking for a real route takes a while.
-                Setup::Nothing => network.network().hop_takes = Duration::from_millis(150),
+                Setup::Nothing => network.network().hop_takes = Duration::from_millis(900),
             }
             parts = Some((network.clone(), events));
             network

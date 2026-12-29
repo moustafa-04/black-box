@@ -872,7 +872,9 @@ impl Platform for Pretend {
     }
 
     fn echo(&self, address: Ipv4Addr, ttl: Option<u8>, _timeout_ms: u32) -> Echo {
-        std::thread::sleep(self.network().hop_takes);
+        // The others need the network meanwhile.
+        let takes = self.network().hop_takes;
+        std::thread::sleep(takes);
         let now = self.events.at(Instant::now()) / 1_000;
         let mut net = self.network();
         let path = [ROUTER, PROVIDER, UPSTREAM];

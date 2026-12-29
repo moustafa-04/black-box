@@ -5,7 +5,7 @@
 use lagsight_core::diagnosis::Note;
 use lagsight_core::engine::State;
 use lagsight_core::model::{LinkState, Outcome, Role, Target};
-use lagsight_core::route::{self, Echo};
+use lagsight_core::route::Echo;
 use lagsight_core::runner::{Listening, Monitor, Platform, Status, Storage};
 use lagsight_core::schedule::Mode;
 use lagsight_core::store::Store;
@@ -228,13 +228,18 @@ fn a_single_ping_waits_for_its_answer() {
 /// somebody's home.
 #[test]
 fn exploring_the_route_ends() {
+    let folder = Folder::new("explores");
     let started = Instant::now();
-    let found = with_platform(|w| {
-        let gateway = w.link().gateway;
-        route::trace(&|address, ttl, ms| w.echo(address, ttl, ms), gateway)
-    });
+    let monitor = Monitor::start(Storage::Folder(folder.0.clone()), Windows::new);
+    monitor.trace();
+    let found = loop {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        if let Some(route) = monitor.status().unwrap().route {
+            break route;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     println!("{found:#?} in {:?}", started.elapsed());
-    assert!(started.elapsed() < Duration::from_secs(20));
     assert!(!found.hops.is_empty());
 }
 
