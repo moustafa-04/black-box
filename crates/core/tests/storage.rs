@@ -745,3 +745,115 @@ fn the_nearest_trouble_is_found_on_both_sides() {
         .collect();
     assert_eq!(places, [running, long, short]);
 }
+
+/// Faults and felt moments of three hours. The times are round, so that many of them are the same.
+/// Some faults last for hours, and some go on.
+fn eventful(seed: u64) -> (Store, impl FnMut(i64) -> i64) {
+    let mut rng = sim::Rng::new(seed);
+    let mut up_to = move |most: i64| (rng.unit() * (most + 1) as f64) as i64;
+    let mut store = Store::in_memory().unwrap();
+    for key in 0..up_to(60) as u64 {
+        let start = T0 + up_to(180 * 12) * 5_000;
+        let lasted = match up_to(9) {
+            0 => None,
+            1 => Some(up_to(5) * 60 * MINUTE),
+            _ => Some(up_to(12) * 5_000),
+        };
+        let end = lasted.map(|ms| start + ms);
+        write(&mut store, incident(key, start, end));
+    }
+    for _ in 0..up_to(6) {
+        mark(&mut store, moment(T0 + up_to(180 * 12) * 5_000, None));
+    }
+    store.flush(T0 + 180 * MINUTE).unwrap();
+    (store, up_to)
+}
+
+#[test]
+fn many_times_at_once_find_the_same_as_each_alone() {
+    let store = Store::in_memory().unwrap();
+    assert_eq!(store.incidents_in_each(&[]).unwrap(), [[]; 0]);
+    let (mut reaching, mut running) = (0, 0);
+    for seed in 0..60 {
+        let (store, mut up_to) = eventful(seed);
+        // They overlap, are in no order, and one of them may end before it begins.
+        let times: Vec<(i64, i64)> = (0..8)
+            .map(|_| {
+                let from = T0 + up_to(200 * 12) * 5_000;
+                (from, from + (up_to(30 * 12) - 12) * 5_000)
+            })
+            .collect();
+        let mut all = store.incidents(1_000).unwrap();
+        all.sort_by_key(|i| (i.start, i.key));
+        let found = store.incidents_in_each(&times).unwrap();
+        assert_eq!(found.len(), times.len());
+        for ((from, to), found) in times.into_iter().zip(found) {
+            let within = |i: &&Incident| i.start < to && i.end.unwrap_or(to) >= from;
+            let wanted: Vec<Incident> = all.iter().filter(within).cloned().collect();
+            assert_eq!(found, wanted, "seed {seed}, {from} to {to}");
+            assert_eq!(found, store.incidents_between(from, to).unwrap());
+            let long = |i: &&Incident| i.end.is_some() && i.start < from - 60 * MINUTE;
+            reaching += found.iter().filter(long).count();
+            running += found.iter().filter(|i| i.end.is_none()).count();
+        }
+    }
+    assert!(reaching > 50 && running > 50, "{reaching}, {running}");
+}
+
+#[test]
+fn the_nearest_trouble_is_the_nearest_of_all() {
+    let fits = Incident::FITS_MS;
+    for seed in 0..150 {
+        let (store, mut up_to) = eventful(seed);
+        let faults = store.incidents(1_000).unwrap();
+        let mut places: Vec<i64> = faults.iter().map(Incident::focus).collect();
+        places.extend(store.moments(1_000).unwrap().iter().map(|m| m.at));
+        for _ in 0..100 {
+            let at = T0 + (up_to(200 * 24) - 240) * 2_500;
+            let own = match up_to(2) {
+                0 => None,
+                1 => Some(at),
+                _ => places.get(up_to(60) as usize).copied(),
+            };
+            let others = || places.iter().copied().filter(|p| Some(*p) != own);
+            let before = others().filter(|p| *p < at).max();
+            let after = others().filter(|p| *p > at).min();
+            let found = store.neighbours(at, own, fits).unwrap();
+            assert_eq!(found, (before, after), "seed {seed}, {at} without {own:?}");
+        }
+    }
+}
+
+#[test]
+fn what_is_counted_by_the_storage_is_what_it_holds() {
+    let mut store = Store::in_memory().unwrap();
+    assert_eq!(store.share_busy(0, i64::MAX, 90.0).unwrap(), 0.0);
+    for i in 0..10 {
+        // It is written in whole percents: 89, 90, 90, 91, ...
+        let load = Load {
+            cpu_pct: 89.4 + 0.5 * i as f64,
+            ..Load::default()
+        };
+        store.apply(Effect::Store(Record::Load(T0 + i, load)));
+        let second = Second {
+            at: T0 + i,
+            received: 20,
+            sent: 20,
+            receive_gap_ms: 195 + i as u32,
+            send_gap_ms: if i == 7 { 200 } else { 199 },
+        };
+        store.apply(Effect::Store(Record::Traffic(T0 + i, second)));
+    }
+    store.flush(T0 + 10).unwrap();
+    let share = |from, to| {
+        let loads = store.loads(from, to).unwrap();
+        let busy = loads.iter().filter(|(_, l)| l.cpu_pct >= 90.0).count();
+        busy as f64 / loads.len() as f64
+    };
+    for (from, to) in [(T0, T0 + 10), (T0, T0 + 3), (T0 + 1, T0 + 2)] {
+        assert_eq!(store.share_busy(from, to, 90.0).unwrap(), share(from, to));
+    }
+    assert_eq!(share(T0, T0 + 10), 0.9);
+    let silences = store.silences(T0, T0 + 9, 200, 200).unwrap();
+    assert_eq!(silences, [T0 + 5, T0 + 6, T0 + 8]);
+}

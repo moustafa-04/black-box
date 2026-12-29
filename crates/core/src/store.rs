@@ -690,6 +690,30 @@ impl Store {
         self.incidents_where(which, [from, to])
     }
 
+    /// The same for each of these times. A fault can be as long as it wants, so all the earlier ones
+    /// have to be looked at, but here that happens only once for all the times together.
+    pub fn incidents_in_each(&self, times: &[(i64, i64)]) -> Result<Vec<Vec<Incident>>> {
+        let mut oldest_first: Vec<usize> = (0..times.len()).collect();
+        oldest_first.sort_by_key(|i| times[*i].0);
+        let mut found = vec![Vec::new(); times.len()];
+        // Those that began before `since` and were not over then.
+        let mut reaching: Vec<Incident> = Vec::new();
+        let mut since = i64::MIN;
+        for i in oldest_first {
+            let (from, to) = times[i];
+            reaching.retain(|fault| fault.end.is_none_or(|end| end >= from));
+            let which = "start >= ?1 AND start < ?2 AND ifnull(end, ?2) >= ?2 ORDER BY start";
+            reaching.extend(self.incidents_where(which, [since, from])?);
+            since = from;
+            let which = "start >= ?1 AND start < ?2 ORDER BY start";
+            let begun = self.incidents_where(which, [from, to])?;
+            let within = |fault: &Incident| fault.start < to && fault.end.unwrap_or(to) >= from;
+            let all = reaching.iter().cloned().chain(begun);
+            found[i] = all.filter(within).collect();
+        }
+        Ok(found)
+    }
+
     /// The latest fault or felt moment before `at`, and the first one after it, apart from the one
     /// at `own`. A fault that is not longer than `fits` is where its middle is, and a longer one
     /// where it begins.
@@ -699,18 +723,48 @@ impl Store {
         own: Option<i64>,
         fits: i64,
     ) -> Result<(Option<i64>, Option<i64>)> {
-        let find = |which: &str, side: &str| {
-            let sql = format!(
-                "SELECT {which}(place) FROM (
-                     SELECT at AS place FROM moments
-                     UNION ALL
-                     SELECT iif(end - start <= ?2, (start + end) / 2, start) FROM incidents
-                 ) WHERE place {side} ?1 AND place IS NOT ?3"
-            );
+        let felt = |which: &str, side: &str| {
+            let sql =
+                format!("SELECT {which}(at) FROM moments WHERE at {side} ?1 AND at IS NOT ?2");
             let mut statement = self.conn.prepare_cached(&sql)?;
-            statement.query_row(params![at, fits, own], |r| r.get(0))
+            statement.query_row(params![at, own], |r| r.get::<_, Option<i64>>(0))
         };
-        Ok((find("max", "<")?, find("min", ">")?))
+        let faults = |which: &str| {
+            self.conn.prepare_cached(&format!(
+                "SELECT start, iif(end - start <= ?2, (start + end) / 2, start)
+                 FROM incidents WHERE {which}"
+            ))
+        };
+        // A fault is never before its start, and at most this far behind it. So the search can stop
+        // where no other one can be closer.
+        let behind = fits / 2;
+
+        let mut before = felt("max", "<")?;
+        let mut statement = faults("start < ?1 ORDER BY start DESC")?;
+        let mut rows = statement.query([at, fits])?;
+        while let Some(r) = rows.next()? {
+            let (start, place): (i64, i64) = (r.get(0)?, r.get(1)?);
+            if before.is_some_and(|before| start + behind <= before) {
+                break;
+            }
+            if place < at && Some(place) != own {
+                before = before.max(Some(place));
+            }
+        }
+
+        let mut after = felt("min", ">")?;
+        let mut statement = faults("start >= ?1 - ?2 / 2 ORDER BY start")?;
+        let mut rows = statement.query([at, fits])?;
+        while let Some(r) = rows.next()? {
+            let (start, place): (i64, i64) = (r.get(0)?, r.get(1)?);
+            if after.is_some_and(|after| after <= start) {
+                break;
+            }
+            if place > at && Some(place) != own {
+                after = Some(after.map_or(place, |after| after.min(place)));
+            }
+        }
+        Ok((before, after))
     }
 
     /// Whether names could not be looked up since this time, though the line was fine.
@@ -791,6 +845,15 @@ impl Store {
         })
     }
 
+    /// For which share of the looks this PC was at least so busy.
+    pub fn share_busy(&self, from: i64, to: i64, cpu_pct: f64) -> Result<f64> {
+        self.conn
+            .prepare_cached(
+                "SELECT ifnull(avg(cpu_pct >= ?3), 0.0) FROM loads WHERE ts >= ?1 AND ts < ?2",
+            )?
+            .query_row(params![from, to, cpu_pct], |r| r.get(0))
+    }
+
     /// The newest times when the game ran, latest first. The last one may still go on.
     pub fn games(&self, limit: u32) -> Result<Vec<(i64, Option<i64>)>> {
         self.games_where("true ORDER BY start DESC LIMIT ?1", [limit])
@@ -840,6 +903,17 @@ impl Store {
                 send_gap_ms: r.get("send_gap_ms")?,
             })
         })
+    }
+
+    /// When the game waited at least `silent_ms` for a packet, though it never took `hang_ms` to send
+    /// one itself.
+    pub fn silences(&self, from: i64, to: i64, silent_ms: u32, hang_ms: u32) -> Result<Vec<i64>> {
+        self.list(
+            "SELECT ts FROM traffic
+             WHERE ts >= ?1 AND ts < ?2 AND receive_gap_ms >= ?3 AND send_gap_ms < ?4 ORDER BY ts",
+            params![from, to, silent_ms, hang_ms],
+            |r| r.get(0),
+        )
     }
 
     /// The newest gaps, latest first.
