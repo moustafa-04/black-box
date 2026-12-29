@@ -6,7 +6,7 @@ use crate::line::{self, Line};
 use crate::model::*;
 use crate::path::{self, Leg};
 use crate::pc::{Counters, Load, Measured, Meter, Title};
-use crate::route::{self, Echo, Route};
+use crate::route::{self, Echo, Ping, Route};
 use crate::schedule::Mode;
 use crate::store::{Store, DAY_MS, DNS_TARGET};
 use crate::stream::Packet;
@@ -437,7 +437,7 @@ impl<P: Platform> Runner<P> {
             tracing: false,
             heard: false,
             next_trace: confirmed.is_none().then_some(now.mono),
-            next_link: now.mono + LINK_EVERY_MS,
+            next_link: now.mono,
             is_real,
             traced_from: None,
             next_look: now.mono,
@@ -628,7 +628,7 @@ impl<P: Platform> Runner<P> {
                 Effect::Approach(server) => {
                     let known: Vec<Ipv4Addr> = self.targets.iter().map(|t| t.address).collect();
                     self.background("approach", move |platform| {
-                        let echo = |address: Ipv4Addr, ttl, ms| platform.echo(address, ttl, ms);
+                        let echo = pings(platform);
                         let found = route::approach(&echo, *server.ip(), &known);
                         Event::Approached(*server.ip(), found)
                     });
@@ -639,7 +639,7 @@ impl<P: Platform> Runner<P> {
     }
 
     /// Runs something slow elsewhere and sends the result back as an event.
-    fn background(&self, name: &str, work: impl FnOnce(&P) -> Event + Send + 'static) {
+    fn background(&self, name: &str, work: impl FnOnce(&Arc<P>) -> Event + Send + 'static) {
         let (platform, events) = (self.platform.clone(), self.events.clone());
         let thread = Builder::new().name(name.into()).spawn(move || {
             events.send(work(&platform));
@@ -805,8 +805,7 @@ impl<P: Platform> Runner<P> {
         self.traced_from = Some(link);
         let gateway = link.gateway;
         self.background("route", move |platform| {
-            let echo = |address: Ipv4Addr, ttl, timeout_ms| platform.echo(address, ttl, timeout_ms);
-            Event::Route(route::trace(&echo, gateway))
+            Event::Route(route::trace(&pings(platform), gateway))
         });
     }
 
@@ -931,6 +930,11 @@ fn open_store(path: &Path, now: i64) -> (Store, Option<String>) {
             (store_in_memory(&[]), Some(error.to_string()))
         }
     }
+}
+
+fn pings<P: Platform>(platform: &Arc<P>) -> Ping {
+    let platform = platform.clone();
+    Arc::new(move |address, ttl, timeout_ms| platform.echo(address, ttl, timeout_ms))
 }
 
 fn store_in_memory(route: &[Target]) -> Store {

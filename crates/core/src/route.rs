@@ -5,6 +5,10 @@ use crate::text;
 use crate::window::Shows;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
+use std::sync::mpsc::channel;
+use std::sync::Arc;
+use std::thread::Builder;
+use std::time::Duration;
 
 pub const CLOUDFLARE: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 pub const GOOGLE: Ipv4Addr = Ipv4Addr::new(8, 8, 8, 8);
@@ -14,6 +18,12 @@ const MAX_HOPS: u8 = 12;
 const MAX_HOPS_TO_SERVER: u8 = 24;
 const TRIES: u32 = 3;
 const TIMEOUT_MS: u32 = 1_000;
+/// How long a try is alone before the next one joins it. Even over a satellite most answers are
+/// back before the third, and a router that answers twice a second at most is not asked in vain.
+const GAP: Duration = Duration::from_millis(350);
+/// Before looking again at a route without an end. The last try then comes three seconds after the
+/// first one, which gives a line that dropped for a moment the time to come back.
+const PAUSE: Duration = Duration::from_millis(600);
 
 /// Answer to a single ping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,31 +60,45 @@ pub struct Route {
     pub direct: bool,
 }
 
-type Ping<'a> = &'a (dyn Fn(Ipv4Addr, Option<u8>, u32) -> Echo + Sync);
+/// Sends one ping and waits for its answer. It may still wait when nobody needs the answer any more.
+pub type Ping = Arc<dyn Fn(Ipv4Addr, Option<u8>, u32) -> Echo + Send + Sync>;
 
-fn ask(echo: Ping, address: Ipv4Addr, ttl: Option<u8>) -> Echo {
-    (0..TRIES)
-        .map(|_| echo(address, ttl, TIMEOUT_MS))
-        .find(|answer| *answer != Echo::Nothing)
-        .unwrap_or(Echo::Nothing)
+/// The first answer to a few tries. They overlap, but each of them gets its full time, so a busy
+/// PC or a slow line does not make a device look silent.
+fn ask(echo: &Ping, address: Ipv4Addr, ttl: Option<u8>) -> Echo {
+    let answered = |answer: &Echo| *answer != Echo::Nothing;
+    let (sender, answers) = channel();
+    for _ in 0..TRIES {
+        let (echo, sender) = (echo.clone(), sender.clone());
+        // Without a thread there is one try less.
+        let _ = Builder::new().name("ping".into()).spawn(move || {
+            let _ = sender.send(echo(address, ttl, TIMEOUT_MS));
+        });
+        if let Some(answer) = answers.recv_timeout(GAP).ok().filter(answered) {
+            return answer;
+        }
+    }
+    drop(sender);
+    answers.into_iter().find(answered).unwrap_or(Echo::Nothing)
 }
 
-/// Who answers at every distance on the way to `address`. All of them are tried at the same time,
-/// so this takes a second or two, not a minute.
-fn probe(echo: Ping, address: Ipv4Addr, hops: u8) -> Vec<(u8, Echo)> {
+/// Looks at every distance at the same time.
+fn at_every_distance<T: Send>(hops: u8, look: impl Fn(u8) -> T + Sync) -> Vec<(u8, T)> {
+    let look = &look;
     std::thread::scope(|scope| {
-        let asks: Vec<_> = (1..=hops)
-            .map(|ttl| (ttl, scope.spawn(move || ask(echo, address, Some(ttl)))))
+        let looks: Vec<_> = (1..=hops)
+            .map(|ttl| (ttl, scope.spawn(move || look(ttl))))
             .collect();
-        asks.into_iter()
-            .map(|(ttl, thread)| (ttl, thread.join().unwrap_or(Echo::Nothing)))
+        looks
+            .into_iter()
+            .filter_map(|(ttl, thread)| Some((ttl, thread.join().ok()?)))
             .collect()
     })
 }
 
 /// How a game server can be measured: by itself if it answers pings, and otherwise by the last
 /// device before it that does. `known` are the devices that are measured anyway.
-pub fn approach(echo: Ping, server: Ipv4Addr, known: &[Ipv4Addr]) -> Option<(Target, Shows)> {
+pub fn approach(echo: &Ping, server: Ipv4Addr, known: &[Ipv4Addr]) -> Option<(Target, Shows)> {
     let game = |address, via_ttl| Target {
         id: 0,
         role: Role::Game,
@@ -86,7 +110,8 @@ pub fn approach(echo: Ping, server: Ipv4Addr, known: &[Ipv4Addr]) -> Option<(Tar
     if let Echo::Reply { .. } = ask(echo, server, None) {
         return Some((game(server, None), Shows::Everything));
     }
-    let (ttl, address) = probe(echo, server, MAX_HOPS_TO_SERVER)
+    let look = |ttl| ask(echo, server, Some(ttl));
+    let (ttl, address) = at_every_distance(MAX_HOPS_TO_SERVER, look)
         .into_iter()
         .filter_map(|(ttl, answer)| match answer {
             Echo::Expired { from, .. } => Some((ttl, from)),
@@ -101,17 +126,44 @@ pub fn approach(echo: Ping, server: Ipv4Addr, known: &[Ipv4Addr]) -> Option<(Tar
     Some((game(address, (!direct).then_some(ttl)), Shows::Delay))
 }
 
-/// Follows the path to a public server.
-pub fn trace(echo: Ping, gateway: Option<Ipv4Addr>) -> Route {
-    let answers = probe(echo, CLOUDFLARE, MAX_HOPS);
-    let end = answers
+/// Follows the path to a public server. This takes a second or two, or four if that never answers.
+pub fn trace(echo: &Ping, gateway: Option<Ipv4Addr>) -> Route {
+    let first = follow(echo, gateway);
+    if first.complete {
+        return first;
+    }
+    std::thread::sleep(PAUSE);
+    let second = follow(echo, gateway);
+    let seen = |route: &Route| route.hops.iter().filter(|h| h.address.is_some()).count();
+    if second.complete || seen(&second) >= seen(&first) {
+        second
+    } else {
+        first
+    }
+}
+
+fn follow(echo: &Ping, gateway: Option<Ipv4Addr>) -> Route {
+    // Whoever shows up is pinged directly right away, and the gateway is known beforehand.
+    let (looks, router) = std::thread::scope(|scope| {
+        let router = gateway.map(|gateway| scope.spawn(move || ask(echo, gateway, None)));
+        let looks = at_every_distance(MAX_HOPS, |ttl| {
+            let answer = ask(echo, CLOUDFLARE, Some(ttl));
+            let direct = match answer {
+                Echo::Expired { from, .. } if Some(from) != gateway => ask(echo, from, None),
+                _ => Echo::Nothing,
+            };
+            (answer, direct)
+        });
+        (looks, router.and_then(|thread| thread.join().ok()))
+    });
+    let end = looks
         .iter()
-        .find(|(_, a)| matches!(a, Echo::Reply { .. }))
+        .find(|(_, (answer, _))| matches!(answer, Echo::Reply { .. }))
         .map(|(ttl, _)| *ttl);
-    let mut hops: Vec<Hop> = answers
+    let mut hops: Vec<Hop> = looks
         .iter()
         .filter(|(ttl, _)| end.is_none_or(|end| *ttl < end))
-        .map(|(ttl, answer)| {
+        .map(|(ttl, (answer, _))| {
             let (address, rtt_us) = match *answer {
                 Echo::Expired { from, rtt_us } => (Some(from), Some(rtt_us)),
                 _ => (None, None),
@@ -128,6 +180,16 @@ pub fn trace(echo: Ping, gateway: Option<Ipv4Addr>) -> Route {
     if let (Some(first), Some(gateway)) = (hops.first_mut(), gateway) {
         first.address.get_or_insert(gateway);
     }
+    for hop in &mut hops {
+        let direct = match looks.iter().find(|(ttl, _)| *ttl == hop.ttl) {
+            Some((_, (_, direct))) if hop.address != gateway => Some(*direct),
+            _ => router,
+        };
+        if let (Some(_), Some(Echo::Reply { rtt_us })) = (hop.address, direct) {
+            hop.answers_ping = true;
+            hop.rtt_us = Some(rtt_us);
+        }
+    }
     // Some routers let a packet pass whose TTL has run out, and then show up twice.
     let mut seen = Vec::new();
     hops.retain(|hop| {
@@ -140,18 +202,6 @@ pub fn trace(echo: Ping, gateway: Option<Ipv4Addr>) -> Route {
         hops.pop();
     }
 
-    std::thread::scope(|scope| {
-        for hop in &mut hops {
-            if let Some(address) = hop.address {
-                scope.spawn(move || {
-                    if let Echo::Reply { rtt_us } = ask(echo, address, None) {
-                        hop.answers_ping = true;
-                        hop.rtt_us = Some(rtt_us);
-                    }
-                });
-            }
-        }
-    });
     Route {
         hops,
         complete: end.is_some(),
@@ -237,6 +287,8 @@ pub fn comparison_servers() -> [Target; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Instant;
 
     const ROUTER: Ipv4Addr = Ipv4Addr::new(192, 168, 0, 1);
     const MIKROTIK: Ipv4Addr = Ipv4Addr::new(10, 5, 0, 1);
@@ -248,8 +300,8 @@ mod tests {
         devices: &'static [Ipv4Addr],
         quiet: &'static [Ipv4Addr],
         hidden: &'static [Ipv4Addr],
-    ) -> impl Fn(Ipv4Addr, Option<u8>, u32) -> Echo + Sync {
-        move |address, ttl, _| match ttl {
+    ) -> Ping {
+        Arc::new(move |address, ttl, _| match ttl {
             Some(ttl) => match devices.get(ttl as usize - 1) {
                 Some(d) if hidden.contains(d) => Echo::Nothing,
                 Some(d) => Echo::Expired {
@@ -260,7 +312,7 @@ mod tests {
             },
             None if quiet.contains(&address) || hidden.contains(&address) => Echo::Nothing,
             None => Echo::Reply { rtt_us: 700 },
-        }
+        })
     }
 
     #[test]
@@ -354,19 +406,73 @@ mod tests {
 
     #[test]
     fn without_internet_the_router_is_still_found() {
-        let dead = |address: Ipv4Addr, ttl: Option<u8>, _| match (address, ttl) {
+        let dead: Ping = Arc::new(|address, ttl, _| match (address, ttl) {
             (ROUTER, None) => Echo::Reply { rtt_us: 500 },
             (_, Some(1)) => Echo::Expired {
                 from: ROUTER,
                 rtt_us: 500,
             },
             _ => Echo::Nothing,
-        };
+        });
         let route = trace(&dead, Some(ROUTER));
         assert!(!route.complete);
         assert_eq!(route.hops.len(), 1);
         assert!(route.hops[0].answers_ping);
         assert_eq!(suggest(&route).len(), 3);
+    }
+
+    /// The usual path with waits as on a real line: an answer takes this long, silence takes all the
+    /// time there is, and whatever is sent before `up_ms` gets lost. Counts the pings.
+    fn slowly(path: Ping, takes_ms: u64, up_ms: u64) -> (Ping, Arc<AtomicU32>) {
+        let sent = Arc::new(AtomicU32::new(0));
+        let (count, begun) = (sent.clone(), Instant::now());
+        let echo: Ping = Arc::new(move |address, ttl, timeout_ms| {
+            count.fetch_add(1, Ordering::Relaxed);
+            let lost = begun.elapsed() < Duration::from_millis(up_ms);
+            let answer = if lost {
+                Echo::Nothing
+            } else {
+                path(address, ttl, timeout_ms)
+            };
+            let takes = match answer {
+                Echo::Nothing => timeout_ms.into(),
+                _ => takes_ms,
+            };
+            std::thread::sleep(Duration::from_millis(takes));
+            answer
+        });
+        (echo, sent)
+    }
+
+    #[test]
+    fn devices_that_keep_quiet_do_not_hold_up_the_search_for_long() {
+        let path = path(&[ROUTER, MIKROTIK, UPSTREAM], &[MIKROTIK], &[UPSTREAM]);
+        let (echo, sent) = slowly(path.clone(), 20, 0);
+        let begun = Instant::now();
+        let route = trace(&echo, Some(ROUTER));
+        // One try after the other took six seconds.
+        let took = begun.elapsed();
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        assert_eq!(route, trace(&path, Some(ROUTER)));
+        // Everybody once, and two more tries for each of the quiet ones.
+        let sent = sent.load(Ordering::Relaxed);
+        assert!((18..=72).contains(&sent), "{sent}");
+    }
+
+    #[test]
+    fn an_answer_that_takes_almost_too_long_still_counts() {
+        let path = path(&[ROUTER, MIKROTIK, UPSTREAM], &[], &[]);
+        let (echo, _) = slowly(path.clone(), 950, 0);
+        assert_eq!(trace(&echo, Some(ROUTER)), trace(&path, Some(ROUTER)));
+    }
+
+    #[test]
+    fn a_line_that_drops_for_a_moment_is_asked_again() {
+        let path = path(&[ROUTER, MIKROTIK, UPSTREAM], &[], &[]);
+        for up_ms in [100, 1_200, 2_600] {
+            let (echo, _) = slowly(path.clone(), 20, up_ms);
+            assert_eq!(trace(&echo, Some(ROUTER)), trace(&path, Some(ROUTER)));
+        }
     }
 
     const SERVER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 44);
@@ -378,12 +484,12 @@ mod tests {
         devices: &'static [Ipv4Addr],
         quiet: &'static [Ipv4Addr],
         hidden: &'static [Ipv4Addr],
-    ) -> impl Fn(Ipv4Addr, Option<u8>, u32) -> Echo + Sync {
+    ) -> Ping {
         let path = path(devices, quiet, hidden);
-        move |address, ttl, ms| match path(address, ttl, ms) {
+        Arc::new(move |address, ttl, ms| match path(address, ttl, ms) {
             Echo::Reply { .. } if address == SERVER => Echo::Nothing,
             answer => answer,
-        }
+        })
     }
 
     #[test]
