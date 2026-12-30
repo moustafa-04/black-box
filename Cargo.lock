@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "lagsight"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "lagsight-core",
  "lagsight-overlay",
@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "lagsight-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "rusqlite",
  "serde",
@@ -1782,7 +1782,7 @@ dependencies = [
 
 [[package]]
 name = "lagsight-overlay"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "ab_glyph_rasterizer",
  "lagsight-core",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "lagsight-platform"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "lagsight-core",
  "lagsight-traffic",
@@ -1803,7 +1803,7 @@ dependencies = [
 
 [[package]]
 name = "lagsight-traffic"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "static_vcruntime",
  "tauri-winres",

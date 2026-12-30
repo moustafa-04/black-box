@@ -62,7 +62,7 @@
 </div>
 
 ```bash
-gh attestation verify Lagsight_0.8.0_x64-setup.exe --repo moustafa-04/black-box
+gh attestation verify Lagsight_0.8.1_x64-setup.exe --repo moustafa-04/black-box
 ```
 
 <div dir="rtl">

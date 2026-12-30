@@ -65,7 +65,7 @@ is built and tested in public by GitHub Actions. You can check that your downloa
 file with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify Lagsight_0.8.0_x64-setup.exe --repo moustafa-04/black-box
+gh attestation verify Lagsight_0.8.1_x64-setup.exe --repo moustafa-04/black-box
 ```
 
 To update, install the new version over the old one. Your history stays.
