@@ -1,6 +1,7 @@
 //! Platform-independent core of Lagsight: measuring, storage and diagnosis.
 #![forbid(unsafe_code)]
 
+pub mod advice;
 pub mod baseline;
 pub mod day;
 pub mod diagnosis;

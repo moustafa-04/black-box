@@ -40,6 +40,9 @@ did not, and works out which link failed. When the evidence is weak, it says so 
   before and after, and looks for the cause.
 - **Sums up what you played.** Afterwards you get one conclusion, such as “5 moments of lag, 4 of
   them between the router and the provider's device”, and every moment behind it.
+- **Tells you what to do.** Every fault comes with two or three steps, the most promising one
+  first: which cable to change, which program to pause, or what to tell your provider. Lagsight
+  itself changes nothing on your PC or router.
 - **Remembers.** Scroll back through the timeline and click any moment to see each ping around it.
 - **Stays out of the way.** It lives beside the clock and needs about 5 MB of memory while its
   window is closed.
@@ -65,7 +68,7 @@ is built and tested in public by GitHub Actions. You can check that your downloa
 file with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify Lagsight_0.8.1_x64-setup.exe --repo moustafa-04/black-box
+gh attestation verify Lagsight_0.9.0_x64-setup.exe --repo moustafa-04/black-box
 ```
 
 To update, install the new version over the old one. Your history stays.

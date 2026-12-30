@@ -1,5 +1,6 @@
 <script lang="ts">
   import { rightToLeft, t } from './language';
+  import Advice from './Advice.svelte';
   import Confidence from './Confidence.svelte';
   import Mark from './Mark.svelte';
   import type { Look } from './api';
@@ -67,6 +68,7 @@
   </p>
   {#each look.details as line}<p>{line}</p>{/each}
   {#if look.pc}<p>{look.pc}</p>{/if}
+  {#if look.advice}<Advice advice={look.advice} />{/if}
 
   {#if look.devices.length}
     <table>

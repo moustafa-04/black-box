@@ -2,6 +2,7 @@
   import { t } from './lib/language';
   import { onMount, tick } from 'svelte';
   import { api, type About, type EventRow, type Review, type Status } from './lib/api';
+  import Advice from './lib/Advice.svelte';
   import Closing from './lib/Closing.svelte';
   import Confidence from './lib/Confidence.svelte';
   import Events from './lib/Events.svelte';
@@ -311,6 +312,7 @@
       </Verdict>
 
       <Path legs={status.legs} />
+      {#if status.advice}<Advice advice={status.advice} />{/if}
       {#if !status.route_confirmed}
         <p class="aside">
           {t(

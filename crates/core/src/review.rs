@@ -1,5 +1,6 @@
 //! What a match was like: every moment of lag with its likely cause, and one conclusion.
 
+use crate::advice::{advise, Advice, Source};
 use crate::diagnosis::{FaultKind, Level, Segment};
 use crate::incident::Incident;
 use crate::model::Role;
@@ -66,6 +67,8 @@ pub struct Review {
     pub whole_session: bool,
     pub conclusion: String,
     pub details: Vec<String>,
+    /// What to do before the next match, once this one is over and if most of the lags have the same reason.
+    pub advice: Option<Advice>,
     pub tone: Tone,
     /// How sure the conclusion is, where that is a question.
     pub level: Option<Level>,
@@ -185,6 +188,10 @@ fn review(store: &Store, stretch: Stretch, faults: Vec<Incident>) -> Result<Opti
     if whole_session {
         details.push(text::whole_session().to_owned());
     }
+    // While it goes on, what is wrong right now matters more.
+    let over = end.is_some();
+    let source = over.then(|| remedy(&events, &outcome, &counted)).flatten();
+    let advice = source.map(|source| advise(&source));
     let total = events.len() as u32;
     let (tone, level) = outcome.sureness();
     let lags = events.into_iter().zip(counted);
@@ -194,10 +201,56 @@ fn review(store: &Store, stretch: Stretch, faults: Vec<Incident>) -> Result<Opti
         whole_session,
         conclusion: text::conclusion(total, &outcome, name),
         details,
+        advice,
         tone,
         level,
         lags: lags.map(|(e, counted)| Lag { counted, ..e.lag }).collect(),
     }))
+}
+
+/// What to get rid of: the most common trouble among the lags that the conclusion is about.
+fn remedy(events: &[Event], outcome: &Outcome, counted: &[bool]) -> Option<Source> {
+    let counted = events.iter().zip(counted).filter(|(_, counted)| **counted);
+    let sources: Vec<&Source> = counted.filter_map(|(e, _)| e.source.as_ref()).collect();
+    let single = |source: &Source| match (source, outcome) {
+        // The other lags have shown where it is, even if this one alone did not.
+        (
+            Source::Line {
+                kind, hint, others, ..
+            },
+            Outcome::Mostly {
+                culprit: Culprit::Line(place),
+                level,
+                ..
+            },
+        ) => Source::Line {
+            kind: *kind,
+            segments: vec![*place],
+            hint: *hint,
+            level: *level,
+            others: *others,
+        },
+        _ => source.clone(),
+    };
+    let sources: Vec<Source> = match outcome {
+        Outcome::Single(..) => sources.into_iter().cloned().collect(),
+        Outcome::Mostly { culprit, .. } => {
+            let fits = |s: &&Source| match culprit {
+                Culprit::Line(_) => matches!(s, Source::Line { .. }),
+                Culprit::OwnTraffic => matches!(s, Source::OwnTraffic(_)),
+                Culprit::Pc => matches!(s, Source::Pc(_)),
+            };
+            sources.into_iter().filter(fits).map(single).collect()
+        }
+        _ => return None,
+    };
+    let times = |source: &Source| {
+        sources
+            .iter()
+            .filter(|s| advise(s) == advise(source))
+            .count()
+    };
+    sources.iter().rev().max_by_key(|s| times(s)).cloned()
 }
 
 // ---- one by one -------------------------------------------------------------------------------
@@ -217,6 +270,7 @@ struct Opinion {
 struct Event {
     lag: Lag,
     opinion: Opinion,
+    source: Option<Source>,
     /// Whether anything was measured at that time.
     measured: bool,
 }
@@ -329,6 +383,7 @@ fn events(faults: Vec<Incident>, moments: Vec<Moment>, middle: bool) -> Vec<Even
                 counted: false,
             },
             opinion: Opinion::of_incident(fault, middle),
+            source: Some(Source::of_incident(fault)),
             measured: true,
         }
     }));
@@ -354,6 +409,10 @@ fn felt_lag(moment: &Moment, fault: Option<&Incident>, middle: bool) -> Event {
         ),
     };
     let measured = fault.is_some() || !unknown;
+    let source = match &fault {
+        Some((fault, _)) => Some(Source::of_incident(fault)),
+        None => Source::of_moment(moment),
+    };
     Event {
         lag: Lag {
             at: moment.at,
@@ -365,6 +424,7 @@ fn felt_lag(moment: &Moment, fault: Option<&Incident>, middle: bool) -> Event {
             counted: false,
         },
         opinion: fault.map_or(own, |(_, known)| known),
+        source,
         measured,
     }
 }

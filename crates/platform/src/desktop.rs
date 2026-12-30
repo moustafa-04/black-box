@@ -7,12 +7,13 @@ use windows_sys::w;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetCursorPos,
     GetSystemMetrics, PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
     SetMenuDefaultItem, TrackPopupMenu, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-    SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LAYOUTRTL, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTALIGN, WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
+    SM_CXSMICON, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LAYOUTRTL, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTALIGN, WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// Whether Windows itself speaks Arabic to this user.
@@ -126,5 +127,26 @@ pub fn choose(entries: &[Entry]) -> Option<usize> {
         DestroyMenu(menu);
         DestroyWindow(owner);
         usize::try_from(chosen).ok()?.checked_sub(1)
+    }
+}
+
+/// Opens a program or a page of the settings, as if the user had clicked it.
+pub fn show(what: &str) -> std::io::Result<()> {
+    let what: Vec<u16> = what.encode_utf16().chain([0]).collect();
+    // SAFETY: both texts end with a zero and live until the call returns.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            what.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // By an old custom, everything above 32 means that it went well.
+    match result as usize {
+        33.. => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
     }
 }

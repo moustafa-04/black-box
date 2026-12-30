@@ -3,6 +3,7 @@
 use crate::play::{self, When};
 use crate::system::{self, Service};
 use crate::{window, App};
+use lagsight_core::advice::Page;
 use lagsight_core::language::{self, Language};
 use lagsight_core::line::Line;
 use lagsight_core::look::{self, Look};
@@ -299,6 +300,12 @@ pub fn set_tour(app: State<App>, on: bool) {
 #[tauri::command(async)]
 pub fn end_simulation(app: State<App>) {
     app.end_simulation();
+}
+
+/// Opens a page of Windows that helps with a step. The user changes there what they want.
+#[tauri::command(async)]
+pub fn open_page(page: Page) {
+    system::open(page);
 }
 
 /// Always about the real measurements.

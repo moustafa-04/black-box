@@ -230,6 +230,7 @@ fn main() {
             commands::simulate,
             commands::set_tour,
             commands::end_simulation,
+            commands::open_page,
             commands::debug_report,
             commands::ready,
             commands::close_window,

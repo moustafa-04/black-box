@@ -111,6 +111,10 @@ fn one_clear_conclusion() {
     assert_eq!(counted, [true, true, true, true, false]);
     assert!(said.lags.is_sorted_by_key(|l| l.start));
     assert!(said.end.is_some() && !said.whole_session);
+    let advice = said.advice.unwrap();
+    assert_eq!(advice.title, "الحل المقترح");
+    // Short cuts speak for a weak cable. The one lag that came from the provider does not matter.
+    assert!(advice.steps[0].text.starts_with("افحص الكبل"), "{advice:?}");
 }
 
 #[test]
@@ -121,6 +125,7 @@ fn a_calm_match_is_praised() {
     assert_eq!(said.conclusion, "لا لحظات تأخّر");
     assert_eq!((said.tone, said.level), (Tone::Good, None));
     assert!(said.lags.is_empty());
+    assert_eq!(said.advice, None);
 }
 
 #[test]
@@ -207,6 +212,7 @@ fn different_places_are_not_forced_into_one() {
     }
     let said = evening.over();
     assert_eq!(said.conclusion, "3 لحظات تأخّر من أماكن مختلفة");
+    assert_eq!(said.advice, None);
     assert_eq!(
         said.details[0],
         "واحدة بين جهازك والراوتر، وواحدة بين الراوتر والـ\u{2068}MikroTik\u{2069}، وواحدة من المزوّد."
@@ -240,6 +246,8 @@ fn this_pc_is_only_ever_a_likely_reason() {
     }
     let said = evening.over();
     assert_eq!(said.conclusion, "3 لحظات تأخّر، كلها بسبب جهازك نفسه");
+    let advice = said.advice.unwrap();
+    assert!(advice.steps[0].text.contains("chrome.exe"), "{advice:?}");
     assert_eq!(said.level, Some(Level::Medium));
 
     let mut evening = Evening::playing(11);

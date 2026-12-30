@@ -1,6 +1,7 @@
 //! What the shell needs from Windows. Elsewhere, where the app is only ever tried out, simple
 //! stand-ins do.
 
+use lagsight_core::advice::Page;
 use lagsight_core::language::Language;
 use lagsight_core::log;
 use serde::Serialize;
@@ -39,7 +40,7 @@ mod imp {
     use super::Service;
     pub use lagsight_platform::autostart::{is_on, set};
     pub use lagsight_platform::desktop::{
-        choose, color_title_bar, offer_icon_again, small_icon_size, Entry,
+        choose, color_title_bar, offer_icon_again, show, small_icon_size, Entry,
     };
     use lagsight_platform::service::{self, Installed};
 
@@ -81,6 +82,10 @@ mod imp {
         Ok(())
     }
 
+    pub fn show(_: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+
     pub fn service() -> Service {
         match LISTENS.load(Ordering::Relaxed) {
             true => Service::Installed,
@@ -95,6 +100,18 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// Shows a page of Windows to the user.
+pub fn open(page: Page) {
+    let shown = show(match page {
+        Page::Network => "ms-settings:network-status",
+        Page::Wifi => "ms-settings:network-wifi",
+        Page::Tasks => "taskmgr.exe",
+    });
+    if let Err(error) = shown {
+        log!("{page:?} could not be opened: {error}");
+    }
+}
 
 pub fn starts_with_windows() -> bool {
     is_on(NAME)

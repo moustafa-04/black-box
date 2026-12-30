@@ -362,6 +362,9 @@ await step('everything in English', async () => {
   );
   await sleep(1_200);
   await save('english-cut-line.png');
+  const steps = page.locator('.advice').first().locator('.do');
+  assert.equal(await steps.count(), 3);
+  assert.match(await steps.first().innerText(), /^Unplug the modem and the router/);
   await noArabic();
   await checkIcon(`Simulation: The internet is cut, and ${where}`, 'icon-english.png');
   assert(windows.overlay(), 'the simulation does not show the small window');
@@ -371,6 +374,7 @@ await step('everything in English', async () => {
     (await page.locator('h1').innerText()).replace(/\s+/g, ' ').includes('on the fiber line'),
   );
   await save('english-fiber.png');
+  assert.match(await page.locator('.advice').first().innerText(), /Check the fiber/);
   // The settings name every language in its own words.
   await page.keyboard.press('Escape');
   await noArabic();
@@ -394,6 +398,16 @@ await step('everything in English', async () => {
   await match.scrollIntoViewIfNeeded();
   await calm();
   await save('english-match.png');
+  await page.getByRole('button', { name: 'Download on your PC', exact: true }).click();
+  await page.evaluate(() => scrollTo(0, 0));
+  await until('there is a program to pause', 25, async () =>
+    (await page.locator('.advice').first().innerText()).includes('steam.exe'),
+  );
+  await sleep(1_200);
+  await save('english-advice.png');
+  await page.locator('.advice').first().getByRole('button', { name: 'Task Manager' }).click();
+  await until('Windows shows the Task Manager', 15, () => windows.count('Taskmgr') > 0);
+  windows.kill('Taskmgr');
   await button('End the simulation').click();
   await button('End the simulation').waitFor({ state: 'detached', timeout: 3_000 });
 });

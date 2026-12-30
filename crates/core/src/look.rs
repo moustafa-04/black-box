@@ -1,6 +1,7 @@
 //! Everything that is known about one moment: what was wrong, what every device answered around it,
 //! and what this PC did.
 
+use crate::advice::{advise, Advice, Source};
 use crate::baseline::{self, Minute, Usual};
 use crate::diagnosis::{FaultKind, Level};
 use crate::incident::Incident;
@@ -28,6 +29,8 @@ pub struct Look {
     /// How sure the title is, where that is a question.
     pub level: Option<Level>,
     pub details: Vec<String>,
+    /// What can be done about it, or against the next time.
+    pub advice: Option<Advice>,
     /// The fault that it is about, or the time without data.
     pub period: Option<Period>,
     /// The time that the rest is about.
@@ -94,6 +97,10 @@ pub fn look(store: &Store, at: i64, now: i64) -> Result<Look> {
         (None, Some(fault)) => at_fault(fault),
         (None, None) => at_rest(store, at, &devices, &faults)?,
     };
+    let source = match (&moment, fault) {
+        (Some(moment), fault) => Source::of_moment(moment).or(fault.map(Source::of_incident)),
+        (None, fault) => fault.map(Source::of_incident),
+    };
     // Whoever looks at a fault wants to go on to another one.
     let own = fault.filter(|_| moment.is_none()).map(|f| f.focus());
     let (previous, next) = store.neighbours(at, own, Incident::FITS_MS)?;
@@ -107,6 +114,7 @@ pub fn look(store: &Store, at: i64, now: i64) -> Result<Look> {
         tone: said.tone,
         level: said.level,
         details: said.details,
+        advice: source.map(|source| advise(&source)),
         period: said.period,
         from,
         to,

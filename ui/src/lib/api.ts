@@ -114,6 +114,8 @@ export interface Status {
     /** How sure the title is, where that is a question. */
     level: Level | null;
   };
+  /** What can be done about what is wrong now. */
+  advice: Advice | null;
   legs: Leg[];
   finding: {
     kind: 'dns' | 'delay' | 'large_loss' | 'stall' | 'loss' | 'outage';
@@ -157,6 +159,15 @@ export interface Status {
   };
   /** Set while everything above is only pretended. */
   simulation: { scenario: string; pretends: string; tour: boolean } | null;
+}
+
+/** A page of Windows that helps with a step. */
+export type Page = 'network' | 'wifi' | 'tasks';
+
+/** What can be done about a fault. The first step is the first to try. */
+export interface Advice {
+  title: string;
+  steps: { text: string; why: string; opens: Page | null }[];
 }
 
 /** Times are Unix milliseconds. */
@@ -247,6 +258,7 @@ export interface Look {
   tone: Tone;
   level: Level | null;
   details: string[];
+  advice: Advice | null;
   /** The fault that it is about, or the time without data. */
   period: Period | null;
   from: number;
@@ -286,6 +298,8 @@ export interface Review extends Period {
   whole_session: boolean;
   conclusion: string;
   details: string[];
+  /** What to do before the next one. */
+  advice: Advice | null;
   tone: Tone;
   level: Level | null;
   /** Oldest first. */
@@ -337,6 +351,7 @@ export const api = {
   simulate: (scenario: string) => invoke<void>('simulate', { scenario }),
   setTour: (on: boolean) => invoke<void>('set_tour', { on }),
   endSimulation: () => invoke<void>('end_simulation'),
+  openPage: (page: Page) => invoke<void>('open_page', { page }),
   debugReport: () => invoke<string>('debug_report'),
   ready: () => invoke<void>('ready'),
   closeWindow: () => invoke<void>('close_window'),

@@ -4,6 +4,7 @@
   import { slide } from 'svelte/transition';
   import { prefersReducedMotion } from 'svelte/motion';
   import type { Lag, Review } from './api';
+  import Advice from './Advice.svelte';
   import Confidence from './Confidence.svelte';
   import { clock, day, duration, hour } from './format';
   import Mark from './Mark.svelte';
@@ -141,6 +142,7 @@
         {#each shown.details as line}<p>{line}</p>{/each}
       </div>
     </div>
+    {#if shown.advice}<Advice advice={shown.advice} />{/if}
 
     {#if shown.lags.length}
       <div class="strip" bind:clientWidth={width}>

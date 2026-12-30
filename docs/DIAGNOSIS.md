@@ -163,6 +163,19 @@ mentions how often, but does not count it. Without the service, a short interrup
 between two pings. In 400 pretend matches in which nobody pressed the key, the number of lags was
 exactly right in 308 with the service and in 89 without it, and mostly too low in the others.
 
+## What to do about it
+
+Every fault comes with two or three steps (`advice.rs`). They depend on the place, on whether the line
+is cut, slow or loses packets, on the kind of connection, and on the program that fills the line.
+
+- The first step is the one that is easiest and most likely to help. Each says how to tell whether it
+  did.
+- The steps are common practice, not something that was measured. The app cannot see whether one has
+  worked, except that the fault ends.
+- If the place is doubtful, the steps do not repair anything. They tell the candidates apart.
+- After a match there is advice only if most of its lags have the same reason.
+- The app changes nothing itself. A button may open the page of Windows that a step is about.
+
 ## What the timeline shows
 
 `crates/core/src/timeline.rs` reads any stretch of time in steps that fit the width of the chart.

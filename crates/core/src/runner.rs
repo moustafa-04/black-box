@@ -1,5 +1,6 @@
 //! Runs the engine on a thread of its own and connects it to the network, the disk and the window.
 
+use crate::advice::{advise, Advice, Source};
 use crate::baseline::Minute;
 use crate::engine::{Effect, Engine, Snapshot};
 use crate::line::{self, Line};
@@ -185,6 +186,8 @@ pub struct Status {
     #[serde(flatten)]
     pub snapshot: Snapshot,
     pub headline: Headline,
+    /// What can be done about what is wrong now.
+    pub advice: Option<Advice>,
     pub legs: Vec<Leg>,
     /// The latest look at the route, if there was one during this run.
     pub route: Option<Route>,
@@ -602,6 +605,7 @@ impl<P: Platform> Runner<P> {
         }
         Status {
             headline: text::headline(&snapshot),
+            advice: Source::of_now(&snapshot).map(|source| advise(&source)),
             legs: path::legs(&snapshot, self.listening),
             snapshot,
             route: self.route.clone(),
