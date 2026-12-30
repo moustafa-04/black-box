@@ -53,6 +53,8 @@ did not, and works out which link failed. When the evidence is weak, it says so 
 |---|---|
 | ![Five moments of lag in a match, each with its cause](docs/pictures/match.png) | ![A timeline of 24 hours with a row for every place where a fault can be](docs/pictures/timeline.png) |
 
+![A download on the PC fills the line, and Lagsight lists three steps: pause it in steam.exe, limit its speed, and turn on QoS in the router](docs/pictures/advice.png)
+
 <sub>The pictures come from the simulation built into the app, not from anybody's real connection.</sub>
 
 ## Install
