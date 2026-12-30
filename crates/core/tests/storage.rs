@@ -445,6 +445,176 @@ fn a_clock_that_was_once_far_ahead_does_not_stop_the_clearing_up() {
     assert!(store.samples(0, i64::MAX).unwrap().is_empty());
 }
 
+/// Everything that the app writes down, once an hour for so many days, with all of it summarized.
+fn fill_days(store: &mut Store, days: i64) {
+    for hour in 0..days * 24 {
+        let at = T0 + hour * 60 * MINUTE;
+        put(store, sample(at, 5, Some(40_000)));
+        store.apply(Effect::Store(Record::Load(at, load(10.0))));
+        store.apply(Effect::Store(Record::Traffic(at, second(at))));
+        write(store, incident(hour as u64, at, Some(at + MINUTE)));
+        store.apply(Effect::Store(Record::Gap(Gap {
+            start: at,
+            end: at + MINUTE,
+            reason: GapReason::Sleep,
+        })));
+        store.apply(Effect::Store(Record::Match(Match {
+            start: at,
+            end: at + MINUTE,
+            server: "24.105.30.129:26503".parse().unwrap(),
+        })));
+        if hour % 5 == 0 {
+            mark(store, moment(at + 1_000, Some(Cause::Pc)));
+        }
+    }
+    store.flush(T0 + days * DAY_MS).unwrap();
+    store.note_game(true, T0).unwrap();
+    store.note_game(false, T0 + MINUTE).unwrap();
+}
+
+/// The times of all that is stored, table by table.
+fn times(store: &Store) -> [Vec<i64>; 9] {
+    let all = (0, i64::MAX);
+    let sorted = |mut times: Vec<i64>| {
+        times.sort_unstable();
+        times
+    };
+    let minutes = store.minutes(0, i64::MAX).unwrap();
+    let samples = store.samples(all.0, all.1).unwrap();
+    let loads = store.loads(all.0, all.1).unwrap();
+    let traffic = store.traffic(all.0, all.1).unwrap();
+    let incidents = store.incidents(u32::MAX).unwrap();
+    let gaps = store.gaps(u32::MAX).unwrap();
+    let matches = store.matches(u32::MAX).unwrap();
+    let moments = store.moments(u32::MAX).unwrap();
+    let games = store.games(u32::MAX).unwrap();
+    [
+        sorted(minutes.iter().map(|m| m.minute * MINUTE).collect()),
+        sorted(samples.iter().map(|s| s.ts).collect()),
+        sorted(loads.iter().map(|l| l.0).collect()),
+        sorted(traffic.iter().map(|t| t.at).collect()),
+        sorted(incidents.iter().map(|i| i.start).collect()),
+        sorted(gaps.iter().map(|g| g.end).collect()),
+        sorted(matches.iter().map(|m| m.start).collect()),
+        sorted(moments.iter().map(|m| m.at).collect()),
+        sorted(games.iter().map(|g| g.0).collect()),
+    ]
+}
+
+/// What is left of these times when nothing is overdue any more.
+fn after_clearing_up(before: &[Vec<i64>; 9], now: i64) -> [Vec<i64>; 9] {
+    let year = now - KEEP_SUMMARY_MS;
+    let mut left = before.clone();
+    for (table, times) in left.iter_mut().enumerate() {
+        // Of the raw data, only what surrounds a moment is that old.
+        let is_raw = (1..=3).contains(&table);
+        let near = |at: i64| before[7].iter().any(|m| (m - at).abs() <= 30_000);
+        times.retain(|at| *at >= year && (!is_raw || *at >= now - KEEP_RAW_MS || near(*at)));
+    }
+    left
+}
+
+#[test]
+fn a_long_absence_is_cleared_up_in_slices() {
+    let mut store = Store::in_memory().unwrap();
+    fill_days(&mut store, 40);
+    // The raw data of so much time takes a while of its own.
+    for i in 0..40 * 24 {
+        store.flush(T0 + 100 * DAY_MS + i).unwrap();
+    }
+    let before = times(&store);
+    assert_eq!(before[0].len(), 40 * 24);
+
+    // The first 30 days are too old.
+    let now = T0 + KEEP_SUMMARY_MS + 30 * DAY_MS - 30 * MINUTE;
+    let mut last = before.clone();
+    let mut flushes = 0;
+    loop {
+        store.flush(now + flushes).unwrap();
+        flushes += 1;
+        let left = times(&store);
+        for (left, last) in left.iter().zip(&last) {
+            assert!(last.len() - left.len() <= 25, "more than a day at once");
+        }
+        if left == last {
+            break;
+        }
+        last = left;
+    }
+    assert!((30..=32).contains(&flushes), "{flushes}");
+    assert_eq!(last, after_clearing_up(&before, now));
+
+    // From then on once an hour is enough.
+    store.flush(now + 59 * MINUTE).unwrap();
+    assert_eq!(times(&store), last);
+    let later = now + 61 * MINUTE;
+    store.flush(later).unwrap();
+    assert_eq!(times(&store), after_clearing_up(&before, later));
+}
+
+#[test]
+fn clearing_up_goes_on_after_a_restart() {
+    let folder = Folder::new("clearing");
+    let mut store = Store::open(&folder.database()).unwrap();
+    fill_days(&mut store, 20);
+    let before = times(&store);
+    let now = T0 + KEEP_SUMMARY_MS + 10 * DAY_MS - 30 * MINUTE;
+    // The app never runs for long.
+    for i in 0..20 * 24 {
+        if i < 15 {
+            drop(store);
+            store = Store::open(&folder.database()).unwrap();
+        }
+        store.flush(now + i).unwrap();
+        if i == 4 {
+            let oldest = times(&store)[0][0];
+            assert_eq!(oldest, T0 + 5 * DAY_MS);
+        }
+    }
+    assert_eq!(times(&store), after_clearing_up(&before, now));
+}
+
+#[test]
+fn after_more_than_a_year_away_the_raw_data_goes_in_slices_too() {
+    let mut store = Store::in_memory().unwrap();
+    fill_days(&mut store, 7);
+    let now = T0 + 400 * DAY_MS;
+    for i in 0..7 * 24 {
+        let had = times(&store);
+        store.flush(now + i).unwrap();
+        let left = times(&store);
+        for table in 1..=3 {
+            // An hour that is due, and what surrounded the moments of a day.
+            assert!(had[table].len() - left[table].len() <= 7);
+        }
+    }
+    assert!(times(&store).iter().all(Vec::is_empty));
+}
+
+#[test]
+fn a_clock_that_jumps_ahead_while_clearing_up_costs_little() {
+    let mut store = Store::in_memory().unwrap();
+    fill_days(&mut store, 20);
+    let before = times(&store);
+    let now = T0 + 20 * DAY_MS;
+    store.flush(now + 1).unwrap();
+    // For one flush the clock is years ahead, and then right again.
+    store.flush(now + 5_000 * DAY_MS).unwrap();
+    store.flush(now + 2).unwrap();
+    assert_eq!(times(&store)[0], before[0][24..]);
+
+    // Set back in the middle of clearing up, it removes nothing that is not a year old.
+    let late = T0 + KEEP_SUMMARY_MS + 10 * DAY_MS - 30 * MINUTE;
+    store.flush(late).unwrap();
+    store.flush(late - 8 * DAY_MS).unwrap();
+    store.flush(late - 8 * DAY_MS + 1).unwrap();
+    assert_eq!(times(&store)[0], before[0][48..]);
+    for i in 0..20 * 24 {
+        store.flush(late + i).unwrap();
+    }
+    assert_eq!(times(&store), after_clearing_up(&before, late));
+}
+
 #[test]
 fn the_times_of_the_game_are_kept() {
     let folder = Folder::new("games");
