@@ -30,6 +30,8 @@ const SETTLE_MS: i64 = 10_000;
 const PRUNE_SLICE_MS: i64 = 60 * MINUTE_MS;
 /// Setting that tells how far that has got. What is older was kept on purpose.
 const PRUNED_TO: &str = "raw_pruned_to";
+/// What is older than a year goes in slices too. A day of it is about as much as an hour of raw data.
+const PRUNE_ALL_SLICE_MS: i64 = DAY_MS;
 /// If the disk refuses writes, keep about an hour in memory and drop the oldest after that.
 const MAX_PENDING: usize = 50_000;
 
@@ -385,10 +387,16 @@ impl Store {
         }
 
         let oldest_needed = unfinished.first().map_or(i64::MAX, |m| m * MINUTE_MS);
-        prune_raw(&tx, (now - KEEP_RAW_MS).min(oldest_needed))?;
+        let raw_pruned = prune_raw(&tx, (now - KEEP_RAW_MS).min(oldest_needed))?;
         let prune_all = now - self.last_prune >= 60 * MINUTE_MS || now < self.last_prune;
+        let mut all_pruned = false;
         if prune_all {
-            let cutoff = now - KEEP_SUMMARY_MS;
+            let oldest: Option<i64> =
+                tx.query_row("SELECT min(minute) FROM minutes", [], |r| r.get(0))?;
+            // After weeks away there is much to remove. The next flush goes on where this one ends.
+            let slice_end = oldest.map_or(i64::MAX, |m| m * MINUTE_MS + PRUNE_ALL_SLICE_MS);
+            let cutoff = (now - KEEP_SUMMARY_MS).min(slice_end);
+            all_pruned = cutoff < slice_end;
             tx.execute(
                 "DELETE FROM minutes WHERE minute < ?1",
                 [cutoff.div_euclid(MINUTE_MS)],
@@ -398,8 +406,9 @@ impl Store {
             tx.execute("DELETE FROM games WHERE start < ?1", [cutoff])?;
             tx.execute("DELETE FROM matches WHERE start < ?1", [cutoff])?;
             tx.execute("DELETE FROM moments WHERE at < ?1", [cutoff])?;
+            // Raw data that is not cleared up yet goes in slices of its own.
+            let kept = (cutoff - moment::AROUND_MS).min(raw_pruned);
             for table in RAW {
-                let kept = cutoff - moment::AROUND_MS;
                 tx.execute(&format!("DELETE FROM {table} WHERE ts < ?1"), [kept])?;
             }
         }
@@ -408,7 +417,7 @@ impl Store {
         self.rows = rows;
         self.unfinished = unfinished;
         self.pending.clear();
-        if prune_all {
+        if all_pruned {
             self.last_prune = now;
         }
         Ok(())
@@ -1063,7 +1072,8 @@ fn summarize(tx: &Transaction, minute: i64) -> Result<()> {
 }
 
 /// Removes the next slice of raw data from before `cutoff`, apart from what surrounds a moment.
-fn prune_raw(tx: &Transaction, cutoff: i64) -> Result<()> {
+/// Returns up to where that is done.
+fn prune_raw(tx: &Transaction, cutoff: i64) -> Result<i64> {
     let pruned: Option<i64> = tx
         .prepare_cached("SELECT value FROM settings WHERE key = ?1")?
         .query_row([PRUNED_TO], |r| r.get::<_, String>(0))
@@ -1079,7 +1089,7 @@ fn prune_raw(tx: &Transaction, cutoff: i64) -> Result<()> {
         first = first.into_iter().chain(oldest).min();
     }
     let Some(first) = first.filter(|f| *f < cutoff) else {
-        return Ok(());
+        return Ok(cutoff);
     };
     let to = cutoff.min(first + PRUNE_SLICE_MS);
     for table in RAW {
@@ -1091,7 +1101,7 @@ fn prune_raw(tx: &Transaction, cutoff: i64) -> Result<()> {
     }
     tx.prepare_cached("INSERT OR REPLACE INTO settings VALUES (?1, ?2)")?
         .execute([PRUNED_TO, &to.to_string()])?;
-    Ok(())
+    Ok(to)
 }
 
 fn to_json<T: Serialize>(value: &T) -> String {
