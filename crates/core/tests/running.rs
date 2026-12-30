@@ -108,6 +108,27 @@ fn a_first_run_finds_the_route_and_a_second_one_remembers_it() {
 }
 
 #[test]
+fn the_route_is_found_soon_after_an_outage_that_was_there_at_the_start() {
+    let folder = Folder::new("outage");
+    let mut network = None;
+    let monitor = Monitor::start(Storage::Folder(folder.0.clone()), |events| {
+        let pretend = Pretend::new(1, events);
+        let cut = Fault::Cut(Segment::RouterProvider);
+        pretend.network().faults.push(cut);
+        network = Some(pretend.clone());
+        pretend
+    });
+    let status = wait_for(&monitor, 15, |s| s.route.is_some());
+    assert!(!status.route.unwrap().complete);
+    std::thread::sleep(Duration::from_secs(3));
+    network.unwrap().network().faults.clear();
+    // Without a sign from outside it would look every half a minute only.
+    let status = wait_for(&monitor, 15, |s| s.route.as_ref().unwrap().complete);
+    let mut stations = status.snapshot.stations.iter();
+    assert!(stations.any(|s| s.target.address == PROVIDER));
+}
+
+#[test]
 fn match_mode_comes_and_goes_with_the_game() {
     let folder = Folder::new("game");
     let (monitor, pc) = start(&folder);
