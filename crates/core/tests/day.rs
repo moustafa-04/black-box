@@ -7,13 +7,14 @@ use lagsight_core::sim::targets;
 use lagsight_core::store::{Store, DAY_MS};
 use lagsight_core::timeline::{self, Absence, Lane};
 use lagsight_core::{review, text};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NOW: i64 = 1_800_000_000_000;
 
 fn pretended(middle: bool) -> Store {
     let mut store = Store::in_memory().unwrap();
     store.set_targets(&targets(middle, true)).unwrap();
-    day::record(&mut store, NOW).unwrap();
+    day::record(&mut store, NOW, &|| true).unwrap();
     store
 }
 
@@ -76,4 +77,20 @@ fn each_match_says_something_else() {
     assert!(said[0].starts_with("5 لحظات تأخّر، 4 منها بين"));
     assert_eq!(said[1], "3 لحظات تأخّر، كلها من خادم اللعبة أو طريقه");
     assert_eq!(said[2], "لا لحظات تأخّر");
+}
+
+/// Whoever ends the simulation at once does not want to wait for the rest of the day.
+#[test]
+fn a_day_that_is_not_wanted_any_more_stays_unfinished() {
+    let samples = |wanted: usize| {
+        let asked = AtomicUsize::new(0);
+        let mut store = Store::in_memory().unwrap();
+        store.set_targets(&targets(false, true)).unwrap();
+        let still = || asked.fetch_add(1, Ordering::Relaxed) < wanted;
+        day::record(&mut store, NOW, &still).unwrap();
+        store.samples(0, NOW).unwrap().len()
+    };
+    let (whole, begun, none) = (samples(usize::MAX), samples(16), samples(0));
+    assert_eq!(none, 0);
+    assert!(begun < whole, "{begun} of {whole}");
 }

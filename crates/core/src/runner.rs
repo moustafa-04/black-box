@@ -18,7 +18,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -168,6 +168,8 @@ enum Event {
     Mark,
     Status(SyncSender<Status>),
     Query(Query),
+    /// The pretended day, in the storage that goes on from there, and whether somebody wants it.
+    Day(Box<Store>, Weak<()>),
     Quit,
 }
 
@@ -351,12 +353,24 @@ impl Clock {
     }
 }
 
+/// Making up the pretended day takes a while. The measurements begin without it, and what they find
+/// is not written before it is there. So nobody ever sees half a day.
+#[derive(Default)]
+struct Awaited {
+    /// What asks for the records or changes them has to wait.
+    events: Vec<Event>,
+    /// Gone together with this, which tells whoever makes up the day that nobody wants it any more.
+    wanted: Arc<()>,
+}
+
 struct Runner<P> {
     platform: Arc<P>,
     events: Events,
     clock: Clock,
     engine: Engine,
     store: Store,
+    /// Set until the pretended day is there.
+    day: Option<Awaited>,
     /// Set when the database could not be opened and everything is lost at the end of the run.
     memory_only: Option<String>,
     write_error: Option<String>,
@@ -391,7 +405,7 @@ impl<P: Platform> Runner<P> {
         let now = clock.now();
         let (store, memory_only) = match storage {
             Storage::Folder(folder) => open_store(&folder.join("lagsight.db"), now.wall),
-            Storage::Memory(route) => (store_in_memory(route, now.wall), None),
+            Storage::Memory(route) => (store_in_memory(route), None),
         };
 
         let is_real = matches!(storage, Storage::Folder(_));
@@ -414,6 +428,7 @@ impl<P: Platform> Runner<P> {
             events: events.clone(),
             clock,
             store,
+            day: None,
             memory_only,
             write_error: None,
             targets: Vec::new(),
@@ -435,6 +450,9 @@ impl<P: Platform> Runner<P> {
             next_connections: 0,
         };
         runner.engine.on_link(now, link);
+        if let Storage::Memory(route) = storage {
+            runner.make_up_day(now, route);
+        }
         if known.is_empty() {
             runner.measure(now, route::router_only(link.gateway));
         } else {
@@ -489,6 +507,12 @@ impl<P: Platform> Runner<P> {
 
     fn handle(&mut self, event: Event) {
         let now = self.clock.now();
+        if let Some(day) = &mut self.day {
+            if let Event::Query(_) | Event::SaveRoute(_) | Event::Approached(..) = event {
+                day.events.push(event);
+                return;
+            }
+        }
         let effects = match event {
             Event::Probe { token, outcome } => self.engine.on_probe(now, token, outcome),
             Event::Dns { token, rtt_us } => self.engine.on_dns(now, token, rtt_us),
@@ -557,6 +581,13 @@ impl<P: Platform> Runner<P> {
                 self.carry_out(progress);
                 self.flush(now);
                 query(&mut self.store);
+                Vec::new()
+            }
+            Event::Day(store, wanted) => {
+                // One that was begun before a crash may be unfinished.
+                if wanted.strong_count() > 0 {
+                    self.go_on_from(*store);
+                }
                 Vec::new()
             }
             Event::Quit => Vec::new(),
@@ -726,7 +757,7 @@ impl<P: Platform> Runner<P> {
         };
         match self.store.remember_target(&target) {
             Ok(target) => {
-                let minutes = self.usual_day(now, target.id);
+                let minutes = self.usual_day(now, &target);
                 let id = target.id;
                 self.engine.set_game(now, target, server, shows);
                 self.engine.seed_baseline(id, minutes);
@@ -808,21 +839,61 @@ impl<P: Platform> Runner<P> {
         let effects = self.engine.set_targets(now, targets.clone());
         self.carry_out(effects);
         for target in &targets {
-            let minutes = self.usual_day(now, target.id);
+            let minutes = self.usual_day(now, target);
             self.engine.seed_baseline(target.id, minutes);
         }
         self.targets = targets;
     }
 
     /// How fast this target answered in every minute of the last day.
-    fn usual_day(&self, now: Now, target: TargetId) -> Vec<Minute> {
+    fn usual_day(&self, now: Now, target: &Target) -> Vec<Minute> {
         let day = now.wall - DAY_MS;
-        readable(self.store.usual_minutes(target, day, now.wall)).unwrap_or_default()
+        if self.day.is_some() {
+            // Not there yet, but known beforehand.
+            let minutes = day::usual(target).into_iter().cycle();
+            return minutes.take((DAY_MS / 60_000) as usize).collect();
+        }
+        readable(self.store.usual_minutes(target.id, day, now.wall)).unwrap_or_default()
+    }
+
+    // ---- the pretended day ------------------------------------------------------------------
+
+    /// Fills another storage with the day before `now`. Without a route there was none.
+    fn make_up_day(&mut self, now: Now, route: &[Target]) {
+        if route.is_empty() {
+            return;
+        }
+        let day = self.day.insert(Awaited::default());
+        let (wanted, route) = (Arc::downgrade(&day.wanted), route.to_vec());
+        self.background("day", move |_| {
+            logfile::mark("simulation: ");
+            let mut store = store_in_memory(&route);
+            let is_wanted = || wanted.strong_count() > 0;
+            readable(day::record(&mut store, now.wall, &is_wanted));
+            Event::Day(Box::new(store), wanted)
+        });
+    }
+
+    /// The day is there. What has been measured since then follows it.
+    fn go_on_from(&mut self, mut store: Store) {
+        let Some(day) = self.day.take() else { return };
+        store.take_pending(&mut self.store);
+        self.store = store;
+        if let Some(game) = &self.game {
+            let noted = self.store.note_game(true, game.since);
+            self.note_storage(noted);
+        }
+        for event in day.events {
+            self.handle(event);
+        }
     }
 
     // ---- storage --------------------------------------------------------------------------
 
     fn flush(&mut self, now: Now) {
+        if self.day.is_some() {
+            return;
+        }
         let result = self.store.flush(now.wall);
         self.note_storage(result);
     }
@@ -857,16 +928,15 @@ fn open_store(path: &Path, now: i64) -> (Store, Option<String>) {
         }
         Err(error) => {
             log!("no database, recording to memory only: {error}");
-            (store_in_memory(&[], now), Some(error.to_string()))
+            (store_in_memory(&[]), Some(error.to_string()))
         }
     }
 }
 
-fn store_in_memory(route: &[Target], now: i64) -> Store {
+fn store_in_memory(route: &[Target]) -> Store {
     let mut store = Store::in_memory().expect("a database in memory always opens");
     let mut prepare = || {
         store.set_targets(route)?;
-        day::record(&mut store, now)?;
         store.set_setting(ROUTE_CONFIRMED, "1")
     };
     if !route.is_empty() {
@@ -877,4 +947,98 @@ fn store_in_memory(route: &[Target], now: i64) -> Store {
 
 fn readable<T>(result: crate::store::Result<T>) -> Option<T> {
     result.map_err(|e| log!("could not read: {e}")).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Record;
+    use crate::sim::{targets, Pretend};
+
+    /// All there is, once the last minutes are summarized too.
+    fn everything(store: &mut Store, now: i64) -> String {
+        store.flush(now + 120_000).unwrap();
+        let (from, to) = (0, i64::MAX);
+        format!(
+            "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+            store.known_targets(),
+            store.samples(from, to),
+            store.minutes(from, to),
+            store.incidents(1_000),
+            store.moments(1_000),
+            store.loads(from, to),
+            store.traffic(from, to),
+            store.games(1_000),
+            store.matches(1_000),
+            store.gaps(1_000),
+        )
+    }
+
+    /// Nobody hands the day over here before the test does, however long that takes.
+    #[test]
+    fn the_first_answer_does_not_wait_for_the_pretended_day() {
+        let (sender, inbox) = channel();
+        let begin = Instant::now();
+        let events = Events { sender, begin };
+        let platform = Arc::new(Pretend::new(1, events.clone()));
+        let route = targets(true, true);
+        let mut runner = Runner::new(&platform, &events, &Storage::Memory(route.clone()));
+
+        // What is usual is known already, so that a slow line is not taken for it.
+        let stations = runner.status().snapshot.stations;
+        assert_eq!(stations.len(), route.len());
+        assert!(stations.iter().all(|s| s.baseline_us.is_some()));
+
+        // What is measured meanwhile is not lost, and whoever asks for it sees all or nothing.
+        let measured = |now| {
+            Effect::Store(Record::Sample(Sample {
+                ts: now + 1,
+                target: 2,
+                outcome: Outcome::Reply { rtt_us: 1_234 },
+                large: false,
+            }))
+        };
+        let (answer, wait) = channel();
+        let ask = move |store: &mut Store| {
+            // The long absence tells when the day ended.
+            let gaps = store.gaps(10).unwrap();
+            let absence = gaps.iter().find(|g| g.reason == GapReason::AppClosed);
+            let now = absence.unwrap().start + 1_200 * 60_000;
+            answer.send((now, everything(store, now))).unwrap();
+        };
+        runner.handle(Event::Query(Box::new(ask)));
+        assert!(wait.try_recv().is_err());
+        let day = loop {
+            let event = inbox.recv_timeout(Duration::from_secs(120)).unwrap();
+            if let Event::Day(..) = event {
+                break event;
+            }
+        };
+        let now = runner.clock.now().wall;
+        runner.carry_out(vec![measured(now)]);
+        runner.flush(runner.clock.now());
+        assert!(wait.try_recv().is_err());
+        runner.handle(day);
+        let (begun, found) = wait.try_recv().unwrap();
+
+        let mut alone = store_in_memory(&route);
+        day::record(&mut alone, begun, &|| true).unwrap();
+        alone.apply(measured(now));
+        assert!(found == everything(&mut alone, begun), "it is another day");
+    }
+
+    #[test]
+    fn nobody_goes_on_with_a_day_that_is_not_wanted_any_more() {
+        let route = Storage::Memory(targets(false, true));
+        let monitor = Monitor::start(route, |events| Pretend::new(1, events));
+        assert!(monitor.status().is_some());
+        // Whatever still runs in the background holds on to it.
+        let platform = Arc::downgrade(&monitor.platform);
+        drop(monitor);
+        let end = Instant::now() + Duration::from_secs(60);
+        while platform.strong_count() > 0 {
+            assert!(Instant::now() < end, "it never ends");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }

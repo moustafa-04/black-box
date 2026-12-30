@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn what_this_pc_does_is_part_of_the_show() {
         let simulation = Simulation::start(&targets(false, true));
-        // It makes up a day first, which takes a while on a busy machine.
+        // The first answer can take a while on a busy machine.
         let begun = (0..30).any(|_| simulation.monitor().status().is_some());
         assert!(begun);
         let details = |scenario, wanted: &str| {
