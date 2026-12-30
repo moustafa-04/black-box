@@ -17,7 +17,7 @@ fn route_with_names() -> Vec<Target> {
     route
 }
 
-/// Every monitor of a simulation makes up a day first, which takes a while on a busy machine.
+/// On a busy machine the first answer of a new monitor can take a while.
 #[track_caller]
 fn answer(simulation: &Simulation) -> Status {
     let end = Instant::now() + Duration::from_secs(60);
@@ -124,6 +124,31 @@ fn a_slow_line_stays_as_slow_as_it_is() {
     assert!(logged.iter().all(|ms| (ms - 120.0).abs() < 25.0));
     logged.dedup();
     assert!(logged.len() > 10, "{logged:?}");
+}
+
+/// What is usual is known from the first moment, although the day behind it is still made up.
+#[test]
+fn a_slow_line_can_be_chosen_at_once() {
+    let simulation = Simulation::start(&[]);
+    simulation.play(Scenario::ProviderSlow);
+    wait_for(&simulation, 5, says("المشكلة من المزوّد"));
+    let moments = |store: &mut Store| store.moments(100).unwrap().len();
+    assert_eq!(simulation.monitor().query(moments), Some(7));
+}
+
+#[test]
+fn it_can_be_ended_and_begun_again_before_its_day_is_made_up() {
+    let simulation = Simulation::start(&[]);
+    // Each of them begins with a new monitor.
+    for scenario in [Scenario::UnclearPlace, Scenario::Fine, Scenario::FirstRun] {
+        simulation.play(scenario);
+    }
+    drop(simulation);
+    let simulation = start(&[]);
+    wait_for(&simulation, 5, says("ممتاز"));
+    let games = |store: &mut Store| store.games(100).unwrap().len();
+    // Three matches behind it, and the one that goes on.
+    assert_eq!(simulation.monitor().query(games), Some(4));
 }
 
 /// Whoever clicks through the faults sees each one on its own, and finds each one in the log.

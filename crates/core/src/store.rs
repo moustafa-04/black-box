@@ -298,6 +298,11 @@ impl Store {
         });
     }
 
+    /// Takes over what another store has collected and not written yet.
+    pub fn take_pending(&mut self, other: &mut Store) {
+        self.pending.append(&mut other.pending);
+    }
+
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }

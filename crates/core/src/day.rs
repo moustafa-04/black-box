@@ -149,8 +149,14 @@ fn load(program: &str, cpu_pct: f64, down_kbps: f64) -> Load {
     }
 }
 
-/// Fills an empty store that knows its targets with everything up to `now`.
-pub fn record(store: &mut Store, now: i64) -> Result<()> {
+/// How fast this device answers when all is well. Almost all of the day is like that.
+pub fn usual(target: &Target) -> Option<Minute> {
+    answers(&mut Network::new(0), target, 0).filter(|_| target.answers_ping)
+}
+
+/// Fills an empty store that knows its targets with everything up to `now`. Once the day is not
+/// `wanted` any more, it stays unfinished.
+pub fn record(store: &mut Store, now: i64, wanted: &(impl Fn() -> bool + Sync)) -> Result<()> {
     let targets = store.targets()?;
     // One after the other would take too long, but the real measurements go on meanwhile and must
     // not wait for a processor.
@@ -160,7 +166,9 @@ pub fn record(store: &mut Store, now: i64) -> Result<()> {
     let worlds = Mutex::new(BTreeMap::new());
     let work = || loop {
         let next = scenes.lock().unwrap().next();
-        let Some((scene, seed)) = next else { return };
+        let Some((scene, seed)) = next.filter(|_| wanted()) else {
+            return;
+        };
         let world = scene.perform(seed, &targets, now - scene.ago * MINUTE_MS);
         worlds.lock().unwrap().insert(seed, world);
     };
@@ -174,6 +182,9 @@ pub fn record(store: &mut Store, now: i64) -> Result<()> {
     let mut net = Network::new(0);
     let mut until = now - LENGTH_MS;
     for (scene, nth) in SCENES.iter().zip(1..) {
+        if !wanted() {
+            return Ok(());
+        }
         let begin = now - scene.ago * MINUTE_MS;
         calm(store, &mut net, &targets, until, begin);
         until = begin;
@@ -208,11 +219,8 @@ impl Scene {
         let mut world = World::at(seed, targets.to_vec(), begin);
         for target in targets {
             // Otherwise the first slow minutes would look usual.
-            let now = world.now.mono;
-            let mut calm = || world.net.ping(target.role, target.address, false, now);
-            let mut calm: Vec<u32> = (0..99).filter_map(|_| calm()).collect();
-            let usual = stats::median(&mut calm);
-            let minutes = usual.map(Minute::steady).into_iter().cycle();
+            let usual = answers(&mut world.net, target, world.now.mono);
+            let minutes = usual.into_iter().cycle();
             world
                 .engine
                 .seed_baseline(target.id, minutes.take(KNOWN_MINUTES));
@@ -236,6 +244,13 @@ impl Scene {
         }
         Some(world)
     }
+}
+
+/// A minute in which nothing happens to this device.
+fn answers(net: &mut Network, target: &Target, now: i64) -> Option<Minute> {
+    let mut calm = || net.ping(target.role, target.address, false, now);
+    let mut calm: Vec<u32> = (0..99).filter_map(|_| calm()).collect();
+    stats::median(&mut calm).map(Minute::steady)
 }
 
 /// Every device answers as it always does.
