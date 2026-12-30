@@ -1443,6 +1443,12 @@ impl Engine {
         }
     }
 
+    /// Whether a public server has answered at all since the start.
+    pub fn was_online(&self) -> bool {
+        let mut stations = self.stations.iter();
+        stations.any(|s| s.target.role == Role::Internet && s.replied)
+    }
+
     /// Whether a public server answered a ping during this run or on the day before.
     fn heard_from_outside(&self) -> bool {
         self.stations

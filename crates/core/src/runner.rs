@@ -364,6 +364,8 @@ struct Runner<P> {
     route: Option<Route>,
     route_confirmed: bool,
     tracing: bool,
+    /// A public server has answered since the start, and the search for the route knows about it.
+    heard: bool,
     /// When to look for the route by itself, until the user has confirmed it.
     next_trace: Option<i64>,
     next_link: i64,
@@ -418,6 +420,7 @@ impl<P: Platform> Runner<P> {
             route: None,
             route_confirmed: confirmed.is_some(),
             tracing: false,
+            heard: false,
             next_trace: confirmed.is_none().then_some(now.mono),
             next_link: now.mono + LINK_EVERY_MS,
             is_real,
@@ -747,6 +750,12 @@ impl<P: Platform> Runner<P> {
         let up = link.state == LinkState::Up;
         if moved && up && !self.route_confirmed && self.next_trace.is_none() {
             self.next_trace = Some(now.mono);
+        }
+        // The internet was down at the start and is there now. A search that is still under way may
+        // have begun too early to find everything.
+        if !self.heard && !self.tracing && self.engine.was_online() {
+            self.heard = true;
+            self.next_trace = self.next_trace.map(|_| now.mono);
         }
         let due = self.next_trace.is_some_and(|t| now.mono >= t);
         // Without a gateway, the PC itself is connected to the provider.
