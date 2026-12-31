@@ -133,7 +133,7 @@ fn face(app: &App, status: Option<Status>) -> Face {
         Some(status) => (status.headline.tone, status.headline.title),
         None => (
             Tone::Waiting,
-            tr!("القياس لا يرد", "The measurements do not answer").to_owned(),
+            tr!("القياس لا يرد", "Monitoring isn't responding").to_owned(),
         ),
     };
     Face {
@@ -163,9 +163,9 @@ fn tooltip(face: &Face) -> String {
 /// The menu is made anew each time, so it always shows how things are now.
 #[cfg(windows)]
 fn open_menu(handle: &AppHandle) {
-    use crate::play::When;
     use crate::system::{self, Entry};
     use lagsight_core::schedule::Mode;
+    use lagsight_overlay::when::When;
 
     let handle = handle.clone();
     std::thread::spawn(move || {
@@ -197,10 +197,7 @@ fn open_menu(handle: &AppHandle) {
             },
             Entry {
                 checked: overlay,
-                ..item(tr!(
-                    "النافذة الصغيرة فوق اللعبة",
-                    "Small window over the game"
-                ))
+                ..item(tr!("النافذة الصغيرة فوق اللعبة", "In-game overlay"))
             },
             Entry {
                 checked: starts,
@@ -209,7 +206,7 @@ fn open_menu(handle: &AppHandle) {
             Entry::default(),
             item(tr!(
                 "إنهاء البرنامج وإيقاف القياس",
-                "Quit and stop measuring"
+                "Quit and stop monitoring"
             )),
         ];
         if simulated {
@@ -228,9 +225,7 @@ fn open_menu(handle: &AppHandle) {
             } else {
                 Mode::Match
             }),
-            5 => app.choose(|c| {
-                c.when = if overlay { When::Never } else { When::Always };
-            }),
+            5 => app.choose(play::Choices::toggle),
             6 => {
                 system::start_with_windows(!starts);
             }

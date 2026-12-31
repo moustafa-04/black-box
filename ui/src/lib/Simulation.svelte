@@ -25,7 +25,7 @@
     <p>
       {t(
         'ما تراه الآن وهمي. القياس الحقيقي مستمر ويُسجَّل وحده.',
-        'This is all pretended. The real measuring goes on by itself.',
+        'None of this is real. Actual monitoring continues in the background.',
       )}
     </p>
     <label class="switch">
@@ -35,7 +35,7 @@
         checked={simulation.tour}
         onchange={(e) => api.setTour(e.currentTarget.checked).then(onchange)}
       />
-      {t('تنقّل تلقائي', 'Go through all')}
+      {t('تنقّل تلقائي', 'Run through all')}
     </label>
     <button type="button" class="end" onclick={() => api.endSimulation().then(onchange)}>
       {t('إنهاء المحاكاة', 'End the simulation')}
@@ -53,7 +53,7 @@
     {/each}
   </div>
   <p>
-    <b>{t('في الشبكة الوهمية الآن:', 'In the pretended network now:')}</b>
+    <b>{t('في الشبكة الوهمية الآن:', 'In the simulated network now:')}</b>
     {simulation.pretends}
   </p>
 </section>

@@ -63,39 +63,39 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
             Tone::Waiting,
             vec![match snapshot.link.state {
                 LinkState::Down | LinkState::NoGateway => {
-                    tr!("جهازك لم يتصل بالشبكة بعد. يحتاج هذا لحظات بعد التشغيل أو السكون.", "Your PC is not on the network yet. This takes a moment after a start or after sleep.")
+                    tr!("جهازك لم يتصل بالشبكة بعد. يحتاج هذا لحظات بعد التشغيل أو السكون.", "Your PC is not on the network yet. This can take a moment after startup or sleep.")
                 }
-                _ => tr!("ننتظر أول رد من الشبكة. هذا لا يعني أن الإنترنت مقطوع.", "Waiting for the first answer from the network. This does not mean that the internet is cut."),
+                _ => tr!("ننتظر أول رد من الشبكة. هذا لا يعني أن الإنترنت مقطوع.", "Waiting for the first reply from the network. This doesn't mean the internet is down."),
             }
             .to_owned()],
         ),
         (State::Disconnected, _) => {
             let (title, detail) = match snapshot.link.state {
                 LinkState::NoGateway => (
-                    tr!("الراوتر لم يعطِ جهازك عنوانًا", "The router gave your PC no address"),
-                    tr!("جهازك موصول، لكنه بلا عنوان على الشبكة. جرّب إعادة تشغيل الراوتر.", "Your PC is connected but has no address on the network. Try restarting the router."),
+                    tr!("الراوتر لم يعطِ جهازك عنوانًا", "The router didn't give your PC an address"),
+                    tr!("جهازك موصول، لكنه بلا عنوان على الشبكة. جرّب إعادة تشغيل الراوتر.", "Your PC is connected but doesn't have a network address. Try restarting the router."),
                 ),
                 _ => (
                     tr!("جهازك غير متصل بالشبكة", "Your PC is not connected to the network"),
-                    tr!("الكبل مفصول، أو الراوتر مطفأ، أو الواي فاي متوقف.", "The cable is unplugged, the router is off, or Wi-Fi is switched off."),
+                    tr!("الكبل مفصول، أو الراوتر مطفأ، أو الواي فاي متوقف.", "The cable is unplugged, the router is off, or Wi-Fi is turned off."),
                 ),
             };
             (title.to_owned(), Tone::Bad, vec![detail.to_owned()])
         }
         (State::PingBlocked, _) => (
-            tr!("القياس محجوب، والإنترنت يعمل", "Measuring is blocked, but the internet works").to_owned(),
+            tr!("القياس محجوب، والإنترنت يعمل", "Monitoring is blocked, but the internet works").to_owned(),
             Tone::Doubt,
-            std::iter::once(tr!("تُفتح مواقع الويب بينما لا تمر طلبات ping، لذلك لا يمكن الحكم على الخط.", "Websites open but pings do not get through, so nothing can be said about the line."))
+            std::iter::once(tr!("تُفتح مواقع الويب بينما لا تمر طلبات ping، لذلك لا يمكن الحكم على الخط.", "Websites load but pings don't get through, so the line can't be judged."))
                 .map(str::to_owned)
                 .chain(snapshot.server.as_ref().map(still_heard))
                 .collect(),
         ),
         (State::Problem, Some(finding)) => (problem(finding), Tone::Bad, explain(finding)),
-        (State::Uncertain, Some(finding)) => (tr!("غير مؤكد", "Not certain").to_owned(), Tone::Doubt, doubt(finding)),
+        (State::Uncertain, Some(finding)) => (tr!("غير مؤكد", "Uncertain").to_owned(), Tone::Doubt, doubt(finding)),
         (State::Settling, Some(finding)) => {
             let title = match finding.kind {
-                FaultKind::Outage => tr!("عاد الإنترنت للتو", "The internet has just come back"),
-                _ => tr!("زالت المشكلة للتو", "The problem has just gone"),
+                FaultKind::Outage => tr!("عاد الإنترنت للتو", "The internet just came back"),
+                _ => tr!("زالت المشكلة للتو", "The problem just cleared up"),
             };
             (title.to_owned(), Tone::Doubt, settling(finding))
         }
@@ -103,15 +103,15 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
             tr!("ممتاز", "Excellent").to_owned(),
             Tone::Good,
             vec![match snapshot.server {
-                Some(_) => tr!("الطريق سليم من جهازك إلى خادم اللعبة.", "The way from your PC to the game server is fine."),
-                None => tr!("الطريق سليم من جهازك إلى الإنترنت.", "The way from your PC to the internet is fine."),
+                Some(_) => tr!("الطريق سليم من جهازك إلى خادم اللعبة.", "The connection from your PC to the game server is healthy."),
+                None => tr!("الطريق سليم من جهازك إلى الإنترنت.", "The connection from your PC to the internet is healthy."),
             }
             .to_owned()],
         ),
         _ => (
             tr!("نقيس الآن", "Measuring now").to_owned(),
             Tone::Waiting,
-            vec![tr!("نحتاج بضع ثوانٍ قبل الحكم.", "A few seconds are needed before a verdict.").to_owned()],
+            vec![tr!("نحتاج بضع ثوانٍ قبل الحكم.", "This takes a few seconds.").to_owned()],
         ),
     };
     if snapshot.state == State::Healthy {
@@ -119,7 +119,7 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
     }
     if snapshot.link.medium == Medium::Tunnel && snapshot.state != State::Disconnected {
         details.push(
-            tr!("جهازك متصل عبر VPN، فلا يظهر إلا الطريق الذي يمر به. أوقفه لتعرف مكان المشكلة بدقة.", "Your PC is connected through a VPN, so only the way through it can be seen. Turn it off to learn exactly where a problem is.")
+            tr!("جهازك متصل عبر VPN، فلا يظهر إلا الطريق الذي يمر به. أوقفه لتعرف مكان المشكلة بدقة.", "Your PC is connected through a VPN, so only the route through it is visible. Turn it off to pinpoint a problem.")
                 .to_owned(),
         );
     }
@@ -129,7 +129,7 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
     }
     if snapshot.gateway_changed && snapshot.state != State::Disconnected {
         details.push(
-            tr!("جهازك يستخدم الآن راوترًا أو VPN غير الذي حفظته، فأعد فحص المسار إذا كان التغيير دائمًا.", "Your PC now uses another router or VPN than the one you saved. If that is permanent, check the route again.")
+            tr!("جهازك يستخدم الآن راوترًا أو VPN غير الذي حفظته، فأعد فحص المسار إذا كان التغيير دائمًا.", "Your PC is now using a different router or VPN than the one you saved. If this is permanent, check the route again.")
                 .to_owned(),
         );
     }
@@ -162,45 +162,48 @@ fn sureness(finding: &FindingView) -> Level {
 /// Where pings are blocked, the game's own packets are all that is left to look at.
 fn still_heard(server: &ServerView) -> String {
     let longest = ms(f64::from(server.longest_gap_ms));
-    trf!("حزم خادم اللعبة تصل، وأطول انتظار بين حزمتين في آخر دقيقة {longest}.", "Packets from the game server arrive. The longest wait between two of them in the last minute was {longest}.")
+    trf!("حزم خادم اللعبة تصل، وأطول انتظار بين حزمتين في آخر دقيقة {longest}.", "Packets from the game server are arriving. The longest gap in the last minute was {longest}.")
 }
 
 fn strained(load: &Load) -> String {
     let culprit = load.culprit().map_or(String::new(), |name| {
         trf!(
             "، وأكثر ما يشغله غير اللعبة {}",
-            ", mostly by {} apart from the game",
+            ", mostly because of {}, not counting the game",
             isolate(name)
         )
     });
     if load.stood_still() {
         return trf!(
             "تجمّد جهازك نفسه قبل لحظات{culprit}، وهذا يبدو كالتأخّر.",
-            "Your PC itself froze moments ago{culprit}, and that feels like lag."
+            "Your PC itself froze moments ago{culprit}. That feels like lag."
         );
     }
     let busy = percent(load.cpu_pct.round());
-    trf!("المعالج في جهازك مشغول بنسبة {busy}{culprit}، وقد تشعر بتأخّر بسببه حتى والإنترنت سليم.", "The processor of your PC is {busy} busy{culprit}. You may feel lag from it even while the internet is fine.")
+    trf!(
+        "المعالج في جهازك مشغول بنسبة {busy}{culprit}، وقد تشعر بتأخّر بسببه حتى والإنترنت سليم.",
+        "Your CPU is at {busy}{culprit}. This can feel like lag even when the internet is fine."
+    )
 }
 
 fn problem(finding: &FindingView) -> String {
     if finding.kind == FaultKind::Dns {
         return tr!(
             "المواقع لا تُفتح، والمشكلة من الـDNS",
-            "Websites do not open, and the problem is DNS"
+            "Websites won't load because of a DNS problem"
         )
         .to_owned();
     }
     if let Some(usage) = finding.own_traffic() {
         return trf!(
             "الخط مزدحم، والسبب {}",
-            "The line is busy, and the reason is {}",
+            "The line is congested by {}",
             own_use(usage)
         );
     }
     let outage = (finding.kind == FaultKind::Outage).then_some(match finding.restless {
-        true => tr!("الإنترنت يتقطع", "The internet keeps dropping"),
-        false => tr!("الإنترنت مقطوع", "The internet is cut"),
+        true => tr!("الإنترنت يتقطع", "Your internet keeps dropping"),
+        false => tr!("الإنترنت مقطوع", "Your internet is down"),
     });
     match (known_place(finding), outage) {
         (Some(place), None) => trf!("المشكلة {}", "The problem is {}", blame(place)),
@@ -211,12 +214,12 @@ fn problem(finding: &FindingView) -> String {
         ),
         (None, None) => tr!(
             "توجد مشكلة، ومكانها غير مؤكد",
-            "There is a problem, but where is not certain"
+            "There's a problem, but the location is uncertain"
         )
         .to_owned(),
         (None, Some(outage)) => trf!(
             "{outage}، والمكان غير مؤكد",
-            "{outage}, but where is not certain"
+            "{outage}, but the location is uncertain"
         ),
     }
 }
@@ -258,14 +261,14 @@ pub fn blame(segment: Segment) -> &'static str {
         ),
         Segment::MiddleProvider => tr!(
             "بين الراوتر الوسيط وجهاز المزوّد",
-            "between the middle router and the provider's device"
+            "between the middle router and the provider gateway"
         ),
         Segment::Provider => tr!("من المزوّد", "at the provider"),
         Segment::Game => tr!(
             "من خادم اللعبة أو طريقه",
             "at the game server or on the way to it"
         ),
-        Segment::Dns => tr!("من خدمة أسماء المواقع (DNS)", "in the name lookup (DNS)"),
+        Segment::Dns => tr!("من خدمة أسماء المواقع (DNS)", "with the DNS server"),
     }
 }
 
@@ -278,7 +281,7 @@ fn explain(finding: &FindingView) -> Vec<String> {
     let mut details = Vec::new();
     if finding.kind == FaultKind::Dns {
         details.push(
-            tr!("الخط سليم، لكن خادم أسماء المواقع لا يرد. جرّب إعادة تشغيل الراوتر أو تغيير الـDNS.", "The line is fine, but the name server does not answer. Try restarting the router or changing the DNS server.")
+            tr!("الخط سليم، لكن خادم أسماء المواقع لا يرد. جرّب إعادة تشغيل الراوتر أو تغيير الـDNS.", "The line is fine, but the DNS server isn't responding. Try restarting the router or switching to another DNS server.")
                 .to_owned(),
         );
         return details;
@@ -287,19 +290,19 @@ fn explain(finding: &FindingView) -> Vec<String> {
         _ if finding.restless => restless(finding),
         FaultKind::Outage => tr!(
             "لا يصل أي رد من بعد هذه النقطة.",
-            "Nothing beyond this point answers."
+            "Nothing beyond this point is responding."
         )
         .to_owned(),
         FaultKind::Delay => slow(finding),
         FaultKind::LargeLoss => trf!(
             "تضيع {} من الحزم الكبيرة بينما تصل الصغيرة.",
-            "{} of the large packets are lost, while small ones arrive.",
+            "{} of large packets are lost, while small ones get through.",
             percent(finding.share_pct)
         ),
         FaultKind::Stall => stalls(finding),
         _ => trf!(
             "تضيع {} من الحزم.",
-            "{} of the packets are lost.",
+            "{} of packets are lost.",
             percent(finding.share_pct)
         ),
     });
@@ -311,7 +314,7 @@ fn explain(finding: &FindingView) -> Vec<String> {
     if known_place(finding).is_none() {
         details.push(trf!(
             "الأقرب أنها {}.",
-            "It is most likely {}.",
+            "It's most likely {}.",
             places(&finding.segments)
         ));
         return details;
@@ -320,25 +323,25 @@ fn explain(finding: &FindingView) -> Vec<String> {
     let slow = finding.kind == FaultKind::Delay;
     let flaps = finding.kind == FaultKind::Outage && finding.restless;
     let hint = match (finding.hint, &finding.segments[..]) {
-        (Some(Hint::Wifi), _) => Some(tr!("جهازك على الواي فاي، وقد تكون الإشارة هي السبب.", "Your PC is on Wi-Fi, and the signal may be the reason.")),
+        (Some(Hint::Wifi), _) => Some(tr!("جهازك على الواي فاي، وقد تكون الإشارة هي السبب.", "Your PC is on Wi-Fi, and the signal may be the cause.")),
         (_, [Provider | Game]) if flaps => None,
-        _ if flaps => Some(tr!("هذا يشبه كبلًا مرتخيًا، أو جهازًا على الطريق يعيد التشغيل.", "This looks like a loose cable, or a device on the way that keeps restarting.")),
+        _ if flaps => Some(tr!("هذا يشبه كبلًا مرتخيًا، أو جهازًا على الطريق يعيد التشغيل.", "This looks like a loose cable, or a device along the route that keeps restarting.")),
         (Some(Hint::Cut), [RouterProvider | MiddleProvider]) => {
-            Some(tr!("قد يكون الكبل مفصولًا، أو الراوتر الوسيط أو جهاز المزوّد نفسه مطفأً.", "The cable may be unplugged, or the middle router or the provider's device may be off."))
+            Some(tr!("قد يكون الكبل مفصولًا، أو الراوتر الوسيط أو جهاز المزوّد نفسه مطفأً.", "The cable may be unplugged, or the middle router or provider gateway may be off."))
         }
         (Some(Hint::WeakLink), [Provider | Game]) | (Some(Hint::Congestion), [Game]) => None,
         (Some(Hint::WeakLink), _) => {
-            Some(tr!("الحزم تضيع دون أن يزيد زمن الاستجابة، وهذا يشبه كبلًا أو طرف كبل ضعيفًا.", "Packets are lost without longer reply times. This looks like a weak cable or connector."))
+            Some(tr!("الحزم تضيع دون أن يزيد زمن الاستجابة، وهذا يشبه كبلًا أو طرف كبل ضعيفًا.", "Packets are lost without higher latency. This looks like a weak cable or connector."))
         }
         // The provider's own queue is where a large download at home piles up.
         (Some(Hint::Congestion), [Provider]) => {
             Some(tr!("هذا يشبه ازدحامًا، إما عند المزوّد أو من تنزيل كبير في البيت.", "This looks like congestion, either at the provider or from a large download at home."))
         }
         (Some(Hint::Congestion), _) if slow => {
-            Some(tr!("هذا يشبه ضغطًا على الخط من تنزيل أو من أجهزة أخرى في البيت.", "This looks like a line that is busy with a download or with other devices at home."))
+            Some(tr!("هذا يشبه ضغطًا على الخط من تنزيل أو من أجهزة أخرى في البيت.", "This looks like congestion from a download or other devices at home."))
         }
         (Some(Hint::Congestion), _) => {
-            Some(tr!("زمن الاستجابة مرتفع أيضًا، وهذا يشبه ضغطًا على الخط من تنزيل أو من أجهزة أخرى في البيت.", "Reply times are longer too. This looks like a line that is busy with a download or with other devices at home."))
+            Some(tr!("زمن الاستجابة مرتفع أيضًا، وهذا يشبه ضغطًا على الخط من تنزيل أو من أجهزة أخرى في البيت.", "Latency is up too. This looks like congestion from a download or other devices at home."))
         }
         _ => None,
     };
@@ -361,21 +364,21 @@ fn of_line(hint: Option<Hint>, flaps: bool) -> Option<&'static str> {
     let cut = flaps || hint == Some(Hint::Cut);
     Some(match (line::current(), hint) {
         (Cable, _) => return None,
-        (Unknown, _) if cut => tr!("تحقّق من أضواء الراوتر أو المودم ومن الكبل الواصل إليه. إن كانت سليمة فالأقرب أن العطل عند المزوّد.", "Check the lights of the router or modem, and the cable that leads to it. If they look fine, the fault is most likely on the provider's side."),
-        (Fiber, _) if cut => tr!("تحقّق من ضوء PON أو LOS على جهاز الألياف. إن كان أحمر أو يومض فالخط نفسه مقطوع، وإصلاحه على المزوّد.", "Check the PON or LOS light of the fiber box. If it is red or blinks, the line itself is cut, and the provider has to repair it."),
-        (Dsl, _) if cut => tr!("تحقّق من ضوء DSL على الراوتر ومن سلك الهاتف. إن كان الضوء يومض فالراوتر يحاول الاتصال من جديد.", "Check the DSL light of the router and the phone wire. If the light blinks, the router is trying to connect again."),
-        (Coax, _) if cut => tr!("تحقّق من ضوء Online على المودم، ومن أن طرف الكيبل مشدود جيدًا.", "Check the Online light of the modem, and that the connector of the cable is tight."),
+        (Unknown, _) if cut => tr!("تحقّق من أضواء الراوتر أو المودم ومن الكبل الواصل إليه. إن كانت سليمة فالأقرب أن العطل عند المزوّد.", "Check the lights on the router or modem and the cable going into it. If they look fine, the fault is most likely on the provider's side."),
+        (Fiber, _) if cut => tr!("تحقّق من ضوء PON أو LOS على جهاز الألياف. إن كان أحمر أو يومض فالخط نفسه مقطوع، وإصلاحه على المزوّد.", "Check the PON or LOS light on the fiber box. If it's red or blinking, the line itself is down and the provider has to fix it."),
+        (Dsl, _) if cut => tr!("تحقّق من ضوء DSL على الراوتر ومن سلك الهاتف. إن كان الضوء يومض فالراوتر يحاول الاتصال من جديد.", "Check the DSL light on the router and the phone cord. If the light is blinking, the router is trying to reconnect."),
+        (Coax, _) if cut => tr!("تحقّق من ضوء Online على المودم، ومن أن طرف الكيبل مشدود جيدًا.", "Check the Online light on the modem, and make sure the cable connector is tight."),
         (Mobile, _) if cut => tr!("قد تكون الإشارة ضعفت، أو توقف البرج، أو انتهت الباقة.", "The signal may be too weak, the tower may be down, or the data plan may be used up."),
-        (Satellite, _) if cut => tr!("قد يحجب شيء السماء عن الطبق، مثل شجرة أو مطر غزير أو ثلج.", "Something may block the view of the dish to the sky, such as a tree, heavy rain or snow."),
-        (Radio, _) if cut => tr!("قد يكون الهوائي بلا كهرباء أو تحرّك من مكانه، أو توقف البرج.", "The antenna may be without power or out of place, or the tower may be down."),
-        (Unknown, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه خطًا ضعيفًا أو طرف كبل مرتخيًا.", "Packets are lost without longer reply times. This looks like a weak line or a loose connector."),
-        (Fiber, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه سلك ألياف مثنيًا أو طرفًا متسخًا، أو كبلًا ضعيفًا بين جهاز الألياف والراوتر.", "Packets are lost without longer reply times. This looks like a bent fiber or a dirty connector, or a weak cable between the fiber box and the router."),
-        (Dsl, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه تشويشًا على سلك الهاتف أو فلترًا ضعيفًا.", "Packets are lost without longer reply times. This looks like noise on the phone wire or a bad filter."),
-        (Coax, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه طرفًا مرتخيًا أو موزّعًا ضعيفًا على الكيبل.", "Packets are lost without longer reply times. This looks like a loose connector or a bad splitter on the cable."),
-        (Mobile, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه إشارة ضعيفة. جرّب الجهاز قرب نافذة.", "Packets are lost without longer reply times. This looks like a weak signal. Try the device near a window."),
-        (Satellite, Some(Hint::WeakLink)) => tr!("تضيع الحزم أكثر من المعتاد في الأقمار الصناعية. قد يحجب شيء جزءًا من السماء عن الطبق.", "More packets are lost than is usual for satellites. Something may block a part of the sky for the dish."),
-        (Radio, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه إشارة ضعيفة أو هوائيًا تحرّك من مكانه.", "Packets are lost without longer reply times. This looks like a weak signal or an antenna that has moved."),
-        (Mobile | Satellite | Radio, Some(Hint::Congestion)) => tr!("زمن الاستجابة أعلى من معتاده، وهذا يشبه ازدحامًا، إما عند المزوّد أو من تنزيل في البيت.", "Reply times are longer than usual for this line. This looks like congestion, either at the provider or from a download at home."),
+        (Satellite, _) if cut => tr!("قد يحجب شيء السماء عن الطبق، مثل شجرة أو مطر غزير أو ثلج.", "Something may be blocking the dish's view of the sky, such as a tree, heavy rain or snow."),
+        (Radio, _) if cut => tr!("قد يكون الهوائي بلا كهرباء أو تحرّك من مكانه، أو توقف البرج.", "The antenna may have lost power or moved, or the tower may be down."),
+        (Unknown, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه خطًا ضعيفًا أو طرف كبل مرتخيًا.", "Packets are lost without higher latency. This looks like a weak line or a loose connector."),
+        (Fiber, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه سلك ألياف مثنيًا أو طرفًا متسخًا، أو كبلًا ضعيفًا بين جهاز الألياف والراوتر.", "Packets are lost without higher latency. This looks like a bent fiber or a dirty connector, or a weak cable between the fiber box and the router."),
+        (Dsl, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه تشويشًا على سلك الهاتف أو فلترًا ضعيفًا.", "Packets are lost without higher latency. This looks like noise on the phone line or a bad filter."),
+        (Coax, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه طرفًا مرتخيًا أو موزّعًا ضعيفًا على الكيبل.", "Packets are lost without higher latency. This looks like a loose connector or a bad splitter on the cable."),
+        (Mobile, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه إشارة ضعيفة. جرّب الجهاز قرب نافذة.", "Packets are lost without higher latency. This looks like a weak signal. Try the device near a window."),
+        (Satellite, Some(Hint::WeakLink)) => tr!("تضيع الحزم أكثر من المعتاد في الأقمار الصناعية. قد يحجب شيء جزءًا من السماء عن الطبق.", "More packets are lost than is normal for satellite. Something may be blocking part of the dish's view of the sky."),
+        (Radio, Some(Hint::WeakLink)) => tr!("تضيع الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه إشارة ضعيفة أو هوائيًا تحرّك من مكانه.", "Packets are lost without higher latency. This looks like a weak signal or an antenna that has moved."),
+        (Mobile | Satellite | Radio, Some(Hint::Congestion)) => tr!("زمن الاستجابة أعلى من معتاده، وهذا يشبه ازدحامًا، إما عند المزوّد أو من تنزيل في البيت.", "Latency is higher than usual for this line. This looks like congestion, either at the provider or from a download at home."),
         _ => return None,
     })
 }
@@ -386,28 +389,28 @@ fn wavers(wavers: Wavers) -> String {
     if wavers.at_home {
         return trf!(
             "الواي فاي عندك يتذبذب عادةً بنحو {by}. الكبل أثبت في اللعب.",
-            "Your Wi-Fi usually wavers by about {by}. A cable is steadier for games."
+            "Your Wi-Fi usually fluctuates by about {by}. A cable is steadier for gaming."
         );
     }
     if line::current().is_wireless() {
         return trf!(
             "خطك يتذبذب عادةً بنحو {by}، وهذا طبيعي في هذا النوع من الاتصال.",
-            "Your line usually wavers by about {by}, which is normal for this kind of connection."
+            "Your line usually fluctuates by about {by}, which is normal for this type of connection."
         );
     }
-    trf!("خطك يتذبذب عادةً بنحو {by} حتى وهو سليم، لذلك لا يُحسب هذا عطلًا.", "Your line usually wavers by about {by} even when nothing is wrong, so this does not count as a fault.")
+    trf!("خطك يتذبذب عادةً بنحو {by} حتى وهو سليم، لذلك لا يُحسب هذا عطلًا.", "Your line usually fluctuates by about {by} even when nothing is wrong, so this isn't counted as a fault.")
 }
 
 /// What this PC has to do with a line that is slow now.
 fn own_traffic(usage: &Usage) -> [String; 2] {
     match usage.part {
-        Part::Cause => [trf!("بدأ هذا مع {}.", "It began with {}.", flow(usage)), others().to_owned()],
+        Part::Cause => [trf!("بدأ هذا مع {}.", "It started with {}.", flow(usage)), others().to_owned()],
         Part::None => [
-            tr!("جهازك لا يكاد يستخدم الإنترنت الآن، فقد يكون السبب جهازًا آخر في البيت.", "Your PC hardly uses the internet now, so another device at home may be the reason.").to_owned(),
+            tr!("جهازك لا يكاد يستخدم الإنترنت الآن، فقد يكون السبب جهازًا آخر في البيت.", "Your PC is barely using the internet right now, so another device at home may be the cause.").to_owned(),
             others().to_owned(),
         ],
         Part::Unclear => [
-            trf!("يوجد الآن {}، لكن لا يظهر إن كان هو السبب.", "There is {} now, but whether it is the reason cannot be seen.", flow(usage)),
+            trf!("يوجد الآن {}، لكن لا يظهر إن كان هو السبب.", "There's {} right now, but it's unclear whether that's the cause.", flow(usage)),
             others().to_owned(),
         ],
     }
@@ -416,7 +419,7 @@ fn own_traffic(usage: &Usage) -> [String; 2] {
 fn others() -> &'static str {
     tr!(
         "استهلاك الأجهزة الأخرى لا يظهر هنا.",
-        "What other devices use cannot be seen here."
+        "Usage by other devices isn't visible here."
     )
 }
 
@@ -425,16 +428,16 @@ fn stalls(finding: &FindingView) -> String {
     let longest = finding.stall_ms.map_or(String::new(), |stall| {
         trf!("، وأطولها {}", ", for up to {}", ms(f64::from(stall)))
     });
-    trf!("تتوقف حزم الخادم للحظات{longest}، بينما يرد باقي الإنترنت بلا ضياع.", "The server's packets stop for moments{longest}, while the rest of the internet answers without loss.")
+    trf!("تتوقف حزم الخادم للحظات{longest}، بينما يرد باقي الإنترنت بلا ضياع.", "The server's packets keep stalling{longest}, while the rest of the internet responds without loss.")
 }
 
 /// Which of the two is lost: what this PC sends, or what comes to it.
 fn one_way(direction: Direction) -> String {
     match direction {
         Direction::Upload => {
-            tr!("الضائع هو ما يرسله جهازك، لا ما يصل إليه. وهذا يجعلك ترتد إلى الخلف في اللعبة، لأن الخادم لا يستلم كل حركاتك.", "What your PC sends is lost, not what it receives. That pulls you back in the game, because the server does not get all of your moves.")
+            tr!("الضائع هو ما يرسله جهازك، لا ما يصل إليه. وهذا يجعلك ترتد إلى الخلف في اللعبة، لأن الخادم لا يستلم كل حركاتك.", "Packets are lost on the way out of your PC, not on the way in. This causes rubber banding, because the server misses some of your moves.")
         }
-        Direction::Download => tr!("الضائع هو ما يصل إلى جهازك، لا ما يرسله.", "What your PC receives is lost, not what it sends."),
+        Direction::Download => tr!("الضائع هو ما يصل إلى جهازك، لا ما يرسله.", "Packets are lost on the way in to your PC, not on the way out."),
     }
     .to_owned()
 }
@@ -472,7 +475,7 @@ fn doubt(finding: &FindingView) -> Vec<String> {
         FaultKind::Stall => stalls(finding),
         _ => trf!(
             "تضيع {} من الحزم.",
-            "{} of the packets are lost.",
+            "{} of packets are lost.",
             percent(finding.share_pct)
         ),
     };
@@ -491,18 +494,21 @@ fn restless(finding: &FindingView) -> String {
     let lost = percent(finding.share_pct);
     match (finding.kind, finding.added_ms) {
         (FaultKind::Outage, _) => {
-            trf!("ينقطع الإنترنت ثم يعود بعد ثوانٍ، وتضيع بسبب ذلك {lost} من الحزم.", "The internet drops and comes back after seconds, which loses {lost} of the packets.")
+            trf!(
+                "ينقطع الإنترنت ثم يعود بعد ثوانٍ، وتضيع بسبب ذلك {lost} من الحزم.",
+                "The internet drops and comes back within seconds, losing {lost} of packets."
+            )
         }
         (FaultKind::Loss, _) => {
             trf!(
                 "تأتي المشكلة وتذهب، وتضيع بسببها {lost} من الحزم.",
-                "The problem comes and goes, which loses {lost} of the packets."
+                "The problem comes and goes, losing {lost} of packets."
             )
         }
         (FaultKind::LargeLoss, _) => {
             trf!(
                 "تأتي المشكلة وتذهب، وتضيع بسببها {lost} من الحزم الكبيرة.",
-                "The problem comes and goes, which loses {lost} of the large packets."
+                "The problem comes and goes, losing {lost} of large packets."
             )
         }
         (FaultKind::Stall, _) => trf!(
@@ -513,7 +519,7 @@ fn restless(finding: &FindingView) -> String {
         (_, Some(added)) => {
             trf!(
                 "تأتي المشكلة وتذهب، ويتأخر الرد حينها بنحو {}.",
-                "The problem comes and goes, and replies are then about {} late.",
+                "The problem comes and goes, delaying replies by about {}.",
                 ms(added)
             )
         }
@@ -527,19 +533,19 @@ fn settling(finding: &FindingView) -> Vec<String> {
         match (finding.own_traffic(), known_place(finding)) {
             (Some(usage), _) => trf!(
                 "كان الخط مزدحمًا، والسبب {}.",
-                "The line was busy, and the reason was {}.",
+                "The line was congested by {}.",
                 flow(usage)
             ),
             (None, Some(place)) => trf!("كانت المشكلة {}.", "The problem was {}.", blame(place)),
             (None, None) => trf!(
                 "لم يكن مكان المشكلة مؤكدًا. الأقرب أنها كانت {}.",
-                "Where the problem was is not certain. Most likely it was {}.",
+                "The location was uncertain. The problem was most likely {}.",
                 places(&finding.segments)
             ),
         },
         tr!(
             "ننتظر بضع ثوانٍ قبل أن نقول إن الإنترنت سليم.",
-            "A few more seconds are needed before calling the internet fine."
+            "Waiting a few more seconds to be sure the internet is fine."
         )
         .to_owned(),
     ]
@@ -549,7 +555,7 @@ fn slow(finding: &FindingView) -> String {
     match finding.added_ms {
         Some(added) if added >= 1.0 && comes_and_goes(finding) => trf!(
             "يتأخر {} من الردود بنحو {}.",
-            "{} of the replies are about {} late.",
+            "{} of replies are delayed by about {}.",
             percent(finding.share_pct),
             ms(added)
         ),
@@ -582,24 +588,27 @@ fn note<'a>(
     target: impl Fn(TargetId) -> Option<&'a Target>,
 ) -> String {
     let name = |id: TargetId| {
-        isolate(target(id).map_or(tr!("جهاز على الطريق", "A device on the way"), |t| &t.name))
+        isolate(target(id).map_or(
+            tr!("جهاز على الطريق", "A device along the route"),
+            |t| &t.name,
+        ))
     };
     match note {
         Note::IgnoresPing { target } => {
             let consequence = match fault {
                 None => tr!(
                     " وما بعده سليم، فهذا ليس عطلًا.",
-                    ", and everything behind it is fine, so this is not a fault."
+                    ", but everything beyond it is fine, so this isn't a fault."
                 ),
                 Some(f) if f.segments.len() > 1 => tr!(
                     "، فلا يمكن تحديد المكان أدق من ذلك.",
-                    ", so the place cannot be narrowed down further."
+                    ", so the location can't be narrowed down further."
                 ),
-                Some(_) => tr!("، وهذا وحده ليس عطلًا.", ", which alone is not a fault."),
+                Some(_) => tr!("، وهذا وحده ليس عطلًا.", ", which isn't a fault on its own."),
             };
             trf!(
                 "{} لا يرد على ping{consequence}",
-                "{} does not answer pings{consequence}",
+                "{} doesn't answer pings{consequence}",
                 name(*target)
             )
         }
@@ -609,11 +618,11 @@ fn note<'a>(
                     "، لكن حزمه تصل بانتظام",
                     ", but its packets arrive steadily"
                 ),
-                _ => tr!(" وما بعده سليم", ", and everything behind it is fine"),
+                _ => tr!(" وما بعده سليم", ", but everything beyond it is fine"),
             };
             trf!(
                 "{} يتأخر في الرد على ping أو يتجاهل بعض الطلبات{excuse}، فهذا ليس عطلًا.",
-                "{} answers pings late or ignores some{excuse}, so this is not a fault.",
+                "{} answers pings late or ignores some{excuse}, so this isn't a fault.",
                 name(*id)
             )
         }
@@ -627,7 +636,7 @@ fn note<'a>(
         Note::TooFewToJudge { lost } => {
             trf!(
                 "ضاعت {} فقط، وهذا لا يكفي للحكم.",
-                "Only {} lost, which is not enough for a verdict.",
+                "Only {} lost, which isn't enough to judge.",
                 packets(*lost)
             )
         }
@@ -652,22 +661,22 @@ pub fn was_here() -> &'static str {
     tr!("كان العطل هنا", "The fault was here")
 }
 pub fn may_have_been_here() -> &'static str {
-    tr!("ربما كان هنا", "Maybe it was here")
+    tr!("ربما كان هنا", "Possibly here")
 }
 pub fn behind() -> &'static str {
-    tr!("خلف العطل", "Behind the fault")
+    tr!("خلف العطل", "Beyond the fault")
 }
 pub fn ignores_ping() -> &'static str {
-    tr!("لا يرد على ping", "Does not answer pings")
+    tr!("لا يرد على ping", "Doesn't answer pings")
 }
 pub fn stand_in() -> &'static str {
     tr!(
         "الزمن لأقرب جهاز قبله",
-        "Time to the nearest device before it"
+        "Latency to the nearest device before it"
     )
 }
 pub fn names_fail() -> &'static str {
-    tr!("الـDNS لا يرد", "DNS does not answer")
+    tr!("الـDNS لا يرد", "DNS isn't responding")
 }
 
 /// Why nothing is known about the way to the game server.
@@ -686,13 +695,13 @@ pub fn not_measured(listening: Listening) -> &'static str {
 /// What is wrong with a link, in a word or two.
 pub fn damage(finding: &FindingView, certain: bool) -> &'static str {
     match finding.kind {
-        _ if !certain => tr!("ربما هنا", "Maybe here"),
+        _ if !certain => tr!("ربما هنا", "Possibly here"),
         FaultKind::Outage if finding.restless => tr!("يتقطع", "Dropping"),
-        FaultKind::Outage => tr!("مقطوع", "Cut"),
-        FaultKind::Delay if finding.own_traffic().is_some() => tr!("مزدحم", "Busy"),
+        FaultKind::Outage => tr!("مقطوع", "Down"),
+        FaultKind::Delay if finding.own_traffic().is_some() => tr!("مزدحم", "Congested"),
         FaultKind::Delay if comes_and_goes(finding) => tr!("بطيء أحيانًا", "Slow at times"),
         FaultKind::Delay => tr!("بطيء", "Slow"),
-        FaultKind::Stall => tr!("تتوقف حزمه", "Its packets stop"),
+        FaultKind::Stall => tr!("تتوقف حزمه", "Packets stalling"),
         FaultKind::Loss | FaultKind::LargeLoss | FaultKind::Dns => tr!("تضيع حزم", "Packets lost"),
     }
 }
@@ -753,19 +762,19 @@ fn amount(value: f64) -> String {
 // ---- the small window during play --------------------------------------------------------------
 
 pub fn noted() -> &'static str {
-    tr!("سُجّلت اللحظة", "Moment noted")
+    tr!("سُجّلت اللحظة", "Moment saved")
 }
 pub fn this_pc() -> &'static str {
     tr!("جهازك", "Your PC")
 }
 pub fn blocked() -> &'static str {
-    tr!("القياس محجوب", "Measuring is blocked")
+    tr!("القياس محجوب", "Monitoring is blocked")
 }
 pub fn unclear() -> &'static str {
-    tr!("غير مؤكد", "Not certain")
+    tr!("غير مؤكد", "Uncertain")
 }
 pub fn just_over() -> &'static str {
-    tr!("زالت للتو", "Just gone")
+    tr!("زالت للتو", "Just cleared")
 }
 
 /// A place in as few words as possible.
@@ -796,18 +805,18 @@ pub fn perhaps(segment: Segment) -> String {
 
 pub fn extent_in_short(finding: &FindingView, at: i64) -> Option<String> {
     Some(match finding.kind {
-        FaultKind::Dns => tr!("لا يرد", "no answer").to_owned(),
+        FaultKind::Dns => tr!("لا يرد", "no response").to_owned(),
         FaultKind::Outage if finding.restless => tr!("يتقطع", "dropping").to_owned(),
         FaultKind::Outage => match (at - finding.since).max(0) / 1000 {
-            seconds @ ..90 => trf!("مقطوع منذ {seconds} ث", "cut for {seconds} s"),
-            seconds => trf!("مقطوع منذ {} د", "cut for {} min", seconds / 60),
+            seconds @ ..90 => trf!("مقطوع منذ {seconds} ث", "down for {seconds} s"),
+            seconds => trf!("مقطوع منذ {} د", "down for {} min", seconds / 60),
         },
         FaultKind::Delay => {
             let Quantity { amount, unit } = extent(finding)?;
             // The sign would otherwise change sides.
             format!("\u{2066}{amount} {unit}\u{2069}")
         }
-        FaultKind::Stall => trf!("توقف {}", "stopped {}", ms(path::size(finding)?)),
+        FaultKind::Stall => trf!("توقف {}", "stalled {}", ms(path::size(finding)?)),
         FaultKind::Loss | FaultKind::LargeLoss => {
             trf!("ضياع {}", "loss {}", percent(path::size(finding)?))
         }
@@ -832,18 +841,18 @@ pub fn strain(load: &Load) -> String {
     if load.stood_still() {
         return tr!("تجمّد لحظة", "froze for a moment").to_owned();
     }
-    trf!("المعالج {}", "processor {}", percent(load.cpu_pct.round()))
+    trf!("المعالج {}", "CPU {}", percent(load.cpu_pct.round()))
 }
 
 /// The reason for a moment of lag.
 pub fn suspect(verdict: &Explanation) -> String {
     let suspect = match (&verdict.cause, verdict.level) {
-        (Cause::Nothing, _) => return tr!("القياسات سليمة", "Measurements are fine").to_owned(),
-        (Cause::Unknown, _) => return tr!("القياسات لا تكفي", "Too few measurements").to_owned(),
+        (Cause::Nothing, _) => return tr!("القياسات سليمة", "Measurements look normal").to_owned(),
+        (Cause::Unknown, _) => return tr!("القياسات لا تكفي", "Not enough data").to_owned(),
         (Cause::Line { segments, .. }, level) => match (&segments[..], level) {
             ([place], Level::Medium | Level::High) => word(*place).to_owned(),
             ([place], _) => return perhaps(*place),
-            _ => return tr!("السبب غير مؤكد", "Reason not certain").to_owned(),
+            _ => return tr!("السبب غير مؤكد", "Cause uncertain").to_owned(),
         },
         (Cause::OwnTraffic, _) => match &verdict.facts.usage {
             Some(usage) => own_use(usage),
@@ -861,28 +870,28 @@ pub fn scenario(scenario: Scenario) -> &'static str {
     match scenario {
         Scenario::CableWeak if !cable => tr!("خط ضعيف", "Weak line"),
         Scenario::CableFlaps if !cable => tr!("خط يتقطع", "Dropping line"),
-        Scenario::CableCut if !cable => tr!("خط مقطوع", "Cut line"),
-        Scenario::Fine => tr!("الإنترنت سليم", "The internet is fine"),
+        Scenario::CableCut if !cable => tr!("خط مقطوع", "Line down"),
+        Scenario::Fine => tr!("الإنترنت سليم", "Healthy internet"),
         Scenario::RouterLoss => tr!("ضعف قبل الراوتر", "Weak link before the router"),
         Scenario::CableWeak => tr!("كبل ضعيف", "Weak cable"),
-        Scenario::UploadLoss => tr!("ضياع في الرفع", "Upload loss"),
-        Scenario::CableBusy => tr!("ضغط على الخط", "Busy line"),
+        Scenario::UploadLoss => tr!("ضياع في الرفع", "Upload packet loss"),
+        Scenario::CableBusy => tr!("ضغط على الخط", "Congested line"),
         Scenario::OwnDownload => tr!("تنزيل من جهازك", "Download on your PC"),
         Scenario::CableFlaps => tr!("كبل مرتخٍ", "Loose cable"),
         Scenario::CableCut => tr!("كبل مقطوع", "Cut cable"),
         Scenario::ProviderSlow => tr!("بطء عند المزوّد", "Slow provider"),
         Scenario::ProviderCut => tr!("انقطاع عند المزوّد", "Provider outage"),
         Scenario::GameSlow => tr!("بطء خادم اللعبة", "Slow game server"),
-        Scenario::ServerStalls => tr!("توقف خادم اللعبة", "Game server stops"),
-        Scenario::BusyPc => tr!("معالج ممتلئ", "Busy processor"),
+        Scenario::ServerStalls => tr!("توقف خادم اللعبة", "Game server stalls"),
+        Scenario::BusyPc => tr!("معالج ممتلئ", "CPU overloaded"),
         Scenario::Unplugged => tr!("كبل الجهاز مفصول", "PC unplugged"),
         Scenario::NamesFail => tr!("تعطّل الـDNS", "DNS failure"),
         Scenario::PingsBlocked => tr!("طلبات ping محجوبة", "Pings blocked"),
-        Scenario::SilentDevice => tr!("جهاز لا يرد على ping", "A device ignores pings"),
-        Scenario::UnclearPlace => tr!("عطل ومكانه غير واضح", "A fault with an unclear place"),
+        Scenario::SilentDevice => tr!("جهاز لا يرد على ping", "Device ignores pings"),
+        Scenario::UnclearPlace => tr!("عطل ومكانه غير واضح", "Fault with an unclear location"),
         Scenario::WeakEvidence => tr!("دليل ضعيف", "Weak evidence"),
         Scenario::Sleep => tr!("سكون الجهاز", "PC asleep"),
-        Scenario::FirstRun => tr!("أول تشغيل", "First start"),
+        Scenario::FirstRun => tr!("أول تشغيل", "First launch"),
     }
 }
 
@@ -890,51 +899,51 @@ pub fn scenario(scenario: Scenario) -> &'static str {
 pub fn pretends(scenario: Scenario) -> String {
     let lost = percent(40.0);
     match scenario {
-        Scenario::Fine => tr!("كل الوصلات سليمة.", "Every link is fine."),
+        Scenario::Fine => tr!("كل الوصلات سليمة.", "Every link is healthy."),
         Scenario::RouterLoss => {
-            return trf!("يضيع نحو {lost} من الحزم بين جهازك والراوتر.", "About {lost} of the packets are lost between your PC and the router.");
+            return trf!("يضيع نحو {lost} من الحزم بين جهازك والراوتر.", "About {lost} of packets are lost between your PC and the router.");
         }
         Scenario::CableWeak => {
-            return trf!("يضيع نحو {lost} من الحزم بين الراوتر وجهاز المزوّد.", "About {lost} of the packets are lost between the router and the provider's device.");
+            return trf!("يضيع نحو {lost} من الحزم بين الراوتر وجهاز المزوّد.", "About {lost} of packets are lost between the router and the provider gateway.");
         }
         Scenario::UploadLoss => {
             let lost = percent(30.0);
-            return trf!("يضيع نحو {lost} مما يرسله جهازك بعد الراوتر، ويصل كل ما يُرسَل إليه.", "About {lost} of what your PC sends is lost behind the router, and everything sent to it arrives.");
+            return trf!("يضيع نحو {lost} مما يرسله جهازك بعد الراوتر، ويصل كل ما يُرسَل إليه.", "About {lost} of what your PC sends is lost beyond the router, while everything sent to it arrives.");
         }
         Scenario::CableBusy => {
             let late = ms(90.0);
             return trf!(
-                "يتأخر كل رد نحو {late} بعد الراوتر، كأن جهازًا آخر في البيت ينزّل ملفات.", "Every reply is about {late} late behind the router, as if another device at home were downloading."
+                "يتأخر كل رد نحو {late} بعد الراوتر، كأن جهازًا آخر في البيت ينزّل ملفات.", "Every reply is delayed by about {late} beyond the router, as if another device at home were downloading."
             );
         }
         Scenario::OwnDownload => {
             return trf!(
-                "يتأخر كل رد نحو {} بعد الراوتر، بينما ينزّل {} ملفات على جهازك.", "Every reply is about {} late behind the router, while {} downloads files on your PC.",
+                "يتأخر كل رد نحو {} بعد الراوتر، بينما ينزّل {} ملفات على جهازك.", "Every reply is delayed by about {} beyond the router, while {} downloads files on your PC.",
                 ms(90.0),
                 isolate("steam.exe")
             );
         }
-        Scenario::CableFlaps => tr!("ينقطع الخط بين الراوتر وجهاز المزوّد نحو 3 ثوانٍ، كل 9 ثوانٍ.", "The line between the router and the provider's device drops for about 3 seconds, every 9 seconds."),
-        Scenario::CableCut => tr!("لا يمر شيء بين الراوتر وجهاز المزوّد.", "Nothing gets through between the router and the provider's device."),
+        Scenario::CableFlaps => tr!("ينقطع الخط بين الراوتر وجهاز المزوّد نحو 3 ثوانٍ، كل 9 ثوانٍ.", "The line between the router and the provider gateway drops for about 3 seconds, every 9 seconds."),
+        Scenario::CableCut => tr!("لا يمر شيء بين الراوتر وجهاز المزوّد.", "Nothing gets through between the router and the provider gateway."),
         Scenario::ProviderSlow => {
-            return trf!("يتأخر كل رد نحو {} بعد جهاز المزوّد.", "Every reply is about {} late behind the provider's device.", ms(120.0));
+            return trf!("يتأخر كل رد نحو {} بعد جهاز المزوّد.", "Every reply is delayed by about {} beyond the provider gateway.", ms(120.0));
         }
-        Scenario::ProviderCut => tr!("لا يمر شيء بعد جهاز المزوّد.", "Nothing gets through behind the provider's device."),
+        Scenario::ProviderCut => tr!("لا يمر شيء بعد جهاز المزوّد.", "Nothing gets through beyond the provider gateway."),
         Scenario::GameSlow => {
-            return trf!("يتأخر خادم اللعبة وحده نحو {}.", "Only the game server is about {} late.", ms(110.0));
+            return trf!("يتأخر خادم اللعبة وحده نحو {}.", "Only the game server is delayed, by about {}.", ms(110.0));
         }
-        Scenario::ServerStalls => tr!("تتوقف حزم خادم اللعبة نصف ثانية كل ثانيتين، وباقي الإنترنت سليم.", "The game server's packets stop for half a second every two seconds, and the rest of the internet is fine."),
-        Scenario::BusyPc => tr!("الشبكة سليمة، لكن المعالج ممتلئ ولا يترك وقتًا للعبة.", "The network is fine, but the processor is full and leaves no time for the game."),
+        Scenario::ServerStalls => tr!("تتوقف حزم خادم اللعبة نصف ثانية كل ثانيتين، وباقي الإنترنت سليم.", "The game server's packets stall for half a second every two seconds, while the rest of the internet is fine."),
+        Scenario::BusyPc => tr!("الشبكة سليمة، لكن المعالج ممتلئ ولا يترك وقتًا للعبة.", "The network is fine, but the CPU is maxed out and leaves no time for the game."),
         Scenario::Unplugged => tr!("كبل الشبكة مفصول من جهازك.", "The network cable is unplugged from your PC."),
-        Scenario::NamesFail => tr!("الخط سليم، لكن خادم الأسماء لا يرد.", "The line is fine, but the name server does not answer."),
-        Scenario::PingsBlocked => tr!("طلبات ping محجوبة، وكل ما عداها يعمل.", "Pings are blocked, and everything else works."),
-        Scenario::SilentDevice => tr!("جهاز المزوّد يمرّر الحزم ولا يرد على ping.", "The provider's device passes packets on but does not answer pings."),
+        Scenario::NamesFail => tr!("الخط سليم، لكن خادم الأسماء لا يرد.", "The line is fine, but the DNS server isn't responding."),
+        Scenario::PingsBlocked => tr!("طلبات ping محجوبة، وكل ما عداها يعمل.", "Pings are blocked, but everything else works."),
+        Scenario::SilentDevice => tr!("جهاز المزوّد يمرّر الحزم ولا يرد على ping.", "The provider gateway forwards packets but doesn't answer pings."),
         Scenario::UnclearPlace => {
-            return trf!("يضيع نحو {lost} من الحزم بعد الراوتر، وجهاز المزوّد لا يرد على ping.", "About {lost} of the packets are lost behind the router, and the provider's device does not answer pings.");
+            return trf!("يضيع نحو {lost} من الحزم بعد الراوتر، وجهاز المزوّد لا يرد على ping.", "About {lost} of packets are lost beyond the router, and the provider gateway doesn't answer pings.");
         }
-        Scenario::WeakEvidence => tr!("تضيع حزمة من كل 14 بعد جهاز المزوّد، وهذا قليل على حكم سريع.", "One packet in 14 is lost behind the provider's device, which is little for a quick verdict."),
-        Scenario::Sleep => tr!("الجهاز نائم لثوانٍ. الفترة تُسجَّل بلا بيانات، لا انقطاعًا.", "The PC sleeps for some seconds. This is recorded as time without data, not as an outage."),
-        Scenario::FirstRun => tr!("البرنامج يعمل لأول مرة ولا يعرف المسار بعد.", "The app starts for the first time and does not know the route yet."),
+        Scenario::WeakEvidence => tr!("تضيع حزمة من كل 14 بعد جهاز المزوّد، وهذا قليل على حكم سريع.", "One packet in 14 is lost beyond the provider gateway, which is too little for a quick verdict."),
+        Scenario::Sleep => tr!("الجهاز نائم لثوانٍ. الفترة تُسجَّل بلا بيانات، لا انقطاعًا.", "The PC sleeps for a few seconds. This is recorded as missing data, not as an outage."),
+        Scenario::FirstRun => tr!("البرنامج يعمل لأول مرة ولا يعرف المسار بعد.", "The app is launched for the first time and doesn't know the route yet."),
     }
     .to_owned()
 }
@@ -973,13 +982,13 @@ fn fault(incident: &Incident) -> String {
         FaultKind::Stall => match incident.stall_ms {
             Some(stall) => trf!(
                 "توقف الحزم حتى {}",
-                "Packets stopped for up to {}",
+                "Packets stalled for up to {}",
                 ms(f64::from(stall))
             ),
-            None => tr!("توقف الحزم للحظات", "Packets stopped for moments").to_owned(),
+            None => tr!("توقف الحزم للحظات", "Packets stalled briefly").to_owned(),
         },
         FaultKind::Dns => {
-            return tr!("أسماء المواقع لا تُفتح (DNS)", "Names were not found (DNS)").to_owned()
+            return tr!("أسماء المواقع لا تُفتح (DNS)", "DNS lookups failed").to_owned()
         }
     };
     match (&incident.segments[..], incident.level) {
@@ -996,7 +1005,7 @@ fn with_place(what: &str, segments: &[Segment], level: Level) -> String {
         ([place], Level::Medium | Level::High) => trf!("{what}، {}", "{what}, {}", blame(*place)),
         (all, _) => trf!(
             "{what}، والمكان غير مؤكد. الأقرب {}",
-            "{what}, but where is not certain. Most likely {}",
+            "{what}, location uncertain. Most likely {}",
             places(all)
         ),
     }
@@ -1010,11 +1019,11 @@ pub fn aftermath(incident: &Incident) -> Vec<String> {
         match usage.part {
             Part::Cause => {}
             Part::Unclear => details.push(trf!(
-                "كان هناك {}، ولا يظهر إن كان هو السبب.", "There was {}, and whether it was the reason cannot be seen.",
+                "كان هناك {}، ولا يظهر إن كان هو السبب.", "There was {}, but it's unclear whether that was the cause.",
                 flow(usage)
             )),
             Part::None => details.push(
-                tr!("لم يكن جهازك يستخدم الإنترنت تقريبًا، فقد يكون السبب جهازًا آخر في البيت.", "Your PC hardly used the internet, so another device at home may be the reason.").to_owned(),
+                tr!("لم يكن جهازك يستخدم الإنترنت تقريبًا، فقد يكون السبب جهازًا آخر في البيت.", "Your PC was barely using the internet, so another device at home may be the cause.").to_owned(),
             ),
         }
         details.push(others().to_owned());
@@ -1026,23 +1035,23 @@ pub fn aftermath(incident: &Incident) -> Vec<String> {
     let hint = match (incident.hint, &incident.segments[..]) {
         (Some(Hint::Wifi), _) => tr!(
             "كان جهازك على الواي فاي، وقد تكون الإشارة هي السبب.",
-            "Your PC was on Wi-Fi, and the signal may be the reason."
+            "Your PC was on Wi-Fi, and the signal may be the cause."
         ),
         (Some(Hint::Cut), [PcRouter]) => tr!(
             "الأقرب أن كبل جهازك انفصل، أو أن الراوتر انطفأ.",
-            "Most likely the cable of your PC was unplugged, or the router was off."
+            "Most likely your PC's cable was unplugged or the router was off."
         ),
         (Some(Hint::Cut), [RouterProvider | MiddleProvider]) => {
-            tr!("قد يكون الكبل انفصل، أو انطفأ الراوتر الوسيط أو جهاز المزوّد.", "The cable may have been unplugged, or the middle router or the provider's device may have been off.")
+            tr!("قد يكون الكبل انفصل، أو انطفأ الراوتر الوسيط أو جهاز المزوّد.", "The cable may have been unplugged, or the middle router or the provider gateway may have been off.")
         }
         (Some(Hint::WeakLink), segments) if !matches!(segments, [Provider | Game]) => {
-            tr!("ضاعت الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه كبلًا أو طرف كبل ضعيفًا.", "Packets were lost without longer reply times. This looks like a weak cable or connector.")
+            tr!("ضاعت الحزم دون أن يزيد زمن الاستجابة، وهذا يشبه كبلًا أو طرف كبل ضعيفًا.", "Packets were lost without higher latency. This looks like a weak cable or connector.")
         }
         (Some(Hint::Congestion), [Provider]) => {
-            tr!("زاد زمن الاستجابة، وهذا يشبه ازدحامًا عند المزوّد أو تنزيلًا كبيرًا في البيت.", "Reply times got longer. This looks like congestion at the provider or a large download at home.")
+            tr!("زاد زمن الاستجابة، وهذا يشبه ازدحامًا عند المزوّد أو تنزيلًا كبيرًا في البيت.", "Latency went up. This looks like congestion at the provider or a large download at home.")
         }
         (Some(Hint::Congestion), segments) if segments != [Game] => {
-            tr!("زاد زمن الاستجابة، وهذا يشبه ضغطًا على الخط من تنزيل أو من أجهزة أخرى في البيت.", "Reply times got longer. This looks like a line that is busy with a download or with other devices at home.")
+            tr!("زاد زمن الاستجابة، وهذا يشبه ضغطًا على الخط من تنزيل أو من أجهزة أخرى في البيت.", "Latency went up. This looks like congestion from a download or other devices at home.")
         }
         _ => return details,
     };
@@ -1066,11 +1075,11 @@ pub fn gap(reason: GapReason) -> &'static str {
         ),
         GapReason::Paused => tr!(
             "لا توجد بيانات: الجهاز كان متوقفًا",
-            "No data: the PC stood still"
+            "No data: the PC was suspended"
         ),
         GapReason::ClockChange => tr!(
             "لا توجد بيانات: تغيّر وقت الجهاز",
-            "No data: the clock of the PC was changed"
+            "No data: the PC's clock was changed"
         ),
     }
 }
@@ -1080,7 +1089,7 @@ pub fn gap(reason: GapReason) -> &'static str {
 pub fn not_yet() -> &'static str {
     tr!(
         "لم يكن البرنامج قد بدأ التسجيل",
-        "The app had not started recording yet"
+        "Recording hadn't started yet"
     )
 }
 pub fn no_data() -> &'static str {
@@ -1089,7 +1098,7 @@ pub fn no_data() -> &'static str {
 pub fn blocked_then() -> &'static str {
     tr!(
         "كان القياس محجوبًا، وهذا ليس انقطاعًا",
-        "Measuring was blocked, which is not an outage"
+        "Monitoring was blocked, which isn't an outage"
     )
 }
 pub fn was_fine() -> &'static str {
@@ -1101,7 +1110,7 @@ pub fn no_clear_fault() -> &'static str {
 pub fn not_counted() -> &'static str {
     tr!(
         "هذه الفترة لا تُحسب عطلًا.",
-        "This time does not count as a fault."
+        "This period isn't counted as a fault."
     )
 }
 
@@ -1154,14 +1163,14 @@ impl Lost<'_> {
 /// Begins a sentence about a time without a fault.
 fn with_ping(median_ms: Option<f64>) -> String {
     median_ms.map_or(String::new(), |median| {
-        trf!("زمن الاستجابة {}، و", "Reply time {}. ", ms(median))
+        trf!("زمن الاستجابة {}، و", "Latency {}. ", ms(median))
     })
 }
 
 pub fn none_lost(median_ms: Option<f64>) -> String {
     trf!(
         "{}لم تضع أي حزمة إلى الإنترنت.",
-        "{}No packet to the internet was lost.",
+        "{}No packets to the internet were lost.",
         with_ping(median_ms)
     )
 }
@@ -1179,7 +1188,7 @@ pub fn a_few_lost(median_ms: Option<f64>, lost: &Lost) -> String {
     let begin = with_ping(median_ms);
     trf!(
         "{begin}{}، وهذا لا يكفي للحكم.",
-        "{begin}{}, which is not enough for a verdict.",
+        "{begin}{}, which isn't enough to judge.",
         lost_to(lost)
     )
 }
@@ -1189,7 +1198,7 @@ pub fn one_server_lost(median_ms: Option<f64>, lost: &Lost) -> String {
     let begin = with_ping(median_ms);
     trf!(
         "{begin}{} وحده، فالسبب عنده لا في خطك.",
-        "{begin}{} alone, so the reason is there and not in your line.",
+        "{begin}{} only, so the cause is there and not on your line.",
         lost_to(lost)
     )
 }
@@ -1209,7 +1218,7 @@ pub fn pc_then(load: &Load) -> String {
     });
     trf!(
         "المعالج {}، والتنزيل {}، والرفع {}{program}.",
-        "Processor {}, download {}, upload {}{program}.",
+        "CPU {}, download {}, upload {}{program}.",
         percent(load.cpu_pct.round()),
         rate(load.down_kbps),
         rate(load.up_kbps)
@@ -1221,24 +1230,20 @@ pub fn pc_then(load: &Load) -> String {
 /// The most likely reason for a moment at which the user felt lag, in one line.
 pub fn moment(moment: &Moment) -> String {
     let Some(verdict) = &moment.verdict else {
-        return tr!(
-            "لحظة تأخّر، ولم تُحلَّل بعد",
-            "A moment of lag, not analyzed yet"
-        )
-        .to_owned();
+        return tr!("لحظة تأخّر، ولم تُحلَّل بعد", "Lag, not analyzed yet").to_owned();
     };
     match &verdict.cause {
         Cause::Line { segments, .. } => match (&segments[..], verdict.level) {
             ([place], Level::Medium | Level::High) => {
                 trf!(
                     "لحظة تأخّر، والمشكلة {}",
-                    "A moment of lag, and the problem was {}",
+                    "Lag, and the problem was {}",
                     blame(*place)
                 )
             }
             (all, _) => trf!(
                 "لحظة تأخّر، والسبب غير مؤكد. الأقرب {}",
-                "A moment of lag, but the reason is not certain. Most likely {}",
+                "Lag, cause uncertain. Most likely {}",
                 places(all)
             ),
         },
@@ -1249,24 +1254,20 @@ pub fn moment(moment: &Moment) -> String {
             });
             trf!(
                 "لحظة تأخّر، والأرجح أنها من {what} على جهازك",
-                "A moment of lag, most likely from {what} on your PC"
+                "Lag, most likely from {what} on your PC"
             )
         }
         Cause::Pc => tr!(
             "لحظة تأخّر، والأرجح أن السبب جهازك نفسه",
-            "A moment of lag, most likely because of your PC itself"
+            "Lag, most likely caused by your PC itself"
         )
         .to_owned(),
         Cause::Nothing => tr!(
             "لحظة تأخّر، والقياسات كانت سليمة",
-            "A moment of lag, but the measurements were fine"
+            "Lag, but measurements looked normal"
         )
         .to_owned(),
-        Cause::Unknown => tr!(
-            "لحظة تأخّر بلا قياسات كافية",
-            "A moment of lag without enough measurements"
-        )
-        .to_owned(),
+        Cause::Unknown => tr!("لحظة تأخّر بلا قياسات كافية", "Lag, without enough data").to_owned(),
     }
 }
 
@@ -1291,10 +1292,10 @@ pub fn facts(verdict: &Explanation) -> Vec<String> {
     if verdict.cause == Cause::Nothing {
         lines.push(match facts.receive_gap_ms {
             Some(..SHORT_GAP_MS) => {
-                tr!("فالأرجح أن السبب داخل الخادم أو في اللعبة نفسها، لا في خطك.", "So the reason is most likely inside the server or the game itself, not in your line.")
+                tr!("فالأرجح أن السبب داخل الخادم أو في اللعبة نفسها، لا في خطك.", "So the cause is most likely the server or the game itself, not your line.")
             }
-            Some(_) => tr!("وهذا أقصر من أن نحكم على سببه.", "This is too short to judge its reason."),
-            None => tr!("قد يكون السبب من خادم اللعبة أو من اللعبة نفسها. والانقطاع الأقصر من ربع ثانية قد يقع بين طلبين فلا يظهر.", "The reason may be the game server or the game itself. An outage shorter than a quarter of a second can fall between two pings and stay unseen."),
+            Some(_) => tr!("وهذا أقصر من أن نحكم على سببه.", "This is too short to tell the cause."),
+            None => tr!("قد يكون السبب من خادم اللعبة أو من اللعبة نفسها. والانقطاع الأقصر من ربع ثانية قد يقع بين طلبين فلا يظهر.", "The cause may be the game server or the game itself. An outage shorter than a quarter of a second can fall between two pings and go unnoticed."),
         }.to_owned());
     }
     lines
@@ -1310,7 +1311,7 @@ fn game_packets(facts: &Facts) -> Option<String> {
     Some(if send >= moment::HANG_MS {
         trf!(
             "توقفت اللعبة نفسها عن الإرسال نحو {}، كأنها تجمّدت.",
-            "The game itself stopped sending for about {}, as if it froze.",
+            "The game itself stopped sending for about {}, as if it had frozen.",
             long(send)
         )
     } else if receive >= SHORT_GAP_MS {
@@ -1322,7 +1323,7 @@ fn game_packets(facts: &Facts) -> Option<String> {
     } else {
         tr!(
             "وصلت حزم الخادم وخرجت حزم اللعبة بانتظام.",
-            "The server's packets arrived and the game's packets left steadily."
+            "Packets flowed steadily in both directions."
         )
         .to_owned()
     })
@@ -1332,11 +1333,11 @@ fn pings(facts: &Facts) -> Option<String> {
     let (sent, lost) = (facts.sent, facts.lost);
     match (lost, facts.lost_in_row) {
         _ if sent == 0 => None,
-        (0, _) => Some(tr!("لم يضع أي طلب.", "No ping was lost.").to_owned()),
+        (0, _) => Some(tr!("لم يضع أي طلب.", "No pings were lost.").to_owned()),
         (1, _) => Some(tr!("ضاع طلب واحد فقط.", "Only one ping was lost.").to_owned()),
         (_, 0 | 1) => Some(trf!(
             "ضاع {lost} من {sent} طلبًا، متفرقة.",
-            "{lost} of {sent} pings were lost, apart from each other."
+            "{lost} of {sent} pings were lost, none back to back."
         )),
         (_, row) if row == lost => Some(trf!(
             "ضاع {lost} من {sent} طلبًا، متتالية.",
@@ -1354,12 +1355,12 @@ fn reply_times(facts: &Facts) -> Option<String> {
     Some(match worst - usual {
         ..20.0 => trf!(
             "بقي زمن الاستجابة قريبًا من المعتاد، {}.",
-            "The reply time stayed close to the usual {}.",
+            "Latency stayed close to the usual {}.",
             ms(usual)
         ),
         _ => trf!(
             "وصل زمن الاستجابة إلى {}، والمعتاد {}.",
-            "The reply time reached {}, and {} is usual.",
+            "Latency reached {}, compared with the usual {}.",
             ms(worst),
             ms(usual)
         ),
@@ -1370,7 +1371,7 @@ fn processors(load: &Load) -> Option<String> {
     let culprit = load.culprit().map_or(String::new(), |name| {
         trf!(
             "، وأكثر ما يشغله غير اللعبة {}",
-            ", mostly by {} apart from the game",
+            ", mostly because of {}, not counting the game",
             isolate(name)
         )
     });
@@ -1385,7 +1386,7 @@ fn processors(load: &Load) -> Option<String> {
     (load.cpu_pct >= 90.0).then(|| {
         trf!(
             "كان المعالج مشغولًا بنسبة {busy}{culprit}.",
-            "The processor was {busy} busy{culprit}."
+            "The CPU was at {busy}{culprit}."
         )
     })
 }
@@ -1406,7 +1407,7 @@ pub fn felt(verdict: Option<&Explanation>) -> String {
                 (Some(gap), ..) if gap >= FELT_MS => {
                     trf!(
                         "توقف الحزم حتى {}",
-                        "Packets stopped for up to {}",
+                        "Packets stalled for up to {}",
                         ms(f64::from(gap))
                     )
                 }
@@ -1417,13 +1418,13 @@ pub fn felt(verdict: Option<&Explanation>) -> String {
                     packets(facts.lost_in_row)
                 ),
                 (_, _, Some((worst, _)), _) => {
-                    trf!("زمن استجابة وصل إلى {}", "Reply time reached {}", ms(worst))
+                    trf!("زمن استجابة وصل إلى {}", "Latency reached {}", ms(worst))
                 }
-                (.., FaultKind::Delay) => tr!("بطء للحظة", "Slow for a moment").to_owned(),
+                (.., FaultKind::Delay) => tr!("بطء للحظة", "Briefly slow").to_owned(),
                 (.., FaultKind::Stall) => {
-                    tr!("توقف الحزم للحظة", "Packets stopped for a moment").to_owned()
+                    tr!("توقف الحزم للحظة", "Packets stalled briefly").to_owned()
                 }
-                _ => tr!("ضياع حزم للحظة", "Packets lost for a moment").to_owned(),
+                _ => tr!("ضياع حزم للحظة", "Brief packet loss").to_owned(),
             };
             with_place(&what, segments, verdict.level)
         }
@@ -1434,35 +1435,35 @@ pub fn felt(verdict: Option<&Explanation>) -> String {
             );
             trf!(
                 "الخط مزدحم، والأرجح أن السبب {use_of_line}",
-                "The line was busy, most likely because of {use_of_line}"
+                "The line was congested, most likely by {use_of_line}"
             )
         }
         Cause::Pc => tr!(
             "الأرجح أن السبب جهازك نفسه",
-            "Most likely because of your PC itself"
+            "Most likely caused by your PC itself"
         )
         .to_owned(),
-        Cause::Nothing => tr!("القياسات كانت سليمة", "The measurements were fine").to_owned(),
-        Cause::Unknown => tr!("لا قياسات كافية", "Too few measurements").to_owned(),
+        Cause::Nothing => tr!("القياسات كانت سليمة", "Measurements looked normal").to_owned(),
+        Cause::Unknown => tr!("لا قياسات كافية", "Not enough data").to_owned(),
     }
 }
 
 /// The one sentence about a match. `name` gives a device the name that the user knows it by.
 pub fn conclusion(total: u32, outcome: &Outcome, name: impl Fn(Role) -> String) -> String {
     let lags = match total {
-        1 => tr!("لحظة تأخّر واحدة", "1 moment of lag").to_owned(),
-        2 => tr!("لحظتا تأخّر", "2 moments of lag").to_owned(),
+        1 => tr!("لحظة تأخّر واحدة", "1 lag moment").to_owned(),
+        2 => tr!("لحظتا تأخّر", "2 lag moments").to_owned(),
         _ => format!(
             "{total} {}",
             counted(
                 total,
-                tr!("لحظات تأخّر", "moments of lag"),
-                tr!("لحظة تأخّر", "moment of lag")
+                tr!("لحظات تأخّر", "lag moments"),
+                tr!("لحظة تأخّر", "lag moment")
             )
         ),
     };
     match outcome {
-        Outcome::Quiet => tr!("لا لحظات تأخّر", "No moments of lag").to_owned(),
+        Outcome::Quiet => tr!("لا لحظات تأخّر", "No lag moments").to_owned(),
         Outcome::Unexplained { measured: true } => {
             let there = match total {
                 1 => tr!("فيها", "for it"),
@@ -1471,18 +1472,18 @@ pub fn conclusion(total: u32, outcome: &Outcome, name: impl Fn(Role) -> String) 
             };
             trf!(
                 "{lags}، والقياسات كانت سليمة {there}",
-                "{lags}, but the measurements were fine {there}"
+                "{lags}, but measurements looked normal {there}"
             )
         }
         Outcome::Unexplained { measured: false } => trf!(
             "{lags}، ولا قياسات كافية لمعرفة السبب",
-            "{lags}, without enough measurements to know why"
+            "{lags}, without enough data to tell why"
         ),
         Outcome::Single(culprits, Level::Low) => {
             let maybe: Vec<String> = culprits.iter().map(|c| origin(*c, &name)).collect();
             trf!(
                 "{lags}، ومكانها غير مؤكد. الأقرب {}",
-                "{lags}, but where is not certain. Most likely {}",
+                "{lags}, location uncertain. Most likely {}",
                 maybe.join(tr!("، أو ", ", or "))
             )
         }
@@ -1545,11 +1546,11 @@ pub fn conclusion(total: u32, outcome: &Outcome, name: impl Fn(Role) -> String) 
         Outcome::Various(_) => trf!("{lags} من أماكن مختلفة", "{lags} in different places"),
         Outcome::Unclear if total == 2 => trf!(
             "{lags}، ومكانهما غير مؤكد",
-            "{lags}, but where is not certain"
+            "{lags}, but the location is uncertain"
         ),
         Outcome::Unclear => trf!(
             "{lags}، ومكانها غير مؤكد",
-            "{lags}, but where is not certain"
+            "{lags}, but the location is uncertain"
         ),
     }
 }
@@ -1564,10 +1565,20 @@ pub fn more_on_lags(
     let mut details = Vec::new();
     match outcome {
         Outcome::Quiet => {
-            details.push(tr!("لم يظهر أي عطل في القياسات، ولم تضغط المفتاح.", "The measurements show no fault, and you did not press the key.").to_owned());
+            details.push(
+                tr!(
+                    "لم يظهر أي عطل في القياسات، ولم تضغط المفتاح.",
+                    "No faults were measured, and you didn't press the key."
+                )
+                .to_owned(),
+            );
         }
         Outcome::Unexplained { measured: true } => details.push(
-            tr!("قد يكون السبب من اللعبة نفسها أو من خادمها، أو انقطاعًا أقصر من أن يُقاس.", "The reason may be the game itself or its server, or an outage too short to be measured.").to_owned(),
+            tr!(
+                "قد يكون السبب من اللعبة نفسها أو من خادمها، أو انقطاعًا أقصر من أن يُقاس.",
+                "The cause may be the game itself, its server, or an outage too short to measure."
+            )
+            .to_owned(),
         ),
         Outcome::Single(culprits, _) if culprits[..] == [CABLE] => {
             details.extend(cable_or_middle().map(str::to_owned));
@@ -1582,10 +1593,14 @@ pub fn more_on_lags(
             let cable = cable_or_middle().filter(|_| *culprit == CABLE);
             details.extend(cable.map(str::to_owned));
             if *weak && *level > Level::Low {
-                details.push(tr!("قد لا تكفي لحظة وحدها، لكن تكرار المكان نفسه يرجّح السبب.", "One moment alone may not be enough, but the same place again and again points to the reason.").to_owned());
+                details.push(tr!("قد لا تكفي لحظة وحدها، لكن تكرار المكان نفسه يرجّح السبب.", "One moment alone may not be enough, but the same location repeatedly points to the cause.").to_owned());
             }
             if others.iter().any(|(culprit, _)| culprit.is_some()) {
-                details.push(trf!("والباقي: {}.", "The rest: {}.", origins(others, &name)));
+                details.push(trf!(
+                    "والباقي: {}.",
+                    "The rest: {}.",
+                    origins(others, &name)
+                ));
             }
         }
         Outcome::Various(all) => details.push(format!("{}.", origins(all, &name))),
@@ -1602,7 +1617,7 @@ fn cable_or_middle() -> Option<&'static str> {
     ))
 }
 fn no_reason() -> &'static str {
-    tr!("بلا سبب ظاهر", "without a visible reason")
+    tr!("بلا سبب ظاهر", "without a visible cause")
 }
 
 fn origins(origins: &Origins, name: &impl Fn(Role) -> String) -> String {
@@ -1614,7 +1629,7 @@ fn origins(origins: &Origins, name: &impl Fn(Role) -> String) -> String {
 }
 
 pub fn whole_session() -> &'static str {
-    tr!("حُلّلت جلسة اللعب كلها مرة واحدة، لأن بداية المباراة ونهايتها لا تُعرفان بدون خدمة توقيت الحزم.", "The whole time you played was reviewed at once, because without the packet timing service nobody knows when a match begins and ends.")
+    tr!("حُلّلت جلسة اللعب كلها مرة واحدة، لأن بداية المباراة ونهايتها لا تُعرفان بدون خدمة توقيت الحزم.", "Your whole session was reviewed at once, because the app can't tell when a match starts and ends without the packet timing service.")
 }
 
 /// The game server fell silent so many times while everything else was fine.
@@ -1623,13 +1638,13 @@ pub fn silent_server(times: u32) -> String {
         "{times} {}",
         counted(times, tr!("مرات", "times"), tr!("مرة", "time"))
     );
-    trf!("سكت الخادم {times} للحظات وزمن الاستجابة سليم. قد يكون هذا طبعه، فلم يُحسب من التأخّر.", "The server fell silent {times} for moments while the reply time was fine. This may be its habit, so it does not count as lag.")
+    trf!("سكت الخادم {times} للحظات وزمن الاستجابة سليم. قد يكون هذا طبعه، فلم يُحسب من التأخّر.", "The server briefly went silent {times} while latency was fine. That may be normal for it, so it isn't counted as lag.")
 }
 
 /// The processor was busy for this share of the time.
 pub fn busy_pc(share: f64) -> String {
     let share = percent((share * 100.0).round());
-    trf!("كان المعالج شبه ممتلئ في نحو {share} من الوقت، وهذا وحده قد يبطئ اللعبة.", "The processor was almost full for about {share} of the time, which alone can slow the game down.")
+    trf!("كان المعالج شبه ممتلئ في نحو {share} من الوقت، وهذا وحده قد يبطئ اللعبة.", "The CPU was nearly maxed out for about {share} of the time, which can slow the game down on its own.")
 }
 
 pub fn missing(ms: i64) -> String {
@@ -1643,7 +1658,7 @@ pub fn missing(ms: i64) -> String {
     };
     trf!(
         "لا توجد بيانات عن {minutes} من هذا الوقت.",
-        "There is no data for {minutes} of this time."
+        "Data is missing for {minutes} of this period."
     )
 }
 
@@ -1661,10 +1676,10 @@ fn origin(culprit: Culprit, name: &impl Fn(Role) -> String) -> String {
         Culprit::Line(place) => blame(place).to_owned(),
         Culprit::OwnTraffic => tr!(
             "بسبب تنزيل أو رفع على جهازك",
-            "because of a download or upload on your PC"
+            "caused by a download or upload on your PC"
         )
         .to_owned(),
-        Culprit::Pc => tr!("بسبب جهازك نفسه", "because of your PC itself").to_owned(),
+        Culprit::Pc => tr!("بسبب جهازك نفسه", "caused by your PC itself").to_owned(),
     }
 }
 
@@ -1772,7 +1787,7 @@ pub fn events(store: &Store, limit: u32) -> store::Result<Vec<EventRow>> {
 
 pub fn level(level: Level) -> &'static str {
     match level {
-        Level::Low => tr!("غير مؤكد", "Not certain"),
+        Level::Low => tr!("غير مؤكد", "Uncertain"),
         Level::Medium => tr!("ثقة متوسطة", "Medium confidence"),
         Level::High => tr!("ثقة عالية", "High confidence"),
     }
@@ -1783,7 +1798,7 @@ pub fn role(role: Role) -> &'static str {
     match role {
         Role::Router => tr!("الراوتر", "Router"),
         Role::Middle => tr!("الراوتر الوسيط", "Middle router"),
-        Role::Provider => tr!("جهاز المزوّد", "Provider's device"),
+        Role::Provider => tr!("جهاز المزوّد", "Provider gateway"),
         Role::Internet => tr!("الإنترنت", "Internet"),
         Role::Game => tr!("خادم اللعبة", "Game server"),
         Role::Dns => "DNS",
@@ -1802,12 +1817,14 @@ const NAMED: [Role; 5] = [
 /// A stored name in the language of now, if it was the app that gave it. The user can have changed
 /// the language since.
 pub fn rename(name: &mut String) {
-    const OLD: [(&str, Role); 11] = [
+    const OLD: [(&str, Role); 12] = [
         ("الراوتر", Role::Router),
         ("Router", Role::Router),
         ("الراوتر الوسيط", Role::Middle),
         ("Middle router", Role::Middle),
         ("جهاز المزوّد", Role::Provider),
+        ("Provider gateway", Role::Provider),
+        // Before version 0.9.1.
         ("Provider's device", Role::Provider),
         ("الإنترنت", Role::Internet),
         ("Internet", Role::Internet),
@@ -1851,7 +1868,7 @@ mod tests {
                 ),
                 (
                     Fault::Cut(Segment::Provider),
-                    "The internet is cut, and the problem is at the provider",
+                    "Your internet is down, and the problem is at the provider",
                 ),
                 (Fault::ServerDown(SERVER_A), "Excellent"),
             ] {
@@ -1869,11 +1886,11 @@ mod tests {
             };
             assert_eq!(
                 conclusion(5, &most, name),
-                "5 moments of lag, 4 of them between the router and the provider's device"
+                "5 lag moments, 4 of them between the router and the provider gateway"
             );
             assert_eq!(
                 conclusion(1, &Outcome::Unclear, name),
-                "1 moment of lag, but where is not certain"
+                "1 lag moment, but the location is uncertain"
             );
             let mut given = "الراوتر الوسيط".to_owned();
             rename(&mut given);

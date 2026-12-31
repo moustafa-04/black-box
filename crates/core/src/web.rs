@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::thread::Builder;
 use std::time::{Duration, Instant};
@@ -22,12 +23,23 @@ fn cloudflare() -> bool {
 }
 
 fn microsoft() -> bool {
+    static LOOKING: AtomicBool = AtomicBool::new(false);
     let host = "www.msftconnecttest.com";
-    (host, 80)
-        .to_socket_addrs()
-        .ok()
+    alone(&LOOKING, || (host, 80).to_socket_addrs().ok())
+        .flatten()
         .and_then(|mut found| found.find(SocketAddr::is_ipv4))
         .is_some_and(|a| answers(a, host, "/connecttest.txt", "microsoft connect test"))
+}
+
+/// Does this unless it is still being done from before. Nothing can stop a lookup that hangs, so on a
+/// line that is dead for hours, more and more threads would wait for one.
+fn alone<T>(busy: &AtomicBool, what: impl FnOnce() -> T) -> Option<T> {
+    if busy.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let done = what();
+    busy.store(false, Ordering::Release);
+    Some(done)
 }
 
 /// Runs all checks at the same time, until one succeeds, all have failed or the time is up.
@@ -107,6 +119,14 @@ mod tests {
         assert!(!any(vec![|| false, hangs], limit));
         assert!(!any(vec![|| false, || false], Duration::from_secs(60)));
         assert!(began.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn lookups_that_hang_do_not_pile_up() {
+        let busy = AtomicBool::new(false);
+        let second = alone(&busy, || alone(&busy, || "the second one"));
+        assert_eq!(second, Some(None));
+        assert_eq!(alone(&busy, || "the next one"), Some("the next one"));
     }
 
     #[test]

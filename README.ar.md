@@ -65,7 +65,7 @@
 </div>
 
 ```bash
-gh attestation verify Lagsight_0.9.0_x64-setup.exe --owner moustafa-04
+gh attestation verify Lagsight_0.9.1_x64-setup.exe --owner moustafa-04
 ```
 
 <div dir="rtl">

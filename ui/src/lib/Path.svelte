@@ -28,7 +28,7 @@
 <ol
   class="path"
   style:--legs={legs.length}
-  aria-label={t('الطريق من جهازك إلى خادم اللعبة', 'The way from your PC to the game server')}
+  aria-label={t('الطريق من جهازك إلى خادم اللعبة', 'The route from your PC to the game server')}
 >
   <li style:--device={1}>
     <span class="device"><Device role="pc" size={32} /></span>

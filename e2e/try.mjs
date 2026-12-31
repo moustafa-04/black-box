@@ -352,10 +352,10 @@ await step('everything in English', async () => {
   };
   await button('Settings').click();
   await save('english-settings.png');
-  const kind = page.getByRole('combobox', { name: 'Kind of connection' });
+  const kind = page.getByRole('combobox', { name: 'Connection type' });
   assert.equal(await kind.inputValue(), 'unknown');
   await button('Simulate faults').click();
-  await button('Cut line').click();
+  await button('Line down').click();
   const where = 'the problem is on the line to the provider';
   await until('the cut cable is found', 25, async () =>
     (await page.locator('h1').innerText()).replace(/\s+/g, ' ').includes(`and ${where}`),
@@ -366,7 +366,7 @@ await step('everything in English', async () => {
   assert.equal(await steps.count(), 3);
   assert.match(await steps.first().innerText(), /^Unplug the modem and the router/);
   await noArabic();
-  await checkIcon(`Simulation: The internet is cut, and ${where}`, 'icon-english.png');
+  await checkIcon(`Simulation: Your internet is down, and ${where}`, 'icon-english.png');
   assert(windows.overlay(), 'the simulation does not show the small window');
   await button('Settings').click();
   await kind.selectOption('fiber');
@@ -393,7 +393,7 @@ await step('everything in English', async () => {
   await sleep(300);
   assert.equal(
     await plain(match.locator('.big')),
-    "5 moments of lag, 4 of them between the router and the provider's device",
+    '5 lag moments, 4 of them between the router and the provider gateway',
   );
   await match.scrollIntoViewIfNeeded();
   await calm();

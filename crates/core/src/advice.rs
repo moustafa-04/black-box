@@ -163,7 +163,7 @@ fn title(source: &Source) -> &'static str {
                 "The fault is outside your home. This is what you can do"
             ),
             ([_], Level::Medium | Level::High) => solution(),
-            _ => tr!("لمعرفة المكان بدقة", "To find out where exactly"),
+            _ => tr!("لمعرفة المكان بدقة", "To pinpoint the location"),
         },
         _ => solution(),
     }
@@ -230,32 +230,32 @@ fn unplugged() -> Vec<Step> {
         step(
             tr!(
                 "ثبّت كبل الشبكة في جهازك وفي الراوتر، أو اتصل بالواي فاي",
-                "Push the network cable in at your PC and at the router, or connect to Wi-Fi"
+                "Make sure the network cable is plugged in firmly at both ends, or connect to Wi-Fi"
             ),
             tr!(
                 "إذا كان الكبل موصولًا يضيء ضوء صغير عند مدخله.",
-                "A small light beside the socket is on when the cable is connected."
+                "A small light next to the port turns on when the cable is connected."
             ),
         )
         .opening(Page::Network),
         step(
             tr!(
                 "تأكد من أن الراوتر يعمل، ثم جرّب مدخلًا آخر فيه",
-                "Make sure that the router is on, then try another socket of it"
+                "Make sure the router is on, then try a different port on it"
             ),
             tr!(
                 "قد يتعطل مدخل واحد وتبقى المداخل الأخرى سليمة.",
-                "One socket can be broken while the others still work."
+                "One port can fail while the others still work."
             ),
         ),
         step(
             tr!(
                 "أعد تشغيل الراوتر وانتظر دقيقتين",
-                "Restart the router and wait for two minutes"
+                "Restart the router and wait two minutes"
             ),
             tr!(
                 "يحل هذا المشكلة إذا لم يعطِ الراوتر جهازك عنوانًا.",
-                "This helps if the router gave your PC no address."
+                "This helps if the router didn't give your PC an address."
             ),
         ),
     ]
@@ -266,28 +266,28 @@ fn busy_pc(load: Option<&Load>) -> Vec<Step> {
     let close = match culprit {
         Some(name) => trf!(
             "أغلق {} قبل اللعب إن كنت لا تحتاجه",
-            "Close {} before you play, if you do not need it",
+            "Close {} before you play if you don't need it",
             name
         ),
         None => tr!(
             "أغلق البرامج التي لا تحتاجها أثناء اللعب",
-            "Close the programs that you do not need while you play"
+            "Close programs you don't need while you play"
         )
         .to_owned(),
     };
     vec![
         step(
             &close,
-            tr!("كان المعالج مشغولًا، فتأخرت اللعبة نفسها لا الإنترنت.", "The processor was busy, so the game itself was late and not the internet."),
+            tr!("كان المعالج مشغولًا، فتأخرت اللعبة نفسها لا الإنترنت.", "The CPU was overloaded, so the delay came from the game itself, not the internet."),
         )
         .opening(Page::Tasks),
         step(
-            tr!("حدّد سقفًا لعدد الإطارات في اللعبة، وخفّف إعدادات الرسوم", "Set a limit for the frame rate in the game, and lower its graphics settings"),
-            tr!("سقف أقل بقليل مما يصل إليه جهازك يترك للمعالج وقتًا لحزم الشبكة.", "A limit a little below what your PC reaches leaves the processor time for the network."),
+            tr!("حدّد سقفًا لعدد الإطارات في اللعبة، وخفّف إعدادات الرسوم", "Cap the frame rate in the game and lower its graphics settings"),
+            tr!("سقف أقل بقليل مما يصل إليه جهازك يترك للمعالج وقتًا لحزم الشبكة.", "A cap slightly below what your PC reaches leaves the CPU time for network packets."),
         ),
         step(
-            tr!("أجّل التحديثات وفحص الفيروسات إلى ما بعد اللعب", "Leave updates and virus scans for after the game"),
-            tr!("تعمل في الخلفية وتأخذ المعالج دون أن تلاحظها.", "They run in the background and take the processor without being noticed."),
+            tr!("أجّل التحديثات وفحص الفيروسات إلى ما بعد اللعب", "Save updates and virus scans for after you play"),
+            tr!("تعمل في الخلفية وتأخذ المعالج دون أن تلاحظها.", "They run in the background and use the CPU without you noticing."),
         ),
     ]
 }
@@ -310,12 +310,12 @@ fn own_traffic(usage: Option<&Usage>) -> Vec<Step> {
     vec![
         step(
             &pause,
-            tr!("يجب أن يعود زمن الاستجابة إلى المعتاد خلال ثوانٍ. إذا لم يعد فالسبب شيء آخر.", "The reply time should be back to normal within seconds. If it is not, the reason is something else."),
+            tr!("يجب أن يعود زمن الاستجابة إلى المعتاد خلال ثوانٍ. إذا لم يعد فالسبب شيء آخر.", "Latency should return to normal within seconds. If it doesn't, something else is the cause."),
         )
         .opening(Page::Tasks),
         step(
-            tr!("حدّد سرعة البرنامج من إعداداته بنحو 80% من سرعة خطك", "Limit the speed of the program in its settings to about 80% of your line"),
-            tr!("في Steam وBattle.net وغيرهما خيار لذلك. يبقى للعبة مكان على الخط.", "Steam, Battle.net and others have an option for it. The game then keeps room on the line."),
+            tr!("حدّد سرعة البرنامج من إعداداته بنحو 80% من سرعة خطك", "In the program's settings, limit its speed to about 80% of your line"),
+            tr!("في Steam وBattle.net وغيرهما خيار لذلك. يبقى للعبة مكان على الخط.", "Steam, Battle.net and others have an option for this. It leaves room on the line for the game."),
         ),
         manage_queue(),
     ]
@@ -324,8 +324,8 @@ fn own_traffic(usage: Option<&Usage>) -> Vec<Step> {
 /// The only lasting cure for a line that gets slow when it is full.
 fn manage_queue() -> Step {
     step(
-        tr!("فعّل QoS أو SQM في الراوتر إن وُجد، بسرعة أقل من خطك بنحو 10%", "Turn on QoS or SQM in the router if it has that, at about 10% below the speed of your line"),
-        tr!("هذا هو الحل الدائم: لا تنتظر حزم اللعبة خلف التنزيلات من أي جهاز.", "This is the lasting cure: packets of the game no longer wait behind the downloads of any device."),
+        tr!("فعّل QoS أو SQM في الراوتر إن وُجد، بسرعة أقل من خطك بنحو 10%", "Turn on QoS or SQM in the router if available, set about 10% below your line speed"),
+        tr!("هذا هو الحل الدائم: لا تنتظر حزم اللعبة خلف التنزيلات من أي جهاز.", "This is the lasting fix: game packets no longer queue behind downloads from any device."),
     )
 }
 
@@ -333,11 +333,11 @@ fn crowded(others: bool) -> Vec<Step> {
     let why = match others {
         true => tr!(
             "جهازك لا يكاد يستخدم الخط، فالأقرب أن السبب جهاز آخر في البيت.",
-            "Your PC hardly uses the line, so another device at home is the likely reason."
+            "Your PC is barely using the line, so another device at home is the likely cause."
         ),
         false => tr!(
             "إذا تحسّن زمن الاستجابة فورًا فقد عرفت السبب.",
-            "If the reply time gets better at once, you have found the reason."
+            "If latency improves right away, you've found the cause."
         ),
     };
     let mut steps = vec![step(
@@ -350,12 +350,12 @@ fn crowded(others: bool) -> Vec<Step> {
     steps.push(manage_queue());
     steps.push(match line::current() {
         Line::Mobile => step(
-            tr!("انقل جهاز الشبكة قرب نافذة، وجرّب بين 4G و5G من إعداداته", "Move the mobile router to a window, and try both 4G and 5G in its settings"),
-            tr!("يتصل حينها ببرج أو تردد أقل ازدحامًا في بعض الأماكن.", "In some places it then uses a tower or a band that is less crowded."),
+            tr!("انقل جهاز الشبكة قرب نافذة، وجرّب بين 4G و5G من إعداداته", "Move the mobile router near a window, and try both 4G and 5G in its settings"),
+            tr!("يتصل حينها ببرج أو تردد أقل ازدحامًا في بعض الأماكن.", "In some places it will then use a less crowded tower or band."),
         ),
         _ => step(
-            tr!("إذا تكرر هذا كل مساء دون استخدام في البيت فاتصل بالمزوّد", "If this happens every evening without use at home, call the provider"),
-            tr!("الازدحام في ساعات الذروة عند المزوّد لا يُحل من البيت. الخط الزمني يبيّن الأوقات.", "Crowding at peak hours on the provider's side cannot be solved at home. The timeline shows the times."),
+            tr!("إذا تكرر هذا كل مساء دون استخدام في البيت فاتصل بالمزوّد", "If this happens every evening with nothing running at home, call your provider"),
+            tr!("الازدحام في ساعات الذروة عند المزوّد لا يُحل من البيت. الخط الزمني يبيّن الأوقات.", "Peak-hour congestion on the provider's side can't be fixed at home. The timeline shows the times."),
         ),
     });
     steps
@@ -364,38 +364,38 @@ fn crowded(others: bool) -> Vec<Step> {
 fn over_wifi() -> Vec<Step> {
     vec![
         step(
-            tr!("صِل جهازك بالراوتر بكبل، ولو للتجربة", "Connect your PC to the router with a cable, at least for a try"),
-            tr!("إذا اختفت المشكلة فالواي فاي هو السبب، والكبل هو الحل الأفضل للعب.", "If the problem goes away, Wi-Fi is the reason, and the cable is the best cure for playing."),
+            tr!("صِل جهازك بالراوتر بكبل، ولو للتجربة", "Connect your PC to the router with a cable, at least as a test"),
+            tr!("إذا اختفت المشكلة فالواي فاي هو السبب، والكبل هو الحل الأفضل للعب.", "If the problem goes away, Wi-Fi is the cause, and a cable is the best fix for gaming."),
         ),
         step(
             tr!("اتصل بشبكة 5 GHz بدل 2.4 GHz", "Use the 5 GHz network instead of 2.4 GHz"),
-            tr!("شبكة 2.4 GHz يشاركك فيها الجيران والبلوتوث.", "Neighbours and Bluetooth share 2.4 GHz with you."),
+            tr!("شبكة 2.4 GHz يشاركك فيها الجيران والبلوتوث.", "Neighbors and Bluetooth share the 2.4 GHz band with you."),
         )
         .opening(Page::Wifi),
         step(
-            tr!("قرّب الجهاز من الراوتر، أو ارفع الراوتر عن الأرض بعيدًا عن المعدن", "Bring the PC closer to the router, or put the router higher and away from metal"),
-            tr!("كل جدار بينهما يضعف الإشارة.", "Every wall between them weakens the signal."),
+            tr!("قرّب الجهاز من الراوتر، أو ارفع الراوتر عن الأرض بعيدًا عن المعدن", "Move the PC closer to the router, or place the router higher and away from metal"),
+            tr!("كل جدار بينهما يضعف الإشارة.", "Every wall in between weakens the signal."),
         ),
     ]
 }
 
 fn to_the_router(trouble: Trouble) -> Vec<Step> {
     let restart = step(
-        tr!("أعد تشغيل الراوتر وانتظر دقيقتين", "Restart the router and wait for two minutes"),
-        tr!("إذا عادت المشكلة بعد أيام في كل مرة فالراوتر نفسه ضعيف أو ساخن.", "If the problem comes back after some days each time, the router itself is weak or too hot."),
+        tr!("أعد تشغيل الراوتر وانتظر دقيقتين", "Restart the router and wait two minutes"),
+        tr!("إذا عادت المشكلة بعد أيام في كل مرة فالراوتر نفسه ضعيف أو ساخن.", "If the problem keeps coming back after a few days, the router itself is failing or overheating."),
     );
     let cable = step(
-        tr!("بدّل الكبل بين جهازك والراوتر، ثم جرّب مدخلًا آخر في الراوتر", "Replace the cable between your PC and the router, then try another socket of the router"),
-        tr!("كبل مثني أو طرف مرتخٍ يُضيع الحزم دون أن ينقطع تمامًا.", "A bent cable or a loose connector loses packets without being cut completely."),
+        tr!("بدّل الكبل بين جهازك والراوتر، ثم جرّب مدخلًا آخر في الراوتر", "Replace the cable between your PC and the router, then try a different port on the router"),
+        tr!("كبل مثني أو طرف مرتخٍ يُضيع الحزم دون أن ينقطع تمامًا.", "A bent cable or loose connector can lose packets without failing completely."),
     );
     let driver = step(
         tr!(
             "حدّث تعريف كرت الشبكة، وعطّل فيه خيار توفير الطاقة",
-            "Update the driver of the network adapter, and turn off its power saving"
+            "Update the network adapter driver and turn off its power saving"
         ),
         tr!(
             "بعض الكروت تنام للحظات أثناء اللعب.",
-            "Some adapters fall asleep for moments during play."
+            "Some adapters briefly go to sleep during play."
         ),
     )
     .opening(Page::Network);
@@ -409,31 +409,31 @@ fn between_routers(trouble: Trouble) -> Vec<Step> {
     let restart = step(
         tr!(
             "أعد تشغيل الراوتر الوسيط ثم راوترك",
-            "Restart the middle router, then your own"
+            "Restart the middle router, then your main router"
         ),
         tr!(
             "انتظر دقيقتين بينهما، حتى يجد الثاني الأول جاهزًا.",
-            "Wait for two minutes in between, so that the second one finds the first one ready."
+            "Wait two minutes in between, so the first one is ready before the second starts."
         ),
     );
     let cable = step(
         tr!(
             "افحص الكبل بين الراوترين وبدّله إن أمكن",
-            "Check the cable between the two routers, and replace it if you can"
+            "Check the cable between the two routers and replace it if you can"
         ),
         tr!(
             "إذا كانا موصولين لاسلكيًا فقرّب أحدهما من الآخر.",
-            "If they are connected by radio, bring them closer together."
+            "If they're connected wirelessly, move them closer together."
         ),
     );
     let bypass = step(
         tr!(
             "صِل جهازك بالراوتر الوسيط مباشرة للتجربة",
-            "Connect your PC to the middle router directly, as a test"
+            "Connect your PC directly to the middle router as a test"
         ),
         tr!(
             "إذا اختفت المشكلة فالسبب راوترك أو الكبل بينهما.",
-            "If the problem goes away, your router or the cable between them is the reason."
+            "If the problem goes away, your main router or the cable between them is the cause."
         ),
     );
     match trouble {
@@ -451,46 +451,46 @@ fn on_the_line(trouble: Trouble) -> Vec<Step> {
         ),
         tr!(
             "يتصل الخط من جديد. انتظر حتى تثبت الأضواء.",
-            "The line connects anew. Wait until the lights are steady."
+            "This makes the line reconnect. Wait until the lights are steady."
         ),
     );
     let look = match line::current() {
         Line::Fiber => step(
-            tr!("افحص سلك الألياف: لا ثنية حادة فيه، وطرفه ثابت في مكانه", "Check the fiber: no sharp bends, and its connector sits firmly"),
-            tr!("لا تنظر في طرفه ولا تنظّفه بيدك. إذا كان ضوء LOS أحمر فالإصلاح على المزوّد.", "Do not look into its end or clean it by hand. If the LOS light is red, the provider has to repair it."),
+            tr!("افحص سلك الألياف: لا ثنية حادة فيه، وطرفه ثابت في مكانه", "Check the fiber cable for sharp bends, and make sure its connector is seated firmly"),
+            tr!("لا تنظر في طرفه ولا تنظّفه بيدك. إذا كان ضوء LOS أحمر فالإصلاح على المزوّد.", "Don't look into the end or clean it by hand. If the LOS light is red, the provider has to fix it."),
         ),
         Line::Dsl => step(
-            tr!("صِل الراوتر بمقبس الهاتف الأول مباشرة، بفلتر جديد ودون وصلات", "Connect the router straight to the first phone socket, with a new filter and no extensions"),
-            tr!("إذا اختفت المشكلة فالسبب أسلاك الهاتف داخل البيت.", "If the problem goes away, the phone wires inside your home are the reason."),
+            tr!("صِل الراوتر بمقبس الهاتف الأول مباشرة، بفلتر جديد ودون وصلات", "Connect the router directly to the main phone socket, with a new filter and no extension cords"),
+            tr!("إذا اختفت المشكلة فالسبب أسلاك الهاتف داخل البيت.", "If the problem goes away, the phone wiring inside your home is the cause."),
         ),
         Line::Coax => step(
             tr!("شدّ طرفي الكيبل بيدك، وأزل أي موزّع بين الجدار والمودم", "Tighten both ends of the cable by hand, and remove any splitter between the wall and the modem"),
-            tr!("الموزّع والطرف المرتخي أكثر أسباب الضياع في هذا النوع.", "Splitters and loose ends are the most common reasons for loss on such lines."),
+            tr!("الموزّع والطرف المرتخي أكثر أسباب الضياع في هذا النوع.", "Splitters and loose connectors are the most common causes of loss on cable lines."),
         ),
         Line::Mobile => step(
             tr!("انقل جهاز الشبكة قرب نافذة في جهة أخرى من البيت", "Move the mobile router to a window on another side of your home"),
-            tr!("راقب قوة الإشارة في إعداداته، وتأكد من أن الباقة لم تنتهِ.", "Watch the signal strength in its settings, and make sure that the data plan is not used up."),
+            tr!("راقب قوة الإشارة في إعداداته، وتأكد من أن الباقة لم تنتهِ.", "Watch the signal strength in its settings, and make sure your data plan hasn't run out."),
         ),
         Line::Satellite => step(
-            tr!("تأكد من أن السماء مكشوفة أمام الطبق، دون شجر أو مبنى أو ثلج", "Make sure that the dish has a clear view of the sky, without trees, buildings or snow"),
-            tr!("تطبيق المزوّد يعرض ما يحجب الطبق. وإذا كان السبب مطرًا غزيرًا فسيزول معه.", "The app of the provider shows what is in the way. If heavy rain is the reason, it ends with the rain."),
+            tr!("تأكد من أن السماء مكشوفة أمام الطبق، دون شجر أو مبنى أو ثلج", "Make sure the dish has a clear view of the sky, free of trees, buildings and snow"),
+            tr!("تطبيق المزوّد يعرض ما يحجب الطبق. وإذا كان السبب مطرًا غزيرًا فسيزول معه.", "The provider's app shows what's in the way. If heavy rain is the cause, it will pass with the rain."),
         ),
         Line::Radio => step(
-            tr!("تأكد من أن الهوائي يصله التيار ولم يتحرك من مكانه", "Make sure that the antenna has power and has not moved"),
-            tr!("لا تصعد إلى السطح في الريح أو المطر. إعادة توجيهه عمل المزوّد.", "Do not climb the roof in wind or rain. Pointing it again is the provider's job."),
+            tr!("تأكد من أن الهوائي يصله التيار ولم يتحرك من مكانه", "Make sure the antenna has power and hasn't moved"),
+            tr!("لا تصعد إلى السطح في الريح أو المطر. إعادة توجيهه عمل المزوّد.", "Don't climb onto the roof in wind or rain. Realigning it is the provider's job."),
         ),
         Line::Cable => step(
-            tr!("افحص الكبل إلى المزوّد وطرفيه، وتأكد من أن الراوتر الوسيط يعمل", "Check the cable to the provider and both of its ends, and make sure that the middle router is on"),
-            tr!("الكبل الطويل يتلف غالبًا عند الأطراف وحيث يمر في الخارج.", "A long cable mostly breaks at its ends and where it runs outdoors."),
+            tr!("افحص الكبل إلى المزوّد وطرفيه، وتأكد من أن الراوتر الوسيط يعمل", "Check both ends of the cable to the provider, and make sure the middle router is on"),
+            tr!("الكبل الطويل يتلف غالبًا عند الأطراف وحيث يمر في الخارج.", "Long cables usually fail at the ends and where they run outdoors."),
         ),
         Line::Unknown => step(
-            tr!("شدّ كل كبل بين الجدار والمودم والراوتر", "Push in every cable between the wall, the modem and the router"),
-            tr!("اختر نوع اتصالك في الإعدادات لتحصل على خطوة أدق.", "Choose your kind of connection in the settings to get a more exact step."),
+            tr!("شدّ كل كبل بين الجدار والمودم والراوتر", "Reseat every cable between the wall, the modem and the router"),
+            tr!("اختر نوع اتصالك في الإعدادات لتحصل على خطوة أدق.", "Choose your connection type in Settings for more specific advice."),
         ),
     };
     let call = step(
-        tr!("إذا بقيت المشكلة فاتصل بالمزوّد واطلب فحص الخط", "If the problem stays, call the provider and ask for a check of the line"),
-        tr!("قل له إن الراوتر يرد دائمًا وما بعده لا، واذكر الأوقات من الخط الزمني.", "Say that your router always answers and what is behind it does not, and give the times from the timeline."),
+        tr!("إذا بقيت المشكلة فاتصل بالمزوّد واطلب فحص الخط", "If the problem persists, call your provider and ask for a line check"),
+        tr!("قل له إن الراوتر يرد دائمًا وما بعده لا، واذكر الأوقات من الخط الزمني.", "Tell them your router always responds but nothing beyond it does, and give them the times from the timeline."),
     );
     match trouble {
         // Whoever restarts first may have to do it twice.
@@ -503,34 +503,34 @@ fn at_the_provider(trouble: Trouble) -> Vec<Step> {
     let call = step(
         tr!(
             "اتصل بالمزوّد وقل إن العطل بعد جهازه الأول، لا في بيتك",
-            "Call the provider and say that the fault is behind its first device, not in your home"
+            "Call your provider and say the fault is beyond their first device, not in your home"
         ),
         tr!(
             "اذكر الأوقات من الخط الزمني. هذا يوفّر عليك تجارب إعادة التشغيل معه.",
-            "Give the times from the timeline. This saves you from trying restarts with them."
+            "Give them the times from the timeline. This saves you from going through restarts with them."
         ),
     );
     let restart = step(
         tr!("أعد تشغيل المودم والراوتر مرة واحدة فقط", "Restart the modem and the router, but only once"),
-        tr!("قد يعطيك المزوّد طريقًا آخر. إذا لم يتغير شيء فلا فائدة من التكرار.", "The provider may give you another route. If nothing changes, there is no use in doing it again."),
+        tr!("قد يعطيك المزوّد طريقًا آخر. إذا لم يتغير شيء فلا فائدة من التكرار.", "The provider may give you a different route. If nothing changes, repeating it won't help."),
     );
     match trouble {
         Trouble::Cut => vec![
             step(
-                tr!("انتظر قليلًا، وتابع صفحة أعطال المزوّد من هاتفك", "Wait a little, and look at the provider's status page on your phone"),
-                tr!("مثل هذا العطل يصيب الحي كله غالبًا، ويصلحه المزوّد وحده.", "Such a fault often hits the whole neighbourhood, and only the provider can repair it."),
+                tr!("انتظر قليلًا، وتابع صفحة أعطال المزوّد من هاتفك", "Wait a little, and check the provider's status page on your phone"),
+                tr!("مثل هذا العطل يصيب الحي كله غالبًا، ويصلحه المزوّد وحده.", "This kind of fault often affects the whole neighborhood, and only the provider can fix it."),
             ),
             restart,
             call,
         ],
         Trouble::Slow => vec![
             step(
-                tr!("تأكد أولًا من أنه لا يوجد تنزيل كبير في البيت", "First make sure that there is no large download at home"),
-                tr!("يظهر أحيانًا كأنه بطء عند المزوّد.", "It sometimes looks like a slow provider."),
+                tr!("تأكد أولًا من أنه لا يوجد تنزيل كبير في البيت", "First make sure nothing at home is downloading heavily"),
+                tr!("يظهر أحيانًا كأنه بطء عند المزوّد.", "That can look like a slow provider."),
             ),
             step(
-                tr!("العب خارج ساعات الذروة إن أمكن", "Play outside the peak hours if you can"),
-                tr!("ازدحام المزوّد يكون غالبًا في المساء. قارن الأوقات في الخط الزمني.", "Providers are mostly crowded in the evening. Compare the times in the timeline."),
+                tr!("العب خارج ساعات الذروة إن أمكن", "Play outside peak hours if you can"),
+                tr!("ازدحام المزوّد يكون غالبًا في المساء. قارن الأوقات في الخط الزمني.", "Providers are usually busiest in the evening. Compare the times in the timeline."),
             ),
             call,
         ],
@@ -541,16 +541,16 @@ fn at_the_provider(trouble: Trouble) -> Vec<Step> {
 fn at_the_game() -> Vec<Step> {
     vec![
         step(
-            tr!("أنهِ المباراة ثم ابحث عن مباراة جديدة", "Finish the match, then look for a new one"),
-            tr!("تنتقل غالبًا إلى خادم آخر، فإذا اختفت المشكلة فالسبب الخادم الأول.", "You mostly get another server. If the problem goes away, the first one was the reason."),
+            tr!("أنهِ المباراة ثم ابحث عن مباراة جديدة", "Finish the match, then queue for a new one"),
+            tr!("تنتقل غالبًا إلى خادم آخر، فإذا اختفت المشكلة فالسبب الخادم الأول.", "You'll usually get a different server. If the problem goes away, the first one was the cause."),
         ),
         step(
-            tr!("تأكد من أن منطقة اللعب هي الأقرب إليك", "Make sure that the region of the game is the nearest one"),
-            tr!("في Overwatch تختارها من Battle.net قبل تشغيل اللعبة.", "For Overwatch, you choose it in Battle.net before you start the game."),
+            tr!("تأكد من أن منطقة اللعب هي الأقرب إليك", "Make sure the game is set to your nearest region"),
+            tr!("في Overwatch تختارها من Battle.net قبل تشغيل اللعبة.", "For Overwatch, choose it in Battle.net before launching the game."),
         ),
         step(
-            tr!("تابع صفحة حالة خوادم اللعبة", "Look at the status page of the game's servers"),
-            tr!("إنترنتك سليم، فلا تغيّر شيئًا في الراوتر بسبب هذا.", "Your internet is fine, so do not change anything in the router because of this."),
+            tr!("تابع صفحة حالة خوادم اللعبة", "Check the game's server status page"),
+            tr!("إنترنتك سليم، فلا تغيّر شيئًا في الراوتر بسبب هذا.", "Your internet is fine, so there's no need to change anything on your router."),
         ),
     ]
 }
@@ -558,13 +558,13 @@ fn at_the_game() -> Vec<Step> {
 fn names() -> Vec<Step> {
     vec![
         step(
-            tr!("غيّر خادم DNS في ويندوز إلى 1.1.1.1 والبديل إلى 8.8.8.8", "Change the DNS server in Windows to 1.1.1.1, and the second one to 8.8.8.8"),
-            tr!("من صفحة الشبكة: خصائص الاتصال، ثم تعيين خادم DNS. دوّن القديم لتعود إليه إن أردت.", "On the network page: properties of the connection, then DNS server assignment. Note the old one, in case you want it back."),
+            tr!("غيّر خادم DNS في ويندوز إلى 1.1.1.1 والبديل إلى 8.8.8.8", "In Windows, set the DNS server to 1.1.1.1 and the alternate to 8.8.8.8"),
+            tr!("من صفحة الشبكة: خصائص الاتصال، ثم تعيين خادم DNS. دوّن القديم لتعود إليه إن أردت.", "On the network page, open the connection's properties, then DNS server assignment. Write down the old one in case you want it back."),
         )
         .opening(Page::Network),
         step(
             tr!("أعد تشغيل الراوتر", "Restart the router"),
-            tr!("هو من يجيب عن أسماء المواقع عادةً، وقد يتوقف عن ذلك وحده.", "It is usually the one that answers for the names, and it may stop doing only that."),
+            tr!("هو من يجيب عن أسماء المواقع عادةً، وقد يتوقف عن ذلك وحده.", "It usually handles DNS lookups, and that part alone can stop working."),
         ),
     ]
 }
@@ -580,7 +580,7 @@ fn narrow_down(segments: &[Segment]) -> Vec<Step> {
             ),
             tr!(
                 "إذا بقيت المشكلة فهي بعد الراوتر.",
-                "If the problem stays, it is behind the router."
+                "If the problem persists, it's beyond the router."
             ),
         ));
     }
@@ -590,26 +590,26 @@ fn narrow_down(segments: &[Segment]) -> Vec<Step> {
     {
         steps.push(step(
             tr!("أعد تشغيل المودم والراوتر مرة واحدة", "Restart the modem and the router once"),
-            tr!("إذا اختفت المشكلة فالسبب في البيت أو في اتصال الخط، لا عند المزوّد.", "If the problem goes away, the reason is at home or in the connection of the line, not at the provider."),
+            tr!("إذا اختفت المشكلة فالسبب في البيت أو في اتصال الخط، لا عند المزوّد.", "If the problem goes away, the cause is at home or in the line's connection, not at the provider."),
         ));
     }
     if segments.contains(&Segment::Game) {
         steps.push(step(
-            tr!("ابحث عن مباراة جديدة", "Look for a new match"),
+            tr!("ابحث عن مباراة جديدة", "Queue for a new match"),
             tr!(
                 "إذا اختفت المشكلة فالسبب خادم اللعبة.",
-                "If the problem goes away, the game server is the reason."
+                "If the problem goes away, the game server is the cause."
             ),
         ));
     }
     steps.push(step(
         tr!(
             "اترك البرنامج يقيس قبل أن تغيّر شيئًا كبيرًا",
-            "Let the app go on measuring before you change anything big"
+            "Let the app keep monitoring before you make any big changes"
         ),
         tr!(
             "يتضح المكان عندما تتكرر المشكلة.",
-            "The place becomes clear when the problem comes back."
+            "The location will become clear when the problem returns."
         ),
     ));
     steps
@@ -713,7 +713,7 @@ mod tests {
             let loss = |place, hint| first(&line(FaultKind::Loss, place, hint));
             assert!(loss(PcRouter, weak).starts_with("Replace the cable"));
             assert!(loss(PcRouter, Some(Hint::Wifi)).contains("with a cable"));
-            assert!(loss(Game, None).contains("look for a new one"));
+            assert!(loss(Game, None).contains("queue for a new one"));
             let slow = line(FaultKind::Delay, RouterProvider, Some(Hint::Congestion));
             assert!(first(&slow).starts_with("Stop downloads"));
             let program = Source::OwnTraffic(Some(usage(Some("steam.exe"))));
@@ -742,7 +742,7 @@ mod tests {
             others: false,
         };
         let advice = within(Language::English, || advise(&source));
-        assert_eq!(advice.title, "To find out where exactly");
+        assert_eq!(advice.title, "To pinpoint the location");
         assert!(!advice.steps.iter().any(|s| s.text.contains("call")));
     }
 

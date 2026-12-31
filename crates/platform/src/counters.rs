@@ -105,26 +105,26 @@ fn programs(buffer: &mut Vec<u64>) -> Option<Vec<Program>> {
         }
     }
 
+    // SAFETY: the list lies in the buffer, all of which has a value.
+    let list = unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size_of_val(&buffer[..]))
+    };
+    listed(list)
+}
+
+/// Reads the chain of entries. Nothing outside of the list is looked at, whatever stands in it.
+fn listed(list: &[u8]) -> Option<Vec<Program>> {
     let mut programs = Vec::new();
-    let mut at = buffer.as_ptr().cast::<u8>();
+    let mut at = 0;
     loop {
-        // SAFETY: Windows has filled the buffer with a chain of entries. Their names lie in the
-        // same buffer, which is not touched before this function ends.
-        let entry = unsafe { at.cast::<Entry>().read_unaligned() };
+        let entry = list.get(at..)?.get(..size_of::<Entry>())?;
+        // SAFETY: there are enough bytes, and an entry consists of plain numbers and an address.
+        let entry = unsafe { entry.as_ptr().cast::<Entry>().read_unaligned() };
         // The first entry is not a program but the time without work.
         if entry.id != 0 {
-            let name = match entry.name.Buffer.is_null() {
-                true => String::new(),
-                false => String::from_utf16_lossy(unsafe {
-                    std::slice::from_raw_parts(
-                        entry.name.Buffer,
-                        usize::from(entry.name.Length) / size_of::<u16>(),
-                    )
-                }),
-            };
             programs.push(Program {
                 id: entry.id as u32,
-                name,
+                name: name(list, &entry.name).unwrap_or_default(),
                 time: (entry.user_time + entry.kernel_time) as u64,
                 moved: entry.other_bytes as u64,
             });
@@ -132,9 +132,22 @@ fn programs(buffer: &mut Vec<u64>) -> Option<Vec<Program>> {
         if entry.next == 0 {
             return Some(programs);
         }
-        // SAFETY: the offset leads to the next entry.
-        at = unsafe { at.add(entry.next as usize) };
+        at += entry.next as usize;
     }
+}
+
+/// The names lie in the same list, behind the entries.
+fn name(list: &[u8], name: &UNICODE_STRING) -> Option<String> {
+    let start = (name.Buffer as usize).checked_sub(list.as_ptr() as usize)?;
+    let letters = list.get(start..)?.get(..usize::from(name.Length))?;
+    let letters = letters
+        .chunks_exact(2)
+        .map(|two| u16::from_le_bytes([two[0], two[1]]));
+    Some(
+        char::decode_utf16(letters)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -147,5 +160,40 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Entry, id), 80);
         assert_eq!(std::mem::offset_of!(Entry, reads), 208);
         assert_eq!(size_of::<Entry>(), 256);
+    }
+
+    #[test]
+    fn this_program_is_in_the_list() {
+        let mut buffer = Vec::new();
+        let programs = programs(&mut buffer).unwrap();
+        let own = programs.iter().find(|p| p.id == std::process::id());
+        let path = std::env::current_exe().unwrap();
+        assert_eq!(
+            own.unwrap().name,
+            path.file_name().unwrap().to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_damaged_list_is_not_followed_out_of_its_bounds() {
+        const SIZE: usize = size_of::<Entry>();
+        let mut list = vec![0_u8; 2 * SIZE];
+        let put = |list: &mut Vec<u8>, at: usize, bytes: &[u8]| {
+            list[at..at + bytes.len()].copy_from_slice(bytes);
+        };
+        put(&mut list, 80, &7_usize.to_ne_bytes());
+        put(&mut list, 56, &8_u16.to_ne_bytes());
+        // The name would begin before the list, or end behind it.
+        let start = list.as_ptr() as usize;
+        for name in [0, 1, start - 2, start + 2 * SIZE - 6, usize::MAX] {
+            put(&mut list, 64, &name.to_ne_bytes());
+            assert_eq!(listed(&list).unwrap()[0].name, "");
+        }
+        // So would the next entry.
+        for next in [SIZE as u32 + 1, u32::MAX] {
+            put(&mut list, 0, &next.to_ne_bytes());
+            assert!(listed(&list).is_none());
+        }
+        assert!(listed(&[]).is_none());
     }
 }

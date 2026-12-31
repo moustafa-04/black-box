@@ -26,7 +26,7 @@
 
   const overlays: [Overlay, string][] = [
     ['always', t('دائمًا', 'Always')],
-    ['trouble', t('عند المشكلة', 'With trouble')],
+    ['trouble', t('عند المشكلة', 'On problems')],
     ['never', t('مخفية', 'Hidden')],
   ];
 
@@ -39,11 +39,11 @@
   const services: Record<Service, string> = {
     missing: t(
       'اختيارية، وغير مثبّتة. تكشف خادم اللعبة وتوقفات حزمها.',
-      'Optional and not installed. Shows the game server and the stops in its packets.',
+      'Optional and not installed. Shows the game server and stalls in its packets.',
     ),
     outdated: t(
       'مثبّتة من إصدار آخر، وتحتاج تحديثًا.',
-      'Installed from another version, and needs an update.',
+      'Installed from a different version and needs an update.',
     ),
     installed: t('مثبّتة، وتعمل أثناء اللعب فقط.', 'Installed, and runs only during play.'),
   };
@@ -115,25 +115,25 @@
 <div id="settings" popover bind:this={panel} ontoggle={toggled}>
   <h2 id="playing">{t('أثناء اللعب', 'During play')}</h2>
   <p>
-    {t('يبدأ وضع المباراة وحده مع', 'Match mode begins by itself with')} <bdi>Overwatch</bdi>
+    {t('يبدأ وضع المباراة وحده مع', 'Match mode starts automatically with')} <bdi>Overwatch</bdi>
     {t(
       'ومع الألعاب التالية، وينتهي عند إغلاق اللعبة.',
-      'and the following games, and ends when you close the game.',
+      'and the games below, and ends when you close the game.',
     )}
   </p>
   <p class="games" dir="ltr">{about.games.join(' · ')}</p>
   <label class="switch row">
     <span>
-      {t('النافذة والمفتاح مع هذه الألعاب أيضًا', 'The window and the key with these games too')}
+      {t('النافذة والمفتاح مع هذه الألعاب أيضًا', 'Use the overlay and hotkey in these games too')}
       <small>
         {t(
           'بدونهما يُقاس الإنترنت فقط ولا يظهر شيء فوق اللعبة. هذا أسلم مع ألعاب حمايتها متشددة، مثل',
-          'Without them only the internet is measured, and nothing appears over the game. That is safer with games that guard themselves strictly, such as',
+          "When off, only the internet is measured and nothing appears over the game. That's safer with games that have strict anti-cheat, such as",
         )}
         <bdi>Valorant</bdi>
         {t('و', 'and ')}<bdi>Call of Duty</bdi>{t(
           '. لم تُجرَّب أي منها بعد.',
-          '. None of them has been tried yet.',
+          '. None of them has been tested yet.',
         )}
       </small>
     </span>
@@ -147,11 +147,11 @@
   </label>
   <div class="row still">
     <span id="overlay">
-      {t('النافذة الصغيرة فوق اللعبة', 'Small window over the game')}
+      {t('النافذة الصغيرة فوق اللعبة', 'In-game overlay')}
       <small>
         {t(
           'تعرض زمن الاستجابة ومكان المشكلة، ولا تعترض الفأرة.',
-          'Shows the reply time and where the problem is, and lets the mouse through.',
+          'Shows latency and where the problem is. Clicks pass through it.',
         )}
       </small>
     </span>
@@ -179,17 +179,17 @@
   >
     {#if play?.moving}
       <span>
-        {t('اسحبها الآن إلى المكان المناسب', 'Now drag it to where you want it')}
+        {t('اسحبها الآن إلى المكان المناسب', 'Drag it where you want it')}
         <small>
           {t(
             'يُحفظ المكان وحده. اضغط هنا عندما تنتهي.',
-            'The place is saved by itself. Click here when you are done.',
+            "The position is saved automatically. Click here when you're done.",
           )}
         </small>
       </span>
       <b>{t('تم', 'Done')}</b>
     {:else}
-      <span>{t('تغيير مكان النافذة الصغيرة', 'Move the small window')}</span>
+      <span>{t('تغيير مكان النافذة الصغيرة', 'Move the overlay')}</span>
     {/if}
   </button>
   <button
@@ -204,12 +204,12 @@
     onblur={() => (listening = false)}
   >
     <span>
-      {t('مفتاح «شعرتُ بتأخّر»', '“I felt lag” key')}
+      {t('مفتاح «شعرتُ بتأخّر»', '“I felt lag” hotkey')}
       <small aria-live="polite">
         {#if refused}
           {t(
             'هذا المفتاح قد تحتاجه في اللعب. اختر من',
-            'You may need this key in the game. Choose one from',
+            'The game may need this key. Choose one from',
           )} <bdi>F1</bdi>
           {t('إلى', 'to')} <bdi>F11</bdi>{t('، أو مثل', ', or one such as')}
           <bdi>Insert</bdi>
@@ -220,7 +220,7 @@
         {:else}
           {t(
             'يسجّل اللحظة واللعبة أمامك، ثم يبحث عن سببها.',
-            'Notes the moment while you play, then looks for its reason.',
+            'Marks the moment while you play, then looks for the cause.',
           )}
         {/if}
       </small>
@@ -237,11 +237,11 @@
   <h2>{t('الاتصال', 'Connection')}</h2>
   <div class="row still">
     <span id="line">
-      {t('نوع الاتصال', 'Kind of connection')}
+      {t('نوع الاتصال', 'Connection type')}
       <small>
         {t(
           'يحدد تسمية العطل، وما ينبغي فحصه أولًا.',
-          'Decides what a fault is called, and what to check first.',
+          'Determines what faults are called and what to check first.',
         )}
       </small>
     </span>
@@ -277,7 +277,7 @@
       <small>
         {t(
           'يبدأ القياس بجانب الساعة دون فتح النافذة.',
-          'Measuring starts beside the clock, without opening the window.',
+          'Monitoring starts in the system tray, without opening the window.',
         )}
       </small>
     </span>
@@ -301,7 +301,7 @@
       <small>
         {t(
           'أعطال وهمية لتعرف كيف يبدو كل عطل. لا تدخل سجلك.',
-          'Pretended faults that show what each one looks like. They stay out of your records.',
+          'Simulated faults that show what each one looks like. They stay out of your history.',
         )}
       </small>
     </span>
@@ -311,12 +311,12 @@
       {copied === 'copied'
         ? t('نُسخت المعلومات', 'Copied')
         : copied === 'failed'
-          ? t('تعذّر النسخ', 'Copying failed')
+          ? t('تعذّر النسخ', "Couldn't copy")
           : t('نسخ معلومات الفحص', 'Copy diagnostic information')}
       <small>
         {t(
           'نص تلصقه لمن يساعدك في حل المشكلة.',
-          'A text to paste for somebody who helps you with a problem.',
+          'Text to paste for someone helping you with a problem.',
         )}
       </small>
     </span>
@@ -325,7 +325,7 @@
     <span>
       {t('إنهاء البرنامج', 'Quit')}
       <small>
-        {t('يتوقف القياس حتى تفتحه من جديد.', 'Measuring stops until you open the app again.')}
+        {t('يتوقف القياس حتى تفتحه من جديد.', 'Monitoring stops until you open the app again.')}
       </small>
     </span>
   </button>

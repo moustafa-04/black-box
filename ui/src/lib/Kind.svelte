@@ -11,14 +11,14 @@
   let { line, labelledby, onchange }: Props = $props();
 
   const kinds: [Line, string][] = [
-    ['unknown', t('لا أعرف', 'I do not know')],
+    ['unknown', t('لا أعرف', "I don't know")],
     ['fiber', t('ألياف بصرية', 'Fiber')],
     ['dsl', t('خط الهاتف (DSL)', 'Phone line (DSL)')],
-    ['coax', t('كيبل التلفاز', 'TV cable')],
+    ['coax', t('كيبل التلفاز', 'Cable (TV line)')],
     ['mobile', t('شبكة الجوال 4G أو 5G', 'Mobile network, 4G or 5G')],
     ['satellite', t('قمر صناعي، مثل Starlink', 'Satellite, such as Starlink')],
-    ['radio', t('هوائي على السطح', 'Antenna on the roof')],
-    ['cable', t('كبل شبكة إلى المزوّد', 'Network cable to the provider')],
+    ['radio', t('هوائي على السطح', 'Rooftop antenna')],
+    ['cable', t('كبل شبكة إلى المزوّد', 'Ethernet cable to the provider')],
   ];
 </script>
 

@@ -150,7 +150,7 @@ impl Painter {
         let mut words = Vec::new();
         if face.loose {
             words.push(text(
-                tr!("اسحبني إلى المكان المناسب", "Drag me where you want me"),
+                tr!("اسحبني إلى المكان المناسب", "Drag me anywhere"),
                 WORDS,
                 TEXT,
             ));

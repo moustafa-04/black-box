@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from './language';
+  import { rightToLeft, t } from './language';
   import { onMount, tick } from 'svelte';
   import { api, type Look as About, type Timeline } from './api';
   import Chart from './Chart.svelte';
@@ -121,7 +121,7 @@
         {t('العودة إلى الآن', 'Back to now')}
       </button>
     {/if}
-    <div class="presets" role="group" aria-label={t('المدة المعروضة', 'Length shown')}>
+    <div class="presets" role="group" aria-label={t('المدة المعروضة', 'Time range')}>
       {#each PRESETS as preset (preset.length)}
         <button
           type="button"
@@ -172,20 +172,24 @@
   </div>
   <p class="legend">
     <span><i class="bad"></i>{t('عطل', 'Fault')}</span>
-    <span><i class="doubt"></i>{t('مكانه غير مؤكد', 'Place not certain')}</span>
+    <span><i class="doubt"></i>{t('مكانه غير مؤكد', 'Location uncertain')}</span>
     <span>
       <svg width="11" height="14" viewBox="0 0 11 16" aria-hidden="true">
-        <path d="M1 0.5v15M1 1.5h9l-2 3.5 2 3.5h-9" />
+        <path
+          d={rightToLeft
+            ? 'M1 0.5v15M1 1.5h9l-2 3.5 2 3.5h-9'
+            : 'M10 0.5v15M10 1.5h-9l2 3.5 -2 3.5h9'}
+        />
       </svg>
       {t('ضغطت', 'You pressed')} <bdi>{flagKey}</bdi>
     </span>
     {#if usual !== null}
-      <span><i class="usual"></i>{t('الزمن المعتاد', 'Usual time')} {inline(usual)}</span>
+      <span><i class="usual"></i>{t('الزمن المعتاد', 'Usual latency')} {inline(usual)}</span>
     {/if}
     <span class="how">
       {t(
         'انقر أي لحظة لتفاصيلها، واسحب للتنقل.',
-        'Click any moment for its details, and drag to move.',
+        'Click any moment for details, and drag to move.',
       )}
     </span>
   </p>

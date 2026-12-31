@@ -7,16 +7,21 @@ use lagsight_core::runner::{Listening, Monitor, Status, Storage};
 use lagsight_core::schedule::Mode;
 use lagsight_core::sim::{Activity, Fault, Pretend, GAME, PROVIDER, ROUTER};
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-struct Folder(PathBuf);
+/// These tests run in real time, and each has many threads. Side by side on a small machine they would
+/// hold each other up. So whoever has a folder is the only one.
+struct Folder(PathBuf, #[allow(dead_code)] MutexGuard<'static, ()>);
 
 impl Folder {
     fn new(name: &str) -> Folder {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let path = std::env::temp_dir().join(format!("lagsight-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        Folder(path)
+        Folder(path, alone)
     }
 }
 

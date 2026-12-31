@@ -20,7 +20,7 @@
 
   const FEW = 4;
   const levels = {
-    low: t('غير مؤكد', 'Not certain'),
+    low: t('غير مؤكد', 'Uncertain'),
     medium: t('ثقة متوسطة', 'Medium confidence'),
     high: t('ثقة عالية', 'High confidence'),
   };
@@ -51,7 +51,7 @@
     <p class="empty">
       {t(
         'لم يُسجَّل شيء حتى الآن. كل عطل سيظهر هنا بوقته ومدته ومكانه، حتى لو حدث والنافذة مغلقة.',
-        'Nothing has been recorded so far. Every fault will show up here with its time, length and place, even if it happens while the window is closed.',
+        'Nothing recorded yet. Every fault will show up here with its time, duration and location, even if it happens while the window is closed.',
       )}
     </p>
   {:else}
@@ -101,7 +101,7 @@
                   </svg>
                 </button>
               {:else if row.end === null}
-                {t('مستمر منذ', 'Going on for')} {duration(now - row.start, true)}
+                {t('مستمر منذ', 'Ongoing for')} {duration(now - row.start, true)}
               {:else if row.end > row.start}
                 {duration(row.end - row.start)}
               {/if}

@@ -10,32 +10,24 @@ use lagsight_core::store::{self, Store};
 use lagsight_overlay::key::Key;
 use lagsight_overlay::picture::Face;
 use lagsight_overlay::spot::Spot;
+use lagsight_overlay::when::When;
 use lagsight_overlay::{Host, Wishes};
-use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Manager};
 
 const WHEN: &str = "overlay";
+const SHOWN: &str = "overlay_shown";
 const SPOT: &str = "overlay_spot";
 const KEY: &str = "lag_key";
 const OTHERS: &str = "other_games";
-
-/// When the small window is there.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum When {
-    #[default]
-    Always,
-    /// Only while something is wrong. Then nothing lies over the game the rest of the time.
-    Trouble,
-    Never,
-}
 
 /// What the user wants to have during play.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Choices {
     pub when: When,
+    /// The last choice with which the small window was there at all, for when it comes back.
+    shown: When,
     pub spot: Spot,
     pub key: Key,
     /// The small window and the key are there for games other than Overwatch too. Not unless the
@@ -51,6 +43,10 @@ impl Choices {
         if let Some(when) = store.setting(WHEN)? {
             choices.when = serde_json::from_str(&when).unwrap_or_default();
         }
+        choices.shown = choices.when;
+        if let Some(shown) = store.setting(SHOWN)? {
+            choices.shown = serde_json::from_str(&shown).unwrap_or_default();
+        }
         if let Some(spot) = store.setting(SPOT)? {
             choices.spot = serde_json::from_str(&spot).unwrap_or_default();
         }
@@ -64,9 +60,22 @@ impl Choices {
     fn save(&self, store: &Store) -> store::Result<()> {
         let json = |value: Result<String, _>| value.expect("it consists of plain values");
         store.set_setting(WHEN, &json(serde_json::to_string(&self.when)))?;
+        store.set_setting(SHOWN, &json(serde_json::to_string(&self.shown)))?;
         store.set_setting(SPOT, &json(serde_json::to_string(&self.spot)))?;
         store.set_setting(OTHERS, &self.others.to_string())?;
         store.set_setting(KEY, self.key.code())
+    }
+
+    pub fn show(&mut self, when: When) {
+        self.when = when;
+        if when != When::Never {
+            self.shown = when;
+        }
+    }
+
+    /// Hides the small window, or brings it back as it was.
+    pub fn toggle(&mut self) {
+        self.show(self.when.toggled(self.shown));
     }
 
     /// Whether anything of this belongs to what is played now.

@@ -21,7 +21,7 @@
     {#if keyed}<kbd>{status.play.key}</kbd>{/if}
   </span>
   <span class={{ hidden: !noted }} aria-live="polite">
-    {#if noted}<Mark tone="good" size={18} />{t('سُجّلت اللحظة', 'Moment noted')}{/if}
+    {#if noted}<Mark tone="good" size={18} />{t('سُجّلت اللحظة', 'Moment saved')}{/if}
   </span>
 </button>
 

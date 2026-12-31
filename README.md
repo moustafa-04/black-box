@@ -38,8 +38,8 @@ did not, and works out which link failed. When the evidence is weak, it says so 
   network cable: it learns what is normal for your line and tells you what to check first.
 - **Explains lag in a match.** Press <kbd>F8</kbd> when you feel it. Lagsight keeps the 30 seconds
   before and after, and looks for the cause.
-- **Sums up what you played.** Afterwards you get one conclusion, such as “5 moments of lag, 4 of
-  them between the router and the provider's device”, and every moment behind it.
+- **Sums up what you played.** Afterwards you get one conclusion, such as “5 lag moments, 4 of
+  them between the router and the provider gateway”, and every moment behind it.
 - **Tells you what to do.** Every fault comes with two or three steps, the most promising one
   first: which cable to change, which program to pause, or what to tell your provider. Lagsight
   itself changes nothing on your PC or router.
@@ -70,7 +70,7 @@ is built and tested in public by GitHub Actions. You can check that your downloa
 file with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify Lagsight_0.9.0_x64-setup.exe --owner moustafa-04
+gh attestation verify Lagsight_0.9.1_x64-setup.exe --owner moustafa-04
 ```
 
 To update, install the new version over the old one. Your history stays.
@@ -95,7 +95,7 @@ yours, please [tell us](../../issues).
 
 ## Games
 
-| Game | Starts by itself | Small window and <kbd>F8</kbd> | Finds the game server |
+| Game | Starts by itself | Overlay and <kbd>F8</kbd> | Finds the game server |
 |---|:---:|:---:|:---:|
 | **Overwatch** | Yes | Yes | With the optional service |
 | Valorant, Call of Duty, Counter-Strike 2, Fortnite, Apex Legends, Marvel Rivals, Rainbow Six Siege, PUBG, Battlefield 6, League of Legends, Dota 2, Rocket League, EA Sports FC 26 | Yes | Only if you turn them on | No |
@@ -134,7 +134,7 @@ A fault in one link affects everything behind it, so *who* is affected gives the
 |---|---|
 | Not even the router | Between your PC and the router |
 | The router, but nothing behind it | The line to the provider |
-| The provider's device, but not the internet | The provider |
+| The provider gateway, but not the internet | The provider |
 | Everything except the game | The game server or the way to it |
 | Everything behind a device, but not the device itself | Nowhere: it just ignores pings |
 

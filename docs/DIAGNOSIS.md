@@ -4,7 +4,7 @@ The app pings every device on the way at the same time and asks one question: wh
 explains best what came back? The code is in `crates/core/src/diagnosis.rs`.
 
 ```
-PC ──► router ──► (middle router) ──► provider's device ──► internet ──► game server
+PC ──► router ──► (middle router) ──► provider gateway ──► internet ──► game server
 ```
 
 A fault in one link affects everything behind it, so the place follows from *who* is affected.

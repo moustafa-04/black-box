@@ -8,6 +8,7 @@ pub mod key;
 pub mod picture;
 pub mod spot;
 mod text;
+pub mod when;
 #[cfg(windows)]
 mod window;
 

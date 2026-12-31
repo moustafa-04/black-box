@@ -259,9 +259,8 @@
     return `${finely ? clock(at) : hour(at)}${name === t('اليوم', 'Today') ? '' : `${t('،', ',')} ${name}`}`;
   };
   function reply(p: Point): string {
-    if (p.lost === p.sent) return t('لم يرجع أي رد', 'No reply came back');
-    const ping =
-      p.ms === null ? '' : t(`زمن الاستجابة ${inline(p.ms)}`, `Reply time ${inline(p.ms)}`);
+    if (p.lost === p.sent) return t('لم يرجع أي رد', 'No reply');
+    const ping = p.ms === null ? '' : t(`زمن الاستجابة ${inline(p.ms)}`, `Latency ${inline(p.ms)}`);
     const most = p.high_ms !== null && p.ms !== null && p.high_ms > p.ms + 5;
     const high = most
       ? t(
@@ -280,7 +279,7 @@
     const texts = [...new Set([...found.flags, ...found.spans].map((it) => it.text))];
     const said = texts.slice(0, 3);
     if (texts.length > 3)
-      said.push(t('وغيرها. كبّر لتراها كلها.', 'And more. Zoom in to see all of it.'));
+      said.push(t('وغيرها. كبّر لتراها كلها.', 'And more. Zoom in to see everything.'));
     if (found.empty) said.push(found.empty);
     else if (found.ping) said.push(reply(found.ping));
     if (found.played) said.push(t('أثناء اللعب', 'During play'));
@@ -394,13 +393,13 @@
   <div class="labels" aria-hidden="true">
     <span class="lane" style:top="0" style:height="{FLAGS}px">{t('شعرتُ بتأخّر', 'I felt lag')}</span>
     <span class="caption" style:top="{FLAGS + 14}px">
-      {t('الاستجابة', 'Reply time')} <bdi>(ms)</bdi>
+      {t('الاستجابة', 'Latency')} <bdi>(ms)</bdi>
     </span>
     <span class="unit" style:top="{FLAGS}px">{top}</span>
     <span class="unit" style:top="{FLAGS + PING / 2}px">{top / 2}</span>
     <span class="unit" style:top="{FLAGS + PING}px">0</span>
     <span class="caption" style:top="{PLACES - 24}px">
-      {t('مكان العطل', 'Place of fault')}
+      {t('مكان العطل', 'Fault location')}
     </span>
     {#each rows as row, i (row.lane)}
       <span
@@ -560,7 +559,7 @@
           >
             <span>
               {empty.kind === 'before'
-                ? t('قبل بدء التسجيل', 'Before recording began')
+                ? t('قبل بدء التسجيل', 'Before recording started')
                 : t('لا توجد بيانات', 'No data')}
             </span>
           </span>
@@ -602,10 +601,7 @@
       {/if}
     {:else if failed}
       <p class="failed">
-        {t(
-          'تعذّرت قراءة السجل. سأحاول من جديد.',
-          'The records could not be read. I will try again.',
-        )}
+        {t('تعذّرت قراءة السجل. سأحاول من جديد.', "The history couldn't be read. Trying again.")}
       </p>
     {/if}
   </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from './language';
+  import { rightToLeft, t } from './language';
   import type { Level } from './api';
 
   let { level }: { level: Level } = $props();
@@ -16,7 +16,7 @@
   <svg width="17" height="14" viewBox="0 0 17 14" aria-hidden="true">
     {#each [0, 1, 2] as bar}
       <rect
-        x={12.5 - bar * 6}
+        x={0.5 + (rightToLeft ? 2 - bar : bar) * 6}
         y={9 - bar * 4}
         width="4"
         height={5 + bar * 4}

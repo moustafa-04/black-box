@@ -228,7 +228,7 @@
     <p class="empty">
       {t(
         'لم تلعب بعد منذ بدأ التسجيل. بعد أول لعب تظهر هنا كل لحظة تأخّر وسببها المرجّح، مع خلاصة واحدة.',
-        'You have not played since recording began. After you play for the first time, every moment of lag and its likely reason shows up here, with one conclusion.',
+        "You haven't played since recording started. After your first game, every lag moment and its likely cause will show up here, with one clear conclusion.",
       )}
     </p>
   {/if}

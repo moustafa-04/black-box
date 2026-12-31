@@ -23,47 +23,49 @@
     tone="bad"
     title={link === 'down'
       ? t('جهازك غير متصل بالشبكة', 'Your PC is not connected to the network')
-      : t('الراوتر لم يعطِ جهازك عنوانًا', 'The router gave your PC no address')}
+      : t('الراوتر لم يعطِ جهازك عنوانًا', "The router didn't give your PC an address")}
   >
     <p>
       {link === 'down'
         ? t(
             'صِل كبل الشبكة أو اتصل بالواي فاي، وتأكد من أن الراوتر يعمل.',
-            'Plug in the network cable or connect to Wi-Fi, and make sure that the router is on.',
+            'Plug in the network cable or connect to Wi-Fi, and make sure the router is on.',
           )
         : t(
             'جهازك موصول، لكنه بلا عنوان على الشبكة. جرّب إعادة تشغيل الراوتر.',
-            'Your PC is connected but has no address on the network. Try restarting the router.',
+            "Your PC is connected but doesn't have a network address. Try restarting the router.",
           )}
     </p>
     <p>
       {t(
         'حين يعود الاتصال أبحث عن طريقك إلى الإنترنت تلقائيًا.',
-        'When the connection is back, I will look for your way to the internet by myself.',
+        'When the connection is back, your route to the internet will be detected automatically.',
       )}
     </p>
   </Verdict>
 {:else if searching}
   <Verdict
     tone="waiting"
-    title={t('أبحث عن طريقك إلى الإنترنت', 'Looking for your way to the internet')}
+    title={t('أبحث عن طريقك إلى الإنترنت', 'Finding your route to the internet')}
   >
     <p>
       {t(
         'أسأل كل جهاز على الطريق عن نفسه. يستغرق هذا بضع ثوانٍ.',
-        'I am asking each device on the way about itself. This takes a few seconds.',
+        'Checking each device along the route. This takes a few seconds.',
       )}
     </p>
   </Verdict>
 {:else}
-  <Verdict tone="doubt" title={t('لم أجد أي جهاز على الطريق', 'I found no device on the way')}>
+  <Verdict tone="doubt" title={t('لم أجد أي جهاز على الطريق', 'No devices found along the route')}>
     <p>
       {t(
         'تأكد من أن كبل الشبكة موصول أو أن الواي فاي متصل، ومن أن الراوتر يعمل.',
-        'Make sure that the network cable is plugged in or Wi-Fi is connected, and that the router is on.',
+        'Make sure the network cable is plugged in or Wi-Fi is connected, and that the router is on.',
       )}
     </p>
-    <p>{t('أعيد البحث تلقائيًا كل نصف دقيقة.', 'I search again by myself every half minute.')}</p>
+    <p>
+      {t('أعيد البحث تلقائيًا كل نصف دقيقة.', 'The search repeats automatically every 30 seconds.')}
+    </p>
   </Verdict>
 {/if}
 

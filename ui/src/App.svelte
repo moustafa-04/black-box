@@ -51,15 +51,15 @@
         return [
           t(
             'الطريق إلى خادم اللعبة لا يُقاس بدون خدمة توقيت الحزم.',
-            'The way to the game server is not measured without the packet timing service.',
+            "The route to the game server isn't measured without the packet timing service.",
           ),
-          t('ما هي؟', 'What is that?'),
+          t('ما هي؟', "What's that?"),
         ];
       case 'outdated':
         return [
           t(
             'خدمة توقيت الحزم من إصدار آخر، فلا يُقاس الطريق إلى خادم اللعبة.',
-            'The packet timing service is from another version, so the way to the game server is not measured.',
+            "The packet timing service is from a different version, so the route to the game server isn't measured.",
           ),
           t('تحديث الخدمة', 'Update the service'),
         ];
@@ -67,7 +67,7 @@
         return [
           t(
             `خدمة توقيت الحزم لا تعمل الآن، والمحاولة مستمرة. رقم الخطأ من ويندوز: ${status.listening.error}.`,
-            `The packet timing service does not work now, and the app keeps trying. The error number from Windows: ${status.listening.error}.`,
+            `The packet timing service isn't working, but the app keeps trying. Windows error code: ${status.listening.error}.`,
           ),
           t('عن الخدمة', 'About the service'),
         ];
@@ -188,7 +188,7 @@
   <div class={['stage', { outage: outage && !setup && !lost }]}>
     <header>
       <p class="question">
-        {setup && !lost ? '' : t('كيف حال الإنترنت الآن؟', 'How is the internet now?')}
+        {setup && !lost ? '' : t('كيف حال الإنترنت الآن؟', "How's the internet right now?")}
       </p>
       {#if status?.mode === 'match' && !setup && !lost}
         <Felt {status} onmark={() => api.mark().then(refresh)} />
@@ -224,11 +224,11 @@
     </header>
 
     {#if lost}
-      <Verdict tone="doubt" title={t('القياس لا يرد', 'The measurements do not answer')}>
+      <Verdict tone="doubt" title={t('القياس لا يرد', "Monitoring isn't responding")}>
         <p>
           {t(
             'لذلك لا أعرف حال الإنترنت الآن. أنهِ البرنامج من الإعدادات وافتحه من جديد.',
-            'So I do not know how the internet is now. Quit the app in the settings and open it again.',
+            'The current state of the internet is unknown. Quit the app in Settings and open it again.',
           )}
         </p>
       </Verdict>
@@ -249,7 +249,7 @@
           >
             <div class="line">
               <span id="kind">
-                {t('كيف يصل الإنترنت إلى بيتك؟', 'How does the internet get into your home?')}
+                {t('كيف يصل الإنترنت إلى بيتك؟', 'How does the internet reach your home?')}
               </span>
               <Kind line={status.line} labelledby="kind" onchange={renamed} />
             </div>
@@ -266,7 +266,7 @@
                 />
                 {t(
                   'شغّل البرنامج مع ويندوز، حتى لا يفوته شيء',
-                  'Start the app with Windows, so that it misses nothing',
+                  "Start the app with Windows so it doesn't miss anything",
                 )}
               </label>
             {/if}
@@ -296,7 +296,7 @@
                 {duration(status.at - status.finding.since, true)}
               </span>
             {/if}
-            <span>{t('بدأت', 'Began at')} {clock(status.finding.since)}</span>
+            <span>{t('بدأت', 'Started at')} {clock(status.finding.since)}</span>
           </p>
         {/if}
         {#each status.headline.details as line}<p>{line}</p>{/each}
@@ -304,7 +304,7 @@
           <p class="warn">
             <Mark tone="doubt" size={18} />{t(
               'القياسات لا تُحفظ على القرص:',
-              'The measurements are not saved to the disk:',
+              "Measurements aren't being saved to disk:",
             )}
             <bdi>{status.storage_error}</bdi>
           </p>
@@ -317,7 +317,7 @@
         <p class="aside">
           {t(
             'لم تؤكد المسار بعد، فالأسماء والأدوار تخمين.',
-            'You have not confirmed the route yet, so the names and roles are guesses.',
+            "You haven't confirmed the route yet, so the names and roles are guesses.",
           )}
           <button type="button" onclick={() => (postponed = false)}>
             {t('تأكيد المسار', 'Confirm the route')}
@@ -330,8 +330,14 @@
             {t('مع', 'With')} <bdi>{status.game?.name}</bdi>
             {t(
               'يُقاس الإنترنت وحده، لا الطريق إلى خادم اللعبة.',
-              'only the internet is measured, not the way to the game server.',
+              'only the internet is measured, not the route to the game server.',
             )}
+            {#if !status.play.others}
+              {t(
+                'النافذة الصغيرة ومفتاح التأخّر متوقفان معها، ويمكنك تفعيلهما من الإعدادات.',
+                'The overlay and the lag hotkey are off for it. You can turn them on in Settings.',
+              )}
+            {/if}
           </span>
         </p>
       {:else if unheard}
@@ -344,7 +350,7 @@
         <p class="aside">
           <span>
             {ended.whole_session
-              ? t('انتهى اللعب', 'You stopped playing')
+              ? t('انتهى اللعب', 'Session ended')
               : t('انتهت المباراة', 'The match is over')}:
             <b>{ended.conclusion}</b>
           </span>

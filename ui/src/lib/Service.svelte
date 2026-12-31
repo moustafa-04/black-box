@@ -41,33 +41,33 @@
     <p>
       {t(
         'أُزيلت الخدمة، ولم يبقَ منها شيء يعمل. كل شيء آخر في البرنامج يعمل كما كان.',
-        'The service was removed, and nothing of it is left running. Everything else in the app works as before.',
+        'The service was removed and is no longer running. Everything else in the app works as before.',
       )}
     </p>
   {:else if service === 'missing'}
     <p>
       {t(
         'خدمة صغيرة اختيارية، تخبر البرنامج متى تصل كل حزمة من خادم اللعبة ومتى تخرج إليه. معها يعرف:',
-        'A small optional service. It tells the app when each packet from the game server arrives and when one leaves for it. With it the app knows:',
+        'A small optional service that tells the app when each packet to and from the game server passes. With it, the app knows:',
       )}
     </p>
     <ul>
       <li>
         {t(
           'أي خادم تلعب عليه، وهل المشكلة في الطريق إليه.',
-          'Which server you play on, and whether the problem is on the way to it.',
+          "Which server you're playing on, and whether the problem is on the route to it.",
         )}
       </li>
       <li>
         {t(
           'التوقفات القصيرة التي تعيدك إلى الخلف، حتى لو بقي زمن الاستجابة طبيعيًا.',
-          'The short stops that pull you back, even if the reply time stays normal.',
+          'The short stalls behind rubber banding, even when latency looks normal.',
         )}
       </li>
       <li>
         {t(
           'هل يضيع ما ترسله أم ما يصلك، وأي برنامج يستهلك الإنترنت بالضبط.',
-          'Whether what you send or what you receive is lost, and exactly which program uses the internet.',
+          'Whether packets are lost on upload or download, and exactly which program is using the internet.',
         )}
       </li>
     </ul>
@@ -79,32 +79,32 @@
     <p>
       {t(
         'عنوان كل حزمة وحجمها ووقتها من سجل ويندوز، أثناء اللعب فقط. لا تقرأ محتوى الحزم ولا تغيّرها، ولا تلمس اللعبة.',
-        'The address, size and time of each packet from the notes of Windows, only during play. It never reads or changes what is in the packets, and does not touch the game.',
+        "Only the address, size and time of each packet, as logged by Windows, and only while you play. It never reads or changes packet contents, and it doesn't touch the game.",
       )}
     </p>
-    <h3>{t('هل فيها خطر على حسابك؟', 'Is it a risk for your account?')}</h3>
+    <h3>{t('هل فيها خطر على حسابك؟', 'Is it a risk to your account?')}</h3>
     <p>
       {t(
         'قليل، لكنه ليس صفرًا. لم أجد حالة حظر بسبب قراءة هذا السجل، لكن اتفاقية',
-        'A small one, but not zero. I found no ban for reading these notes, but the agreement of',
+        'A small one, but not zero. No bans for reading these logs are known, but the license agreement of',
       )} <bdi>Blizzard</bdi>
       {t(
         'تمنع بعبارة عامة كل برنامج غير مصرّح به يجمع معلومات عن ألعابها. القرار لك، وكل شيء آخر يعمل بدونها.',
-        'forbids, in general words, every unauthorized program that collects information about its games. The decision is yours, and everything else works without the service.',
+        'broadly forbids any unauthorized program that collects information about its games. The decision is yours, and everything else works without the service.',
       )}
     </p>
   {:else if service === 'outdated'}
     <p>
       {t(
         'الخدمة المثبّتة من إصدار آخر، فلا يفهمها هذا البرنامج. حدّثها ليعمل التوقيت من جديد.',
-        'The installed service is from another version, so this app does not understand it. Update it to get the timing back.',
+        "The installed service is from a different version that this app can't read. Update it to get packet timing back.",
       )}
     </p>
   {:else}
     <p>
       {t(
         'الخدمة مثبّتة. تعمل وحدها عندما تفتح',
-        'The service is installed. It runs by itself when you open',
+        'The service is installed. It starts automatically when you open',
       )} <bdi>Overwatch</bdi>{t('، وتتوقف بعد إغلاقها.', ' and stops when you close it.')}
     </p>
   {/if}
@@ -118,27 +118,27 @@
     {:else if error === DECLINED}
       {t(
         'لم يتغير شيء، لأنك لم تعطِ الإذن.',
-        'Nothing has changed, because you did not give permission.',
+        "Nothing was changed, because permission wasn't granted.",
       )}
     {:else if error !== null}
-      {t('لم ينجح ذلك. رقم الخطأ من ويندوز:', 'That did not work. The error number from Windows:')}
+      {t('لم ينجح ذلك. رقم الخطأ من ويندوز:', "That didn't work. Windows error code:")}
       <bdi>{error}</bdi>.
     {:else if removed}
       {t(
         'يمكنك تثبيتها من جديد متى شئت من الإعدادات.',
-        'You can install it again in the settings at any time.',
+        'You can reinstall it in Settings at any time.',
       )}
     {:else if done}
-      {t('تم. لا تحتاج أن تفعل شيئًا آخر.', 'Done. You do not have to do anything else.')}
+      {t('تم. لا تحتاج أن تفعل شيئًا آخر.', "Done. There's nothing else you need to do.")}
     {:else if service === 'installed'}
       {t(
         'إزالتها تحتاج إذن المدير أيضًا، ولا تؤثر في بقية البرنامج.',
-        "Removing it needs an administrator's permission too, and does not affect the rest of the app.",
+        "Removing it also needs administrator permission, and doesn't affect the rest of the app.",
       )}
     {:else}
       {t(
         'سيطلب ويندوز إذن المدير مرة واحدة.',
-        "Windows will ask once for an administrator's permission.",
+        'Windows will ask for administrator permission once.',
       )}
     {/if}
   </p>

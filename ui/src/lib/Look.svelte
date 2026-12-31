@@ -27,7 +27,7 @@
   });
   const lasted = $derived.by(() => {
     const { period } = look;
-    if (!period || period.end === null) return period ? t('ما زال مستمرًا', 'Still going on') : null;
+    if (!period || period.end === null) return period ? t('ما زال مستمرًا', 'Still ongoing') : null;
     return period.end > period.start
       ? t(
           `استمر ${duration(period.end - period.start, true)}`,
@@ -83,7 +83,7 @@
             {/if}
           </th>
           <th scope="col" class="n">{t('الاستجابة', 'Usual')}</th>
-          <th scope="col" class="n">{t('الأطول', 'Longest')}</th>
+          <th scope="col" class="n">{t('الأطول', 'Highest')}</th>
           <th scope="col" class="n">{t('ضاع', 'Lost')}</th>
         </tr>
       </thead>
@@ -120,7 +120,7 @@
                   </svg>
                 {:else}
                   <span class="quiet">
-                    {t('ملخص الدقيقة فقط', 'Only the summary of the minute')}
+                    {t('ملخص الدقيقة فقط', 'Minute summary only')}
                   </span>
                 {/if}
               </div>
@@ -166,7 +166,7 @@
       )}
       {#if look.waits.length}{t(
           'لحزم اللعبة: أطول توقف في كل ثانية.',
-          'For game packets: the longest wait in each second.',
+          'For game packets: the longest gap in each second.',
         )}{/if}
     </p>
   {/if}

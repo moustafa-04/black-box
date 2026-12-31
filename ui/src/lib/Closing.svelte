@@ -10,27 +10,27 @@
 
 <dialog bind:this={dialog} aria-labelledby="closing">
   <h2 id="closing">
-    {t('تُغلق النافذة، ويستمر القياس', 'The window closes, and measuring goes on')}
+    {t('تُغلق النافذة، ويستمر القياس', 'The window closes, but monitoring continues')}
   </h2>
   <p>
     {t(
       'يبقى البرنامج بجانب الساعة، وأيقونته تخبرك بحال الإنترنت:',
-      'The app stays beside the clock, and its icon tells you how the internet is:',
+      'The app stays in the system tray, and its icon shows how the internet is doing:',
     )}
   </p>
   <ul>
     <li><Mark tone="good" size={26} />{t('سليم', 'Fine')}</li>
-    <li><Mark tone="doubt" size={26} />{t('غير مؤكد', 'Not certain')}</li>
-    <li><Mark tone="bad" size={26} />{t('توجد مشكلة', 'There is a problem')}</li>
+    <li><Mark tone="doubt" size={26} />{t('غير مؤكد', 'Uncertain')}</li>
+    <li><Mark tone="bad" size={26} />{t('توجد مشكلة', "There's a problem")}</li>
   </ul>
   <p>
     {t(
       'اضغط الأيقونة لتفتح النافذة من جديد. إذا لم تجدها، فاضغط السهم',
-      'Click the icon to open the window again. If you cannot find it, click the arrow',
+      "Click the icon to reopen the window. If you can't find it, click the arrow",
     )} <bdi class="arrow">^</bdi>
     {t(
       'بجانب الساعة، واسحبها منه لتبقى ظاهرة.',
-      'beside the clock and drag the icon out to keep it in sight.',
+      'next to the clock and drag the icon out to keep it visible.',
     )}
   </p>
   <div>
@@ -38,7 +38,7 @@
       {t('فهمت، أغلق النافذة', 'Got it, close the window')}
     </button>
     <button type="button" class="plain" onclick={api.quit}>
-      {t('أوقف القياس وأنهِ البرنامج', 'Stop measuring and quit')}
+      {t('أوقف القياس وأنهِ البرنامج', 'Stop monitoring and quit')}
     </button>
   </div>
 </dialog>

@@ -13,7 +13,7 @@
     ethernet: t('كبل', 'cable'),
     wifi: t('واي فاي', 'Wi-Fi'),
     mobile: t('شريحة اتصال', 'SIM card'),
-    dialed: t('اتصال مباشر بالمزوّد', 'dialed in directly'),
+    dialed: t('اتصال مباشر بالمزوّد', 'direct dial-up'),
     tunnel: 'VPN',
   };
   let open = $state(false);
@@ -23,7 +23,7 @@
 
   function answer(s: Station): [Tone, string] {
     if (s.silent) return ['waiting', t('يتجاهل ping', 'Ignores pings')];
-    if (s.down) return ['bad', t('لا يرد', 'Does not answer')];
+    if (s.down) return ['bad', t('لا يرد', 'Not responding')];
     if (s.figures.last_us == null) return ['waiting', t('ننتظر الرد', 'Waiting for a reply')];
     if (loses(s)) return ['doubt', t('ضاعت بعض ردوده', 'Some replies were lost')];
     return ['good', t('يرد', 'Answers')];
@@ -38,7 +38,7 @@
       case 'works':
         return ['good', t('يعمل', 'Works')];
       case 'fails':
-        return ['bad', t('لا يرد', 'Does not answer')];
+        return ['bad', t('لا يرد', 'Not responding')];
       default:
         return ['waiting', t('لم يُفحص بعد', 'Not checked yet')];
     }
@@ -93,7 +93,7 @@
           <tr>
             <th scope="row">
               <span class="who">
-                <span class="name">{t('أسماء المواقع', 'Names of websites')}</span>
+                <span class="name">{t('أسماء المواقع', 'DNS lookups')}</span>
                 <bdi class="address">DNS</bdi>
               </span>
             </th>
@@ -115,13 +115,13 @@
               <th scope="col">{t('الخادم', 'Server')}</th>
               <th scope="col" class="n">{t('تصلك', 'Received')}</th>
               <th scope="col" class="n">{t('ترسلها', 'Sent')}</th>
-              <th scope="col" class="n">{t('أطول توقف', 'Longest stop')}</th>
+              <th scope="col" class="n">{t('أطول توقف', 'Longest gap')}</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <th scope="row">
-                <span class="name">{t('مع الخادم الآن', 'With the server now')}</span>
+                <span class="name">{t('مع الخادم الآن', 'On this server')}</span>
               </th>
               <td><bdi class="address">{status.server.address}</bdi></td>
               <td class="n">{status.server.received}</td>
@@ -138,15 +138,15 @@
           <thead>
             <tr>
               <th scope="col">{t('جهازك', 'Your PC')}</th>
-              <th scope="col">{t('أكثر برنامج يستخدم الإنترنت', 'Heaviest internet user')}</th>
+              <th scope="col">{t('أكثر برنامج يستخدم الإنترنت', 'Using the internet most')}</th>
               <th scope="col" class="n">{t('تنزيل', 'Download')}</th>
               <th scope="col" class="n">{t('رفع', 'Upload')}</th>
-              <th scope="col" class="n">{t('المعالج', 'Processor')}</th>
+              <th scope="col" class="n">{t('المعالج', 'CPU')}</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <th scope="row"><span class="name">{t('استهلاكه الآن', 'Used now')}</span></th>
+              <th scope="row"><span class="name">{t('استهلاكه الآن', 'In use now')}</span></th>
               <td>
                 {#if status.load.heaviest}
                   <span class="who">
@@ -154,7 +154,7 @@
                     {#if !status.load.exact}<small>{t('تقدير', 'estimate')}</small>{/if}
                   </span>
                 {:else}
-                  <span class="quiet">{t('لا استهلاك يُذكر', 'Hardly anything')}</span>
+                  <span class="quiet">{t('لا استهلاك يُذكر', 'Almost nothing')}</span>
                 {/if}
               </td>
               <td class="n">{mbps(status.load.down_kbps)}</td>
@@ -169,14 +169,14 @@
           'الأزمنة بالملي ثانية (ms)، والفقد',
           'Times are in milliseconds (ms). The values for loss',
         )}
-        {status.server ? t('وأطول توقف ', 'and the longest stop ') : ''}{t(
+        {status.server ? t('وأطول توقف ', 'and the longest gap ') : ''}{t(
           'خلال آخر دقيقة.',
           'are from the last minute.',
         )}
         {#if status.load}
           {t('التنزيل والرفع بوحدة', 'Download and upload are in')} <bdi>Mbps</bdi>{t(
             '، ولجهازك وحده: استهلاك الأجهزة الأخرى في البيت لا يظهر هنا.',
-            ' and for your PC alone: what other devices at home use cannot be seen here.',
+            " and for your PC only. Usage by other devices at home isn't visible here.",
           )}
         {/if}
         {#if status.link.state === 'up'}

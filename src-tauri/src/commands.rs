@@ -1,6 +1,6 @@
 //! Everything the page can ask for.
 
-use crate::play::{self, When};
+use crate::play;
 use crate::system::{self, Service};
 use crate::{window, App};
 use lagsight_core::advice::Page;
@@ -19,6 +19,7 @@ use lagsight_core::text::{self, EventRow};
 use lagsight_core::timeline::{self, Timeline};
 use lagsight_core::{log, report};
 use lagsight_overlay::key::Key;
+use lagsight_overlay::when::When;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
@@ -220,7 +221,7 @@ pub fn mark(app: State<App>) {
 
 #[tauri::command(async)]
 pub fn set_overlay(app: State<App>, when: When) {
-    app.choose(|c| c.when = when);
+    app.choose(|c| c.show(when));
 }
 
 /// The page starts anew afterwards, because everything on it changes.

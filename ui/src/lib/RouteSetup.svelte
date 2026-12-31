@@ -31,7 +31,7 @@
   const names: Record<string, string> = {
     router: t('الراوتر', 'Router'),
     middle: t('الراوتر الوسيط', 'Middle router'),
-    provider: t('جهاز المزوّد', "Provider's device"),
+    provider: t('جهاز المزوّد', 'Provider gateway'),
   };
   /** Nobody's home is further than this from the provider's first device. */
   const SHOWN = 5;
@@ -70,10 +70,11 @@
   async function add(event: SubmitEvent) {
     event.preventDefault();
     const wanted = address.trim();
-    if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(wanted)) {
+    const parts = wanted.split('.');
+    if (parts.length !== 4 || !parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && +p <= 255)) {
       message = t(
         'اكتب العنوان كاملًا، مثل 192.168.1.1',
-        'Write the whole address, such as 192.168.1.1',
+        'Enter a full address, such as 192.168.1.1',
       );
       return;
     }
@@ -88,7 +89,7 @@
     if (!works) {
       message = t(
         'لا يوجد رد من هذا العنوان، لذلك لن يفيد في القياس.',
-        'Nothing answers at this address, so measuring it would not help.',
+        "Nothing responds at this address, so measuring it wouldn't help.",
       );
       return;
     }
@@ -105,21 +106,18 @@
   async function save() {
     const count = (role: Role) => rows.filter((r) => r.role === role).length;
     if (count('provider') > 1) {
-      message = t(
-        'اختر جهازًا واحدًا على الأكثر للمزوّد.',
-        'Choose one device at most for the provider.',
-      );
+      message = t('اختر جهازًا واحدًا على الأكثر للمزوّد.', 'Choose at most one provider gateway.');
       return;
     }
     if (count('middle') > 1) {
-      message = t('اختر راوترًا وسيطًا واحدًا على الأكثر.', 'Choose one middle router at most.');
+      message = t('اختر راوترًا وسيطًا واحدًا على الأكثر.', 'Choose at most one middle router.');
       return;
     }
     const middle = rows.findIndex((r) => r.role === 'middle');
     if (count('provider') && middle > rows.findIndex((r) => r.role === 'provider')) {
       message = t(
         'الراوتر الوسيط يأتي قبل جهاز المزوّد.',
-        "The middle router comes before the provider's device.",
+        'The middle router comes before the provider gateway.',
       );
       return;
     }
@@ -134,13 +132,13 @@
 <section aria-labelledby="route">
   <h1 id="route">
     {confirmed
-      ? t('طريقك إلى الإنترنت', 'Your way to the internet')
-      : t('هل هذا طريقك إلى الإنترنت؟', 'Is this your way to the internet?')}
+      ? t('طريقك إلى الإنترنت', 'Your route to the internet')
+      : t('هل هذا طريقك إلى الإنترنت؟', 'Is this your route to the internet?')}
   </h1>
   <p>
     {t(
       'هذه الأجهزة بالترتيب من جهازك إلى المزوّد. صحّح ما تعرف أنه مختلف، وسمّ كل جهاز كما تحب. إن لم تكن متأكدًا فاترك التخمين كما هو.',
-      'These are the devices in order, from your PC to the provider. Correct what you know to be different, and name each device as you like. If you are not sure, keep the guess.',
+      "These are the devices in order, from your PC to the provider. Correct anything you know is different, and name the devices however you like. If you're not sure, keep the guess.",
     )}
   </p>
 
@@ -157,7 +155,7 @@
           <span class="hidden">
             {t(
               'جهاز لا يكشف عن نفسه، فلا يمكن قياسه وحده.',
-              'A device that does not reveal itself, so it cannot be measured alone.',
+              "A hidden device, so it can't be measured on its own.",
             )}
           </span>
         {:else}
@@ -165,12 +163,12 @@
             <bdi class="address">{row.address}</bdi>
             <small>
               {#if row.rtt !== null}
-                {t('يرد خلال', 'Answers within')} <bdi dir="ltr">{ms(row.rtt)} ms</bdi>
+                {t('يرد خلال', 'Responds within')} <bdi dir="ltr">{ms(row.rtt)} ms</bdi>
               {:else}
                 <!-- One that was added by hand has been tried out. -->
                 {row.ttl === null
                   ? t('يرد على ping', 'Answers pings')
-                  : t('لا يرد على ping', 'Does not answer pings')}
+                  : t('لا يرد على ping', "Doesn't answer pings")}
               {/if}
             </small>
           </span>
@@ -183,7 +181,7 @@
                 onchange={() => rename(row)}
                 aria-label={t(`دور الجهاز ${row.address}`, `Role of the device ${row.address}`)}
               >
-                <option value="provider">{t('جهاز المزوّد', "Provider's device")}</option>
+                <option value="provider">{t('جهاز المزوّد', 'Provider gateway')}</option>
                 <option value="middle">{t('راوتر وسيط', 'Middle router')}</option>
                 <option value="other">{t('جهاز آخر', 'Another device')}</option>
               </select>
@@ -211,7 +209,7 @@
     <label for="middle">
       {t(
         'عندك جهاز آخر في الطريق ولا يظهر؟ إذا كنت تعرف عنوانه فأضفه:',
-        'Another device of yours on the way is missing? If you know its address, add it:',
+        'Is one of your devices missing from the route? If you know its address, add it:',
       )}
     </label>
     <input id="middle" class="ltr" bind:value={address} placeholder="192.168.1.1" />

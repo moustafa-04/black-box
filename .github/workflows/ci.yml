@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths-ignore: ['**.md', 'e2e/**', '.github/workflows/try.yml', '.github/workflows/scan.yml']
+  pull_request:
+    paths-ignore: ['**.md', 'e2e/**', '.github/workflows/try.yml', '.github/workflows/scan.yml']
   workflow_dispatch:
 
 permissions:
@@ -40,9 +42,12 @@ jobs:
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
+      - run: rustup component add clippy
       - run: npm ci --prefix ui --no-audit --no-fund
       - run: npm run check --prefix ui
       - run: cargo test -p lagsight-platform -p lagsight-traffic -- --nocapture --test-threads=1
+      - run: npm run build --prefix ui
+      - run: cargo clippy -p lagsight-platform -p lagsight --all-targets -- -D warnings
       - run: cargo build --release -p lagsight-traffic
       - run: ui/node_modules/.bin/tauri build --config src-tauri/installer/service.json
       - uses: actions/upload-artifact@v7
@@ -53,12 +58,14 @@ jobs:
 
   try:
     needs: windows
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/try.yml
     with:
       run: ${{ github.run_id }}
 
   scan:
     needs: windows
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/scan.yml
     with:
       run: ${{ github.run_id }}
