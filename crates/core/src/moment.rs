@@ -164,7 +164,8 @@ pub fn explain(evidence: &Evidence, at: Now, until: i64) -> Explanation {
             facts.direction = line.direction;
             let alone = |segment| line.segments[..] == [segment];
             if line.hint == Some(Hint::Congestion) && !alone(Segment::Game) {
-                facts.usage = evidence.loads.usage(line.since, to);
+                let troubles = incident::times(evidence.incidents, at);
+                facts.usage = evidence.loads.usage(line.since, to, &troubles);
             }
             let filled = facts.usage.as_ref().is_some_and(|u| u.part == Part::Cause);
             // A PC that has no time to look sees every answer late.

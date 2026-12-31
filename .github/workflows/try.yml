@@ -18,9 +18,9 @@ permissions:
   contents: read
 
 env:
-  # The run that built an older version, to try an upgrade from it: 0.9.1. When it
+  # The run that built an older version, to try an upgrade from it: 0.10.0. When it
   # is gone, only that part is left out. GitHub keeps what it built for 90 days.
-  OLDER: '52950995423'
+  OLDER: '52955394693'
 
 jobs:
   try:

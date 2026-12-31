@@ -75,6 +75,10 @@ const LIGHT_UP_KBPS: f64 = 350.0;
 const BEFORE_MS: i64 = 60_000;
 const EDGE_MS: i64 = 3_000;
 const LATELY_MS: i64 = 30_000;
+/// If this PC moved so many times as much a while ago and the line stayed fast, the traffic of now
+/// cannot have filled it. On a fast line, an ordinary web page is more than a home line can carry
+/// elsewhere.
+const CARRIED: f64 = 5.0;
 
 /// The processors have nothing left to give.
 const BUSY_PCT: f64 = 95.0;
@@ -306,8 +310,8 @@ impl History {
     }
 
     /// How this PC used the network between `since`, when the line got slow, and `until`, compared
-    /// with before.
-    pub fn usage(&self, since: i64, until: i64) -> Option<Usage> {
+    /// with before. `troubles` are the times when the line was bad.
+    pub fn usage(&self, since: i64, until: i64, troubles: &[(i64, i64)]) -> Option<Usage> {
         let during = self.between(since.max(until - LATELY_MS), until);
         let before = self.between(since - BEFORE_MS, since - EDGE_MS);
         if during.clone().count() < 2 {
@@ -321,12 +325,16 @@ impl History {
             Some(before) => during >= heavy && during >= 2.0 * before,
             None => during >= 3.0 * heavy,
         };
-        let part = if rose(
+        let fills =
+            |kbps: f64, of: fn(&Load) -> f64| kbps * CARRIED > self.carried(since, troubles, of);
+        let down = rose(
             down_kbps,
             average(before.clone(), |l| l.down_kbps),
             HEAVY_DOWN_KBPS,
-        ) || rose(up_kbps, average(before, |l| l.up_kbps), HEAVY_UP_KBPS)
-        {
+        ) && fills(down_kbps, |l| l.down_kbps);
+        let up = rose(up_kbps, average(before, |l| l.up_kbps), HEAVY_UP_KBPS)
+            && fills(up_kbps, |l| l.up_kbps);
+        let part = if down || up {
             Part::Cause
         } else if down_kbps < LIGHT_DOWN_KBPS && up_kbps < LIGHT_UP_KBPS {
             Part::None
@@ -341,6 +349,21 @@ impl History {
             program: heaviest.and_then(|l| l.heaviest.as_ref().map(|s| s.program.clone())),
             part,
         })
+    }
+
+    /// The most that went over the line before `since` for at least two looks in a row while nothing
+    /// was wrong with it.
+    fn carried(&self, since: i64, troubles: &[(i64, i64)], of: fn(&Load) -> f64) -> f64 {
+        let fine = |at: i64| {
+            let near = |(from, to): &(i64, i64)| {
+                (from.saturating_sub(EDGE_MS)..=to.saturating_add(EDGE_MS)).contains(&at)
+            };
+            at <= since - EDGE_MS && !troubles.iter().any(near)
+        };
+        let looks = self.0.iter().zip(self.0.iter().skip(1));
+        let both = looks.filter(|((a, _), (b, _))| fine(*a) && fine(*b));
+        both.map(|((_, a), (_, b))| of(a).min(of(b)))
+            .fold(0.0, f64::max)
     }
 
     /// What the PC did, if it stood still or had no time left for anything else.
@@ -588,12 +611,43 @@ mod tests {
 
     #[test]
     fn a_line_that_slows_down_with_this_pc_is_slowed_down_by_it() {
-        let part = |before, during| history(before, during).usage(60_000, 79_000).unwrap().part;
+        let part = |before, during| {
+            history(before, during)
+                .usage(60_000, 79_000, &[])
+                .unwrap()
+                .part
+        };
         assert_eq!(part((300.0, 100.0), (40_000.0, 900.0)), Part::Cause);
         assert_eq!(part((300.0, 100.0), (300.0, 2_000.0)), Part::Cause);
         assert_eq!(part((300.0, 100.0), (320.0, 90.0)), Part::None);
         // It was the same before, when the line was still fast.
         assert_eq!(part((9_000.0, 100.0), (9_500.0, 100.0)), Part::Unclear);
+    }
+
+    #[test]
+    fn a_little_traffic_does_not_fill_a_fast_line() {
+        let line = |fast: std::ops::Range<i64>, now_kbps: f64, troubles: &[(i64, i64)]| {
+            let mut history = History::default();
+            for second in 0..420 {
+                let down_kbps = match second {
+                    s if fast.contains(&s) => 600_000.0,
+                    400.. => now_kbps,
+                    _ => 200.0,
+                };
+                let load = Load {
+                    down_kbps,
+                    ..Load::default()
+                };
+                history.push(second * 1_000, load);
+            }
+            history.usage(400_000, 419_000, troubles).unwrap().part
+        };
+        assert_eq!(line(0..0, 3_000.0, &[]), Part::Cause);
+        assert_eq!(line(100..110, 3_000.0, &[]), Part::Unclear);
+        assert_eq!(line(100..110, 400_000.0, &[]), Part::Cause);
+        // One look alone is no measure, and a line that was slow then was full.
+        assert_eq!(line(100..101, 3_000.0, &[]), Part::Cause);
+        assert_eq!(line(100..110, 3_000.0, &[(101_000, 112_000)]), Part::Cause);
     }
 
     #[test]

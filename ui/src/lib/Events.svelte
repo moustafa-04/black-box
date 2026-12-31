@@ -26,11 +26,13 @@
   };
 
   let all = $state(false);
-  /** The moments whose details are shown, by their start. */
-  const open = new SvelteSet<number>();
+  /** The events whose details are shown. */
+  const open = new SvelteSet<string>();
+
+  const id = (row: EventRow) => `${row.kind} ${row.start}`;
 
   function toggle(row: EventRow) {
-    if (!open.delete(row.start)) open.add(row.start);
+    if (!open.delete(id(row))) open.add(id(row));
   }
 
   const days = $derived.by(() => {
@@ -82,16 +84,21 @@
               {#if row.level && row.level !== 'low'}<small>{levels[row.level]}</small>{/if}
             </span>
             <span class="length">
+              {#if row.end === null}
+                {t('مستمر منذ', 'Ongoing for')} {duration(now - row.start, true)}
+              {:else if row.end > row.start}
+                {duration(row.end - row.start)}
+              {/if}
               {#if row.details.length}
                 <button
                   type="button"
                   class="plain"
-                  aria-expanded={open.has(row.start)}
+                  aria-expanded={open.has(id(row))}
                   onclick={() => toggle(row)}
                 >
                   {t('التفاصيل', 'Details')}
                   <svg
-                    class={{ open: open.has(row.start) }}
+                    class={{ open: open.has(id(row)) }}
                     width="12"
                     height="12"
                     viewBox="0 0 12 12"
@@ -100,10 +107,6 @@
                     <path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.75" />
                   </svg>
                 </button>
-              {:else if row.end === null}
-                {t('مستمر منذ', 'Ongoing for')} {duration(now - row.start, true)}
-              {:else if row.end > row.start}
-                {duration(row.end - row.start)}
               {/if}
             </span>
             <button
@@ -114,7 +117,7 @@
             >
               {clock(row.start)}
             </button>
-            {#if row.details.length && open.has(row.start)}
+            {#if row.details.length && open.has(id(row))}
               <div
                 class="details"
                 transition:slide={{ duration: prefersReducedMotion.current ? 0 : 160 }}

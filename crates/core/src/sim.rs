@@ -67,6 +67,8 @@ pub enum Fault {
     IgnoresPing(Role),
     /// The device forwards normally but skips this share of pings.
     SkipsPings(Role, f64),
+    /// The device forwards normally but answers only so many pings a second.
+    LimitsPings(Role, f64),
     /// The device forwards normally but answers pings this many milliseconds late.
     AnswersLate(Role, f64),
     /// The same, but only every so many milliseconds, for as long as the second number says.
@@ -82,6 +84,8 @@ pub enum Fault {
     /// The server never answers long pings.
     RefusesLarge(Ipv4Addr),
     DnsDown,
+    /// Names are found, but only after so many milliseconds.
+    DnsSlow(f64),
     /// Pings are blocked on this network, everything else works.
     PingsBlocked,
     /// A login page stands in front of everything.
@@ -128,6 +132,8 @@ pub struct Network {
     pub faults: Vec<Fault>,
     /// Packets that `Fault::Hiccups` has counted.
     passed: u32,
+    /// How many pings a device with a limit may still answer, and since when.
+    allowed: Vec<(Role, f64, f64)>,
     /// Stray loss that every real line has.
     pub stray_loss: f64,
     /// How long it takes to look at one hop of the route.
@@ -177,6 +183,7 @@ impl Network {
             rng: Rng::new(seed),
             faults: Vec::new(),
             passed: 0,
+            allowed: Vec::new(),
             stray_loss: 0.0005,
             hop_takes: Duration::ZERO,
             nearest_ms: 40.0,
@@ -233,6 +240,9 @@ impl Network {
                 }
                 Fault::IgnoresPing(r) => lost |= r == role,
                 Fault::SkipsPings(r, p) => lost |= r == role && self.rng.unit() < p,
+                Fault::LimitsPings(r, each_second) if r == role => {
+                    lost |= !self.is_allowed(r, each_second, at);
+                }
                 Fault::AnswersLate(r, extra) if r == role => ms += extra,
                 Fault::BusyAtTimes(r, every, lasts, extra) if r == role => {
                     if kept_back(at + ms, every, lasts) > 0.0 {
@@ -280,6 +290,22 @@ impl Network {
         (!lost).then_some(late)
     }
 
+    /// Routers keep count of what they answer. What is left of one second can be used in the next.
+    fn is_allowed(&mut self, role: Role, each_second: f64, at: f64) -> bool {
+        const AT_ONCE: f64 = 2.0;
+        let index = self.allowed.iter().position(|a| a.0 == role);
+        let index = index.unwrap_or_else(|| {
+            self.allowed.push((role, AT_ONCE, at));
+            self.allowed.len() - 1
+        });
+        let (_, left, since) = &mut self.allowed[index];
+        *left = (*left + (at - *since).max(0.0) * each_second / 1_000.0).min(AT_ONCE);
+        *since = at.max(*since);
+        let allowed = *left >= 1.0;
+        *left -= f64::from(u8::from(allowed));
+        allowed
+    }
+
     fn line_is_cut(&self) -> bool {
         self.faults.iter().any(|f| match f {
             Fault::Cut(s) => depth(*s) <= 3,
@@ -290,7 +316,12 @@ impl Network {
 
     pub fn resolve(&mut self) -> Option<u32> {
         let dead = self.line_is_cut() || self.faults.contains(&Fault::DnsDown);
-        (!dead).then(|| (18_000.0 + self.rng.exponential(6_000.0)) as u32)
+        let slow = self.faults.iter().find_map(|f| match f {
+            Fault::DnsSlow(ms) => Some(ms * 1_000.0),
+            _ => None,
+        });
+        let slow = slow.unwrap_or(0.0);
+        (!dead).then(|| (slow + 18_000.0 + self.rng.exponential(6_000.0)) as u32)
     }
 
     /// A page takes two round trips. What gets lost is sent again a few times before Windows gives

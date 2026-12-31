@@ -36,7 +36,9 @@
     }
     switch (status.dns.state) {
       case 'works':
-        return ['good', t('يعمل', 'Works')];
+        return status.finding?.kind === 'dns'
+          ? ['bad', t('بطيء', 'Slow')]
+          : ['good', t('يعمل', 'Works')];
       case 'fails':
         return ['bad', t('لا يرد', 'Not responding')];
       default:
@@ -99,7 +101,7 @@
             </th>
             <td><span class="state"><Mark tone={dns[0]} size={16} />{dns[1]}</span></td>
             <td class="n">
-              {status.dns.state === 'works' && dns[0] === 'good' ? ms(status.dns.rtt_us) : '–'}
+              {status.dns.state === 'works' && dns[0] !== 'waiting' ? ms(status.dns.rtt_us) : '–'}
             </td>
             <td class="n quiet">–</td>
             <td class="n quiet">–</td>

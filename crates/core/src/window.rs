@@ -142,6 +142,21 @@ impl Window {
         }
     }
 
+    /// What got lost after `from` and was left out of the judgement counts after all.
+    pub fn count_lost(&mut self, from: i64) {
+        for entry in self.entries.iter_mut().filter(|e| e.at > from) {
+            if entry.rtt_us.is_none() && entry.shows == Shows::Nothing {
+                entry.shows = Shows::Everything;
+            }
+        }
+    }
+
+    /// How many short packets sent after `from` got lost, whether that is judged or not.
+    pub fn lost_since(&self, from: i64) -> Counts {
+        let short = self.between(from, i64::MAX).filter(|e| !e.large);
+        Counts::of(short.map(|e| e.rtt_us.is_none()))
+    }
+
     /// Drops what was sent from `from` up to `to` and got lost.
     pub fn forget_lost(&mut self, from: i64, to: i64) {
         self.entries

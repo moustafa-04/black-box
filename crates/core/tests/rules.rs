@@ -615,3 +615,60 @@ fn a_real_outage_behind_a_login_page_is_still_one() {
     assert_eq!(snapshot.state, State::Problem, "{snapshot:#?}");
     assert_eq!(only_incident(&world).kind, FaultKind::Outage);
 }
+
+#[test]
+fn names_that_are_found_late_again_and_again_are_a_problem_of_dns() {
+    // About what Windows takes when the first of two servers is dead.
+    let mut world = after(Fault::DnsSlow(1_000.0), 90.0);
+    let snapshot = expect(&world, Segment::Dns, Level::High);
+    let finding = snapshot.finding.unwrap();
+    assert_eq!(finding.kind, FaultKind::Dns);
+    assert!((900.0..1_200.0).contains(&finding.added_ms.unwrap()));
+    world.net.faults.clear();
+    world.run(60.0);
+    assert_eq!(world.engine.snapshot().state, State::Healthy);
+    let incident = only_incident(&world);
+    assert!(incident.is_slow_dns() && incident.end.is_some());
+}
+
+#[test]
+fn slow_names_that_do_not_matter_are_not_told() {
+    // One of them alone, as any server has now and then.
+    let mut world = World::new(31, targets(false, false));
+    world.run(120.0);
+    for _ in 0..10 {
+        let asked = world.lookups.len();
+        world.net.faults.push(Fault::DnsSlow(2_000.0));
+        while world.lookups.len() == asked {
+            world.run(0.25);
+        }
+        world.net.faults.clear();
+        world.run(60.0);
+    }
+    assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+    // A game needs none.
+    world.engine.set_mode(world.now, Mode::Match);
+    world.net.faults.push(Fault::DnsSlow(2_000.0));
+    world.run(120.0);
+    assert_eq!(world.engine.snapshot().state, State::Healthy);
+    assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+}
+
+#[test]
+fn a_slow_line_makes_names_slow_too() {
+    let mut world = after(Fault::Delay(Segment::Provider, 700.0), 0.0);
+    world.net.faults.push(Fault::DnsSlow(1_400.0));
+    world.run(120.0);
+    let incident = only_incident(&world);
+    assert_eq!(incident.kind, FaultKind::Delay, "{incident:#?}");
+}
+
+#[test]
+fn a_server_that_gets_slow_and_then_dies_has_failed() {
+    let mut world = after(Fault::DnsSlow(1_500.0), 40.0);
+    world.net.faults.push(Fault::DnsDown);
+    world.run(40.0);
+    let incident = only_incident(&world);
+    assert_eq!(incident.kind, FaultKind::Dns);
+    assert!(!incident.is_slow_dns(), "{incident:#?}");
+}

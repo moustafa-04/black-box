@@ -15,7 +15,7 @@ use crate::schedule::{self, Mode};
 use crate::stream::{Direction, Packet, Second, ServerView, Stream};
 use crate::waits::Waits;
 use crate::web::Answer;
-use crate::window::{Entry, Figures, Kind, Shows, Window, ANSWERS_IN_ONE};
+use crate::window::{Counts, Entry, Figures, Kind, Shows, Window, ANSWERS_IN_ONE};
 use serde::Serialize;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
@@ -32,6 +32,12 @@ const RETRACT_MS: i64 = 5_000;
 const DNS_TIMEOUT_MS: i64 = 5_000;
 /// A failed lookup is repeated soon, because one failure proves nothing.
 const DNS_RETRY_MS: i64 = 3_000;
+/// A page asks for many names one after the other, so it takes seconds to open when each of them
+/// takes this much longer than a ping. Windows asks the second server after about a second, so this
+/// is also what one that is dead looks like.
+const DNS_SLOW_US: u32 = 500_000;
+/// Every name can be slow once. These are different ones in a row.
+const DNS_SLOW_TIMES: u32 = 3;
 const WEB_EVERY_MS: i64 = 5_000;
 /// Once it is clear that the web works, there is no hurry to ask again.
 const WEB_AGAIN_MS: i64 = 30_000;
@@ -39,6 +45,17 @@ const WEB_AGAIN_MS: i64 = 30_000;
 const SIGN_IN_FIRST_MS: i64 = 4_000;
 
 const SILENT_AFTER: u32 = 20;
+/// Many routers answer only so many pings a second. That shows when a game starts and they are asked
+/// more often. For so long, what they leave out is not held against the line.
+const TRIAL_MS: i64 = 10_000;
+/// Later on, one that begins with it is found within this time.
+const WATCH_MS: i64 = 20_000;
+/// It leaves out at least this share of them. If the line had lost them, it would have lost as many
+/// of those that go further, and that they fared so much better is no more likely than this.
+const LIMITED: f64 = 0.1;
+/// At the end of the trial that is asked once, and later on twice a second.
+const LUCKY_ONCE: f64 = 0.03;
+const LUCKY: f64 = 0.0005;
 const FIGURES_MS: i64 = 60_000;
 /// Short enough to follow a change, long enough for a number that does not flicker.
 const RECENT_MS: i64 = 8_000;
@@ -241,6 +258,8 @@ struct StationState {
     next_due: i64,
     count: u32,
     silent: bool,
+    /// Since when it looks as if it answers only so many pings a second, and is asked less often.
+    limited: Option<i64>,
     replied: bool,
     lost_in_row: u32,
     /// Whether the answers were late that together are not one result yet.
@@ -266,6 +285,7 @@ impl StationState {
             turn: 0,
             next_due: 0,
             count: 0,
+            limited: None,
             replied: false,
             lost_in_row: 0,
             unfinished: Vec::new(),
@@ -306,6 +326,8 @@ struct Dns {
     first_failure: i64,
     last_failure: i64,
     last: Option<Option<u32>>,
+    /// The latest lookups in a row that took too long: when they were sent, and how long they took.
+    slow: Vec<(i64, u32)>,
     /// Lookups sent up to here failed because the line was down, not because of DNS.
     excused_until: i64,
 }
@@ -367,6 +389,10 @@ pub struct Engine {
     sign_in: SignIn,
     /// The first ping that got lost because pings are blocked, while they are.
     blocked_since: Option<i64>,
+    /// Since when the devices on the way are asked more often, and whether it is clear by now which
+    /// of them put up with it.
+    faster_since: Option<i64>,
+    on_trial: bool,
     link: LinkInfo,
     link_down_since: Option<i64>,
     path_faults: Tracker,
@@ -420,6 +446,8 @@ impl Engine {
             web: Web::default(),
             sign_in: SignIn::check_at(now.mono + SIGN_IN_FIRST_MS),
             blocked_since: None,
+            faster_since: None,
+            on_trial: false,
             link: LinkInfo::default(),
             link_down_since: None,
             path_faults: Tracker::new(0),
@@ -527,6 +555,13 @@ impl Engine {
     pub fn set_mode(&mut self, now: Now, mode: Mode) {
         if self.mode != mode {
             self.mode = mode;
+            self.faster_since = (mode == Mode::Match).then_some(now.mono);
+            self.end_trial();
+            // Every match finds out anew, so that no mistake lasts.
+            for s in &mut self.stations {
+                s.limited = None;
+            }
+            self.on_trial = mode == Mode::Match;
             self.reschedule(now);
         }
     }
@@ -966,7 +1001,10 @@ impl Engine {
         let periods: Vec<i64> = self
             .stations
             .iter()
-            .map(|s| mode.period_ms(s.target.role))
+            .map(|s| match s.limited {
+                Some(_) => Mode::Normal.period_ms(s.target.role),
+                None => mode.period_ms(s.target.role),
+            })
             .collect();
         let turns = schedule::stagger(&periods);
         for ((s, period), turn) in self.stations.iter_mut().zip(periods).zip(turns) {
@@ -1116,6 +1154,11 @@ impl Engine {
         let usual = s.baseline.value();
         let mut late = matches!((rtt_us, usual), (Some(rtt), Some(b)) if rtt > b + margin);
         let mut shows = s.shows;
+        // What was sent before that is known may still be on its way.
+        let asked_too_often = s.limited.is_some_and(|at| probe.sent.mono <= at);
+        if (self.on_trial && role.is_chain() || asked_too_often) && !replied && passed_on {
+            shows = Shows::Nothing;
+        }
         if shows == Shows::Delay {
             s.unfinished.push(late);
             late = s.unfinished.iter().all(|late| *late);
@@ -1142,6 +1185,65 @@ impl Engine {
         })));
     }
 
+    /// Finds the devices that answer only so many pings a second, and asks those less often.
+    fn notice_limits(&mut self, now: Now) {
+        let Some(since) = self.faster_since else {
+            return;
+        };
+        let trial_over = now.mono - since >= TRIAL_MS;
+        if !trial_over {
+            return;
+        }
+        let from = if self.on_trial {
+            since
+        } else {
+            since.max(now.mono - WATCH_MS)
+        };
+        let mut behind = Counts::default();
+        for s in &self.stations {
+            let counts = !s.target.role.is_chain() && !s.silent && s.shows == Shows::Everything;
+            if counts {
+                behind.add(s.window.lost_since(from));
+            }
+        }
+        let lucky = if self.on_trial { LUCKY_ONCE } else { LUCKY };
+        let mut changed = false;
+        let asked_often =
+            |s: &&mut StationState| s.target.role.is_chain() && !s.silent && s.limited.is_none();
+        for s in self.stations.iter_mut().filter(asked_often) {
+            let own = s.window.lost_since(from);
+            if own.bad < 3 || own.share() < LIMITED {
+                continue;
+            }
+            // The share itself is only known roughly.
+            let share = own.share();
+            let rough = (share * (1.0 - share) / f64::from(own.total)).sqrt();
+            if chance_of(behind, share - rough) < lucky {
+                s.limited = Some(now.mono);
+                s.window.forget_lost(from, i64::MAX);
+                changed = true;
+            }
+        }
+        self.end_trial();
+        if changed {
+            self.reschedule(now);
+        }
+    }
+
+    /// What was lost meanwhile by those that have no limit was lost on the line.
+    fn end_trial(&mut self) {
+        if let (true, Some(since)) = (self.on_trial, self.faster_since) {
+            for s in self
+                .stations
+                .iter_mut()
+                .filter(|s| s.shows == Shows::Everything)
+            {
+                s.window.count_lost(since - 1);
+            }
+        }
+        self.on_trial = false;
+    }
+
     fn dns_due(&mut self, now: Now, out: &mut Vec<Effect>) {
         if self.dns.asked.is_none() && now.mono >= self.dns.next_due {
             let token = self.next_token;
@@ -1152,10 +1254,24 @@ impl Engine {
     }
 
     fn finish_dns(&mut self, now: Now, sent: Now, rtt_us: Option<u32>, out: &mut Vec<Effect>) {
+        let far = self.stations.iter();
+        let far = far.filter(|s| s.target.role == Role::Internet);
+        let recent = |s: &StationState| s.window.figures(now.mono - RECENT_MS, now.mono).median_us;
+        let ping = far.filter_map(recent).min().unwrap_or(0);
+        let playing = self.mode == Mode::Match;
         let dns = &mut self.dns;
         dns.asked = None;
         dns.last = Some(rtt_us);
-        if rtt_us.is_some() {
+        // A game needs no names.
+        let slow = rtt_us.filter(|rtt| *rtt >= ping + DNS_SLOW_US && !playing);
+        match slow {
+            Some(rtt) if sent.mono > dns.excused_until => dns.slow.push((sent.mono, rtt)),
+            _ => dns.slow.clear(),
+        }
+        if slow.is_some() {
+            dns.failures = 0;
+            dns.next_due = now.mono + DNS_RETRY_MS;
+        } else if rtt_us.is_some() {
             dns.failures = 0;
             dns.next_due = sent.mono + schedule::DNS_PERIOD_MS;
         } else {
@@ -1186,6 +1302,7 @@ impl Engine {
             return;
         }
         self.notice_silent(now);
+        self.notice_limits(now);
 
         let horizon = self.horizon(now);
         // Once a fault has stopped for certain, its packets say nothing about the next one.
@@ -1295,6 +1412,10 @@ impl Engine {
             self.dns.failures = 0;
             self.dns.excused_until = now.mono;
         }
+        if active.is_some() || blocked || self.mode == Mode::Match {
+            // Whatever makes the line bad makes lookups slow as well.
+            self.dns.slow.clear();
+        }
         let names = (self.dns.failures >= 2).then(|| {
             let level = match self.dns.failures {
                 2 => Level::Medium,
@@ -1306,6 +1427,7 @@ impl Engine {
                 ..Finding::stated(FaultKind::Dns, Segment::Dns, level, first, last)
             }
         });
+        let names = names.or_else(|| slow_names(&self.dns.slow));
         let changes = self.dns_faults.update(now, names.as_ref(), &[]);
         out.extend(changes.into_iter().map(incident));
 
@@ -1402,7 +1524,9 @@ impl Engine {
         let since = slow
             .filter(|i| i.hint == Some(Hint::Congestion))
             .map(|i| now.mono - (now.wall - i.start));
-        if let Some(usage) = since.and_then(|since| self.loads.usage(since, now.mono)) {
+        if let Some(usage) =
+            since.and_then(|since| self.loads.usage(since, now.mono, &self.troubles(now)))
+        {
             self.path_faults.note_usage(usage);
         }
     }
@@ -1567,6 +1691,38 @@ fn view(now: Now, f: &Finding) -> FindingView {
         until: None,
         restless: false,
     }
+}
+
+/// How likely it is that no more than these are bad when each of them is with this probability.
+fn chance_of(counts: Counts, share: f64) -> f64 {
+    let (n, p) = (f64::from(counts.total), share.min(0.999));
+    let mut exactly = (1.0 - p).powf(n);
+    let mut sum = exactly;
+    for k in 1..=counts.bad {
+        let k = f64::from(k);
+        exactly *= (n - k + 1.0) / k * p / (1.0 - p);
+        sum += exactly;
+    }
+    sum
+}
+
+fn slow_names(slow: &[(i64, u32)]) -> Option<Finding> {
+    let count = slow.len() as u32;
+    let (&(first, _), &(last, _)) = (slow.first()?, slow.last()?);
+    let level = match count {
+        ..DNS_SLOW_TIMES => return None,
+        DNS_SLOW_TIMES => Level::Medium,
+        _ => Level::High,
+    };
+    let lately = slow.iter().rev().take(DNS_SLOW_TIMES as usize);
+    let mut took: Vec<u32> = lately.map(|(_, us)| *us).collect();
+    took.sort_unstable();
+    Some(Finding {
+        evidence: f64::from(count),
+        rate: 0.0,
+        added_us: Some(took[took.len() / 2]),
+        ..Finding::stated(FaultKind::Dns, Segment::Dns, level, first, last)
+    })
 }
 
 /// A fault that has stopped, or that keeps stopping, as its incident knows it.

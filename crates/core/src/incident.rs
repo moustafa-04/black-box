@@ -65,6 +65,11 @@ impl Incident {
         usage.is_some_and(|u| u.part == pc::Part::Cause)
     }
 
+    /// Names were found all the time, but late.
+    pub fn is_slow_dns(&self) -> bool {
+        self.kind == FaultKind::Dns && self.added_ms > 0.0 && self.loss_pct == 0.0
+    }
+
     /// What the user is told about it, apart from the numbers.
     fn statement(&self) -> (FaultKind, Vec<Segment>, Level) {
         (self.kind, self.segments.clone(), self.level)
@@ -387,7 +392,13 @@ impl Open {
             last: finding.last_bad.max(first),
         };
         // How much gets lost in a queue is only known from the losses, however long it is slow.
-        if !matches!(finding.kind, FaultKind::Delay | FaultKind::Dns) {
+        // Names that are found late are not lost.
+        let lost = match finding.kind {
+            FaultKind::Delay => false,
+            FaultKind::Dns => finding.added_us.is_none(),
+            _ => true,
+        };
+        if lost {
             self.lost.add(spell, Some(finding.rate * 100.0));
         }
         let added = finding.added_us.map(|us| f64::from(us) / 1000.0);

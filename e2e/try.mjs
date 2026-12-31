@@ -570,7 +570,8 @@ await step('the key marks a moment while the game is in front', async () => {
   await waitForEvent('لحظة تأخّر', 10);
   await sleep(3_500);
   windows.photograph(join(pictures, 'overlay-reason.png'));
-  await button('التفاصيل').first().click();
+  const moment = part('events').locator('li').filter({ hasText: 'لحظة تأخّر' }).first();
+  await moment.getByRole('button', { name: 'التفاصيل' }).click();
   await sleep(400);
   await save('moment.png');
 });
@@ -775,6 +776,10 @@ await step('the network cable is pulled for 25 seconds', async () => {
   await checkIcon(`${NAME}: جهازك غير متصل بالشبكة`, 'icon-unplugged.png');
   await waitForHeadline('ممتاز', 60);
   await waitForEvent(outage, 2, (event) => !running(event));
+  // The log also says what to do about it.
+  const told = part('events').locator('li').filter({ hasText: outage }).first();
+  await told.getByRole('button', { name: 'التفاصيل' }).click();
+  await waitForEvent('ابدأ بهذا: ', 2, (event) => event.includes(outage));
   await save('plugged-in-again.png');
   console.log(await events());
 });

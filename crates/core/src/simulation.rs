@@ -30,6 +30,7 @@ pub enum Scenario {
     BusyPc,
     Unplugged,
     NamesFail,
+    NamesSlow,
     PingsBlocked,
     SignIn,
     SilentDevice,
@@ -40,7 +41,7 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 22] = [
+    pub const ALL: [Scenario; 23] = [
         Scenario::Fine,
         Scenario::RouterLoss,
         Scenario::CableWeak,
@@ -56,6 +57,7 @@ impl Scenario {
         Scenario::BusyPc,
         Scenario::Unplugged,
         Scenario::NamesFail,
+        Scenario::NamesSlow,
         Scenario::PingsBlocked,
         Scenario::SignIn,
         Scenario::SilentDevice,
@@ -87,6 +89,7 @@ impl Scenario {
             Scenario::ServerStalls => vec![Fault::ServerStalls(2_000, 500)],
             Scenario::Unplugged => vec![Fault::Unplugged],
             Scenario::NamesFail => vec![Fault::DnsDown],
+            Scenario::NamesSlow => vec![Fault::DnsSlow(1_000.0)],
             Scenario::PingsBlocked => vec![Fault::PingsBlocked],
             Scenario::SignIn => vec![Fault::SignIn],
             Scenario::SilentDevice => vec![Fault::IgnoresPing(Role::Provider)],
@@ -111,6 +114,8 @@ impl Scenario {
                 busy: "chrome.exe",
                 ..Activity::PLAYING
             },
+            // During a game nobody is told of it, because a game needs no names.
+            Scenario::NamesSlow => Activity::IDLE,
             _ => Activity::PLAYING,
         }
     }
@@ -276,7 +281,8 @@ impl Stage {
             self.events.resume();
             self.asleep = false;
         }
-        let names_failed = self.scenario == Scenario::NamesFail;
+        let about_names = |s| matches!(s, Scenario::NamesFail | Scenario::NamesSlow);
+        let had_names = about_names(self.scenario);
         if scenario.setup() != self.setup || scenario == Scenario::FirstRun {
             let tour = self.tour;
             *self = Stage::new(names, scenario.setup());
@@ -293,7 +299,7 @@ impl Stage {
         }
         self.scenario = scenario;
         self.since = now;
-        if scenario == Scenario::NamesFail || names_failed {
+        if about_names(scenario) || had_names {
             self.monitor.check_names();
         }
         if scenario == Scenario::Sleep {
@@ -398,6 +404,7 @@ mod tests {
             Scenario::ServerStalls => ("المشكلة من خادم اللعبة أو طريقه", 4.0),
             Scenario::Unplugged => ("جهازك غير متصل بالشبكة", 4.0),
             Scenario::NamesFail => ("المواقع لا تُفتح، والمشكلة من الـDNS", 15.0),
+            Scenario::NamesSlow => ("المواقع تُفتح ببطء، والمشكلة من الـDNS", 15.0),
             Scenario::PingsBlocked => ("القياس محجوب، والإنترنت يعمل", 11.0),
             Scenario::SignIn => ("الشبكة تطلب تسجيل الدخول", 11.0),
             Scenario::UnclearPlace => ("توجد مشكلة، ومكانها غير مؤكد", 9.0),
@@ -432,6 +439,10 @@ mod tests {
                 assert_eq!(title(&world), "ممتاز");
 
                 world.net.faults = scenario.faults(middle_router);
+                if scenario.activity().games == 0 {
+                    world.play(None);
+                    world.engine.set_mode(world.now, Mode::Normal);
+                }
                 world.engine.on_link(world.now, world.net.link());
                 world.engine.check_names(world.now);
                 let named = says(&mut world, wanted, limit);

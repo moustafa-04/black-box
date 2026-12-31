@@ -1,5 +1,6 @@
 //! Every sentence the app says about the network, in both languages and in one place.
 
+use crate::advice::{advise, Source};
 use crate::diagnosis::{FaultKind, Hint, Level, Note, Segment};
 use crate::engine::{FindingView, Snapshot, State, Wavers};
 use crate::incident::Incident;
@@ -195,6 +196,13 @@ fn strained(load: &Load) -> String {
 }
 
 fn problem(finding: &FindingView) -> String {
+    if finding.kind == FaultKind::Dns && finding.added_ms.is_some() {
+        return tr!(
+            "المواقع تُفتح ببطء، والمشكلة من الـDNS",
+            "Websites are slow to open because of a DNS problem"
+        )
+        .to_owned();
+    }
     if finding.kind == FaultKind::Dns {
         return tr!(
             "المواقع لا تُفتح، والمشكلة من الـDNS",
@@ -287,6 +295,14 @@ fn places(segments: &[Segment]) -> String {
 
 fn explain(finding: &FindingView) -> Vec<String> {
     let mut details = Vec::new();
+    if let (FaultKind::Dns, Some(took)) = (finding.kind, finding.added_ms) {
+        details.push(trf!(
+            "الخط سليم، لكن خادم أسماء المواقع يحتاج نحو {} ليرد. لا يؤثر هذا في اللعب بعد أن يبدأ.",
+            "The line is fine, but the DNS server takes about {} to respond. This doesn't affect a game once it's running.",
+            ms(took)
+        ));
+        return details;
+    }
     if finding.kind == FaultKind::Dns {
         details.push(
             tr!("الخط سليم، لكن خادم أسماء المواقع لا يرد. جرّب إعادة تشغيل الراوتر أو تغيير الـDNS.", "The line is fine, but the DNS server isn't responding. Try restarting the router or switching to another DNS server.")
@@ -683,8 +699,11 @@ pub fn stand_in() -> &'static str {
         "Latency to the nearest device before it"
     )
 }
-pub fn names_fail() -> &'static str {
-    tr!("الـDNS لا يرد", "DNS isn't responding")
+pub fn names_trouble(slow: bool) -> &'static str {
+    match slow {
+        true => tr!("الـDNS بطيء", "DNS is slow"),
+        false => tr!("الـDNS لا يرد", "DNS isn't responding"),
+    }
 }
 
 /// Why nothing is known about the way to the game server.
@@ -817,6 +836,7 @@ pub fn perhaps(segment: Segment) -> String {
 
 pub fn extent_in_short(finding: &FindingView, at: i64) -> Option<String> {
     Some(match finding.kind {
+        FaultKind::Dns if finding.added_ms.is_some() => tr!("بطيء", "slow").to_owned(),
         FaultKind::Dns => tr!("لا يرد", "no response").to_owned(),
         FaultKind::Outage if finding.restless => tr!("يتقطع", "dropping").to_owned(),
         FaultKind::Outage => match (at - finding.since).max(0) / 1000 {
@@ -898,6 +918,7 @@ pub fn scenario(scenario: Scenario) -> &'static str {
         Scenario::BusyPc => tr!("معالج ممتلئ", "CPU overloaded"),
         Scenario::Unplugged => tr!("كبل الجهاز مفصول", "PC unplugged"),
         Scenario::NamesFail => tr!("تعطّل الـDNS", "DNS failure"),
+        Scenario::NamesSlow => tr!("بطء الـDNS", "Slow DNS"),
         Scenario::PingsBlocked => tr!("طلبات ping محجوبة", "Pings blocked"),
         Scenario::SignIn => tr!("صفحة تسجيل دخول", "Sign-in page"),
         Scenario::SilentDevice => tr!("جهاز لا يرد على ping", "Device ignores pings"),
@@ -949,6 +970,7 @@ pub fn pretends(scenario: Scenario) -> String {
         Scenario::BusyPc => tr!("الشبكة سليمة، لكن المعالج ممتلئ ولا يترك وقتًا للعبة.", "The network is fine, but the CPU is maxed out and leaves no time for the game."),
         Scenario::Unplugged => tr!("كبل الشبكة مفصول من جهازك.", "The network cable is unplugged from your PC."),
         Scenario::NamesFail => tr!("الخط سليم، لكن خادم الأسماء لا يرد.", "The line is fine, but the DNS server isn't responding."),
+        Scenario::NamesSlow => tr!("خادم أسماء المواقع الأول لا يرد، فيُسأل الثاني بعد ثانية.", "The first DNS server doesn't respond, so the second one is asked after a second."),
         Scenario::PingsBlocked => tr!("طلبات ping محجوبة، وكل ما عداها يعمل.", "Pings are blocked, but everything else works."),
         Scenario::SignIn => tr!("لا تمر أي صفحة قبل تسجيل الدخول، كما في الفنادق.", "Nothing gets through before you sign in, as in hotels."),
         Scenario::SilentDevice => tr!("جهاز المزوّد يمرّر الحزم ولا يرد على ping.", "The provider gateway forwards packets but doesn't answer pings."),
@@ -1001,6 +1023,13 @@ fn fault(incident: &Incident) -> String {
             ),
             None => tr!("توقف الحزم للحظات", "Packets stalled briefly").to_owned(),
         },
+        FaultKind::Dns if incident.is_slow_dns() => {
+            return trf!(
+                "تأخّر الـDNS، ويرد بعد نحو {}",
+                "Slow DNS, about {} per lookup",
+                ms(incident.added_ms)
+            )
+        }
         FaultKind::Dns => {
             return tr!("أسماء المواقع لا تُفتح (DNS)", "DNS lookups failed").to_owned()
         }
@@ -1023,6 +1052,67 @@ fn with_place(what: &str, segments: &[Segment], level: Level) -> String {
             places(all)
         ),
     }
+}
+
+/// What the list of events tells about a fault when it is opened: what else was measured, what that
+/// looks like, and what to do about it.
+fn known(incident: &Incident) -> Vec<String> {
+    let mut details = Vec::new();
+    let slower = incident.added_ms;
+    if incident.is_slow_dns() {
+        details.push(
+            tr!(
+                "كان الخط نفسه سليمًا، لكن المواقع كانت تتأخر قبل أن تبدأ بالفتح.",
+                "The line itself was fine, but websites took a while to start loading."
+            )
+            .to_owned(),
+        );
+    } else if incident.kind == FaultKind::Dns {
+        details.push(
+            tr!(
+                "كان الخط نفسه سليمًا، لكن خادم أسماء المواقع لم يرد.",
+                "The line itself was fine, but the DNS server didn't respond."
+            )
+            .to_owned(),
+        );
+    } else if slower >= 1.0 && incident.kind != FaultKind::Delay {
+        details.push(trf!(
+            "وما وصل من الردود تأخّر نحو {}.",
+            "The replies that did arrive were about {} slower.",
+            ms(slower)
+        ));
+    } else if incident.loss_pct >= 0.1 && incident.kind == FaultKind::Delay {
+        details.push(trf!(
+            "وضاع معه نحو {} من الحزم.",
+            "About {} of packets were lost as well.",
+            percent(incident.loss_pct)
+        ));
+    }
+    if let Some(stall) = incident
+        .stall_ms
+        .filter(|_| incident.kind != FaultKind::Stall)
+    {
+        details.push(trf!(
+            "انتظرت اللعبة حزمة من الخادم حتى {}.",
+            "The game waited up to {} for a packet from the server.",
+            ms(f64::from(stall))
+        ));
+    }
+    if incident.level == Level::Low {
+        details.push(
+            tr!(
+                "الدليل أضعف من أن نؤكد المكان.",
+                "The evidence is too weak to be sure of the location."
+            )
+            .to_owned(),
+        );
+    }
+    details.extend(aftermath(incident));
+    let advice = advise(&Source::of_incident(incident));
+    if let Some(step) = advice.steps.first() {
+        details.push(trf!("ابدأ بهذا: {}.", "Try this first: {}.", step.text));
+    }
+    details
 }
 
 /// What else is known about a fault that is over.
@@ -1768,7 +1858,7 @@ pub fn events(store: &Store, limit: u32) -> store::Result<Vec<EventRow>> {
             start: i.start,
             end: i.end,
             text,
-            details: Vec::new(),
+            details: known(&i),
             level: Some(level),
         }
     });
@@ -1864,6 +1954,30 @@ mod tests {
         world.net.faults.extend(faults);
         world.run(seconds);
         headline(&world.engine.snapshot())
+    }
+
+    #[test]
+    fn the_log_tells_more_about_a_fault_when_it_is_opened() {
+        use Segment::{PcRouter, Provider, RouterProvider};
+        let told = |fault: Fault, seconds: f64| {
+            let mut world = World::new(7, targets(false, true));
+            world.run(120.0);
+            world.net.faults.push(fault);
+            world.run(seconds);
+            let [incident] = &world.incidents.values().collect::<Vec<_>>()[..] else {
+                panic!("{:#?}", world.incidents);
+            };
+            let lines = known(incident);
+            println!("{}\n  {}", super::incident(incident).0, lines.join("\n  "));
+            lines.join(" ")
+        };
+        let weak = told(Fault::Loss(RouterProvider, 0.3), 60.0);
+        assert!(weak.contains("كبلًا أو طرف كبل ضعيفًا") && weak.contains("ابدأ بهذا: "));
+        let cut = told(Fault::Cut(PcRouter), 40.0);
+        assert!(cut.contains("كبل جهازك انفصل"));
+        assert!(told(Fault::Delay(Provider, 90.0), 60.0).contains("ازدحامًا"));
+        assert!(told(Fault::DnsDown, 60.0).contains("لم يرد"));
+        assert!(told(Fault::DnsSlow(1_500.0), 60.0).contains("تتأخر"));
     }
 
     /// Every sentence has to work in English too: this goes through all kinds of trouble.

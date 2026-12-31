@@ -73,7 +73,7 @@ is built and tested in public by GitHub Actions. You can check that your downloa
 file with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify Lagsight_0.10.0_x64-setup.exe --owner moustafa-04
+gh attestation verify Lagsight_0.11.0_x64-setup.exe --owner moustafa-04
 ```
 
 To update, install the new version over the old one. Your history stays.

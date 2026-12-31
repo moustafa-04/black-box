@@ -48,6 +48,21 @@ turn a weak cable into the provider's fault, and one that is down for the evenin
 trouble with the game. One public server alone is never called a fault of the line, because the other
 one shows that the line is fine.
 
+Some devices answer only so many pings a second. In normal mode nobody notices, but in match mode
+they are asked four times as often, and what they leave out looks like loss. So the first 10 seconds
+of a match are a trial. What a device on the way leaves out while pings sent after it still get
+through further on is held back until then. A device that leaves out a tenth or more, and clearly
+more than the servers behind it, is asked once a second for the rest of the match, and those losses
+are forgotten. Otherwise they were the line's and count from the beginning. A device whose limit
+shows later is found in the same way, on stricter terms. Every match finds out anew, so no mistake
+lasts longer than that. The place of a fault stays right even then, only the evidence grows more
+slowly.
+
+Names are a matter of their own. If the lookup fails twice, the DNS is to blame. If it works but
+takes at least half a second longer than a ping, three times in a row, the DNS is slow. A slow line
+makes names slow too, so this is only said while the line itself is fine, and never during a match,
+because a game that runs needs no names.
+
 Some lines have a beat: once a second, say, everything is kept back for a moment. Pings that keep
 time as well would meet it again and again on the way to one server and never on the way to the
 next, which looks like trouble with the first one. So the pings do not keep time. They follow each
@@ -160,7 +175,7 @@ pressed. It takes the first of these that fits:
 | Reason | When |
 |---|---|
 | This PC | The game sent nothing for 200 ms, the app itself had to wait 150 ms for a processor, or the processors were 95% busy for 4 seconds, and nothing on the line explains it better |
-| A program on this PC | The line got slow when this PC began to use it at least twice as much as before, and enough to fill a home line |
+| A program on this PC | The line got slow when this PC began to use it at least twice as much as before, and enough to fill a home line. On a line that has carried five times as much without getting slow, it was not enough |
 | A place on the line | The same diagnosis as in the window, over those seconds, or a known fault that was going on |
 | Probably the game server | No ping was lost, but nothing came from the server for 200 ms. "غير مؤكد", because it was only once |
 | Nothing | Everything answered as usual. The app says so instead of guessing |
@@ -225,6 +240,7 @@ The tests run the real engine against a simulated network in virtual time. They 
 | Router fine, the rest bad: cable or intermediate router | `router_fine_and_the_rest_bad_means_cable_or_intermediate_router`, `a_visible_intermediate_router_separates_it_from_the_cable` |
 | Router and MikroTik fine, internet bad: the provider | `router_and_provider_fine_but_internet_bad_means_the_provider`, `one_public_server_in_trouble_is_not_the_providers_fault` |
 | A public server that neglects pings hides no other fault and moves none | `a_public_server_that_neglects_pings_hides_no_fault_and_moves_none`, `a_public_server_that_neglects_pings_is_not_what_was_felt`, `faults_are_located_while_a_public_server_neglects_pings` |
+| A device that limits its replies to pings is no fault when a match begins, and hides none | all of `limits.rs` |
 | Only the game bad: its server or the route to it | `everything_fine_except_the_game_means_the_game_server_or_its_route` |
 | A hop that is silent while later hops are healthy ignores pings | `a_silent_hop_with_healthy_later_hops_is_ignoring_ping`, `a_hop_that_is_silent_from_the_start_is_never_said_to_skip_pings`, `a_hop_that_only_neglects_pings_is_not_a_fault_either`, `a_fault_next_to_a_silent_hop_is_reported_without_guessing_the_side` |
 | A game server that does not answer pings is not lag | `a_game_server_that_never_answers_pings_is_not_lag` |
@@ -243,6 +259,8 @@ The tests run the real engine against a simulated network in virtual time. They 
 | No time is told of twice, and what is over does not count for what comes next | `a_weak_line_is_not_told_of_twice`, `what_is_over_does_not_count_for_what_comes_next` |
 | Never conclude from a single packet | `a_single_lost_packet_never_leads_to_a_conclusion` |
 | Show confidence, and "غير مؤكد" when evidence is weak | `confidence_grows_with_the_evidence`, `weak_evidence_is_called_uncertain` |
+| Slow names are told of, unless the line is slow or a game runs | `names_that_are_found_late_again_and_again_are_a_problem_of_dns`, `slow_names_that_do_not_matter_are_not_told`, `a_slow_line_makes_names_slow_too`, `a_server_that_gets_slow_and_then_dies_has_failed` |
+| A fast line is not said to be full of a little traffic | `a_little_traffic_does_not_fill_a_fast_line` |
 | Sleep and shutdown are "no data", never an outage | all of `gaps.rs` |
 | Normal mode: every target once per second, DNS every 30 s | `normal_mode_probes_every_target_once_per_second`, `dns_is_checked_every_thirty_seconds` |
 | Match mode: 4 per second near, 2 per second far | `match_mode_probes_the_near_path_four_times_and_the_internet_twice` |

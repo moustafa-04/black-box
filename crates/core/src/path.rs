@@ -132,13 +132,10 @@ pub fn legs(snapshot: &Snapshot, listening: Listening) -> Vec<Leg> {
     }
 
     let mut legs: Vec<Leg> = links.into_iter().map(|(_, leg)| leg).collect();
-    if snapshot
-        .finding
-        .as_ref()
-        .is_some_and(|f| f.kind == FaultKind::Dns)
-    {
+    let finding = snapshot.finding.as_ref();
+    if let Some(names) = finding.filter(|f| f.kind == FaultKind::Dns) {
         if let Some(internet) = legs.iter_mut().find(|l| l.role == Role::Internet) {
-            internet.remark = Some(text::names_fail().to_owned());
+            internet.remark = Some(text::names_trouble(names.added_ms.is_some()).to_owned());
             internet.trouble = true;
         }
     }
