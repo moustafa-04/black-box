@@ -309,7 +309,8 @@ await step(older ? 'install the new one while it runs' : 'install', async () => 
 if (older) {
   await step('it goes on where the older one stopped, and asks nothing again', async () => {
     await start();
-    await waitForHeadline('ممتاز', 20);
+    // Nobody has chosen a language yet, so it is that of this Windows.
+    await waitForHeadline('Excellent', 20);
     const [{ kept }] = stored('SELECT count(*) kept FROM samples');
     assert(known > 0 && kept >= known, `${kept} of ${known} measurements are left`);
     console.log(await events());
