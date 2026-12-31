@@ -1045,6 +1045,9 @@ await step('it updates itself, but only to what was published', async () => {
   try {
     github.stdout.on('data', (text) => process.stdout.write(text));
     await once(github.stdout, 'data');
+    // The one that runs still knows where the real one is.
+    await kill();
+    await start();
     await button('الإعدادات').click();
     await button('البحث عن إصدار جديد').click();
     await button(/^التحديث إلى/).waitFor({ timeout: 20_000 });

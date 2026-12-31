@@ -1,6 +1,6 @@
 // The few things about Windows that Node cannot do by itself.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -552,7 +552,22 @@ export const waitForWeb = () =>
       Start-Sleep 1
     }`);
 
-const HOSTS = "$env:SystemRoot\\System32\\drivers\\etc\\hosts";
+const HOSTS = join(process.env.SystemRoot, 'System32/drivers/etc/hosts');
+let usualHosts;
+
+/** Somebody else may be reading it at the moment. */
+function writeHosts(text) {
+  for (let tries = 1; ; tries++) {
+    try {
+      writeFileSync(HOSTS, text);
+      break;
+    } catch (error) {
+      if (tries === 20) throw error;
+      powershell('Start-Sleep -Milliseconds 500');
+    }
+  }
+  powershell('Clear-DnsClientCache');
+}
 
 /**
  * From now on this machine takes itself for github.com, and trusts itself with that. Returns where
@@ -566,17 +581,16 @@ export function pretendToBeGithub(password) {
     Export-PfxCertificate -Cert $mine -FilePath '${file}' -Password $secret \`
       -CryptoAlgorithmOption AES256_SHA256 | Out-Null
     Import-PfxCertificate -FilePath '${file}' -Password $secret \`
-      -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null
-    Add-Content "${HOSTS}" "\`r\`n127.0.0.1 github.com"
-    Clear-DnsClientCache`);
+      -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null`);
+  usualHosts = readFileSync(HOSTS, 'utf8');
+  writeHosts(`${usualHosts}
+127.0.0.1 github.com
+`);
+  console.log(powershell("[Net.Dns]::GetHostAddresses('github.com') -join ' '"));
   return file;
 }
 
-export const leaveGithubAlone = () =>
-  powershell(`
-    $others = Get-Content "${HOSTS}" | Where-Object { $_ -notmatch 'github' }
-    Set-Content "${HOSTS}" $others
-    Clear-DnsClientCache`);
+export const leaveGithubAlone = () => writeHosts(usualHosts);
 
 /** The numbers of the programs with this name. */
 export const idOf = (name) =>
