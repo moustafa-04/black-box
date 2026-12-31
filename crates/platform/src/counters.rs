@@ -140,9 +140,8 @@ fn listed(list: &[u8]) -> Option<Vec<Program>> {
 fn name(list: &[u8], name: &UNICODE_STRING) -> Option<String> {
     let start = (name.Buffer as usize).checked_sub(list.as_ptr() as usize)?;
     let letters = list.get(start..)?.get(..usize::from(name.Length))?;
-    let letters = letters
-        .chunks_exact(2)
-        .map(|two| u16::from_le_bytes([two[0], two[1]]));
+    let (letters, _) = letters.as_chunks::<2>();
+    let letters = letters.iter().map(|two| u16::from_le_bytes(*two));
     Some(
         char::decode_utf16(letters)
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
