@@ -2,6 +2,7 @@
 
 use crate::play;
 use crate::system::{self, Service};
+use crate::update::{self, Found};
 use crate::{window, App};
 use lagsight_core::advice::Page;
 use lagsight_core::language::{self, Language};
@@ -17,6 +18,7 @@ use lagsight_core::simulation::{self, Scenario};
 use lagsight_core::store::{self, Store};
 use lagsight_core::text::{self, EventRow};
 use lagsight_core::timeline::{self, Timeline};
+use lagsight_core::update::SITE;
 use lagsight_core::{log, report};
 use lagsight_overlay::key::Key;
 use lagsight_overlay::when::When;
@@ -36,6 +38,7 @@ pub struct View {
     status: Status,
     simulation: Option<simulation::View>,
     play: Playing,
+    update: update::View,
 }
 
 /// How the user wants to have it during play. It can change without the page: in the menu of the
@@ -115,6 +118,7 @@ pub fn status(app: State<App>) -> Option<View> {
             others: choices.others,
             moving: choices.moving,
         },
+        update: app.updates.view(),
     })
 }
 
@@ -307,6 +311,51 @@ pub fn end_simulation(app: State<App>) {
 #[tauri::command(async)]
 pub fn open_page(page: Page) {
     system::open(page);
+}
+
+/// A page of this project.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Site {
+    /// What is new in the newer version.
+    News,
+    /// The form for a wrong verdict.
+    Report,
+}
+
+/// Opens a page of this project in the browser.
+#[tauri::command(async)]
+pub fn open_site(app: State<App>, site: Site) {
+    let version = env!("CARGO_PKG_VERSION");
+    system::browse(&match site {
+        Site::News => app.updates.page(),
+        Site::Report => {
+            format!("{SITE}/issues/new?template=wrong-verdict.yml&version={version}")
+        }
+    });
+}
+
+#[tauri::command(async)]
+pub fn look_for_updates(app: State<App>) -> Found {
+    app.look_for_updates()
+}
+
+#[tauri::command(async)]
+pub fn want_updates(app: State<App>, on: bool) {
+    app.want_updates(on);
+}
+
+#[tauri::command(async)]
+pub fn hide_update(app: State<App>) {
+    app.hide_update();
+}
+
+/// Ends the app if all goes well. The installer opens it again.
+#[tauri::command(async)]
+pub fn update(app: State<App>, handle: AppHandle) {
+    if app.update() {
+        handle.exit(0);
+    }
 }
 
 /// Always about the real measurements.

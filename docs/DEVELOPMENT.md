@@ -5,7 +5,7 @@
 | Folder | What it is |
 |---|---|
 | `crates/core` | Schedule, diagnosis, incidents, storage, the texts in both languages and a simulated network. Knows nothing about Windows, so its tests run anywhere. |
-| `crates/platform` | Pings, name lookups, the route, the network link, sleep and the list of programs on Windows. Needs no administrator rights. |
+| `crates/platform` | Pings, name lookups, pages over HTTPS, the route, the network link, sleep and the list of programs on Windows. Needs no administrator rights. |
 | `crates/overlay` | The small window over the game, the key that marks a moment, and the icon beside the clock. |
 | `crates/traffic` | The optional service that times the game's packets, and how the app talks to it. |
 | `src-tauri` | The window, the icon beside the clock, and starting with Windows. |
@@ -44,6 +44,9 @@ in for the game, and keeps pictures of it. Windows Defender looks at it too.
 - The service reads addresses, sizes and times, never contents. It has the account with the fewest
   rights that Windows offers for this, takes no orders, runs only while the app listens during a
   game, and lets only one program at a time listen.
+- An update is only ever started by the user, never during play, and only installed if its SHA-256 is
+  the published one. The app looks nowhere but at the releases of this repository, so their names and
+  `SHA256SUMS.txt` have to stay as they are.
 - No verdict from a single packet, and no color without a shape or a word beside it.
 - Every text exists in English and in Arabic.
 

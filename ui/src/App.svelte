@@ -19,6 +19,7 @@
   import Simulation from './lib/Simulation.svelte';
   import Targets from './lib/Targets.svelte';
   import Timeline from './lib/Timeline.svelte';
+  import Update from './lib/Update.svelte';
   import Verdict from './lib/Verdict.svelte';
 
   let status = $state<Status | null>(null);
@@ -74,6 +75,12 @@
       default:
         return null;
     }
+  });
+  /** Nobody wants to hear of it during play, and what is being pretended has no versions. */
+  const update = $derived.by(() => {
+    if (!status || status.simulation || status.game || status.mode === 'match') return null;
+    const { version, wanted, hidden, step } = status.update;
+    return version && ((wanted && !hidden) || step.state !== 'idle') ? status.update : null;
   });
   /** What was measured last says nothing about now. */
   const lost = $derived(missed > 3);
@@ -313,6 +320,7 @@
 
       <Path legs={status.legs} />
       {#if status.advice}<Advice advice={status.advice} />{/if}
+      {#if update}<Update {update} onchange={refresh} />{/if}
       {#if !status.route_confirmed}
         <p class="aside">
           {t(

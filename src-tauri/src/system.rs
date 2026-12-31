@@ -42,6 +42,7 @@ mod imp {
     pub use lagsight_platform::desktop::{
         choose, color_title_bar, offer_icon_again, show, small_icon_size, Entry,
     };
+    pub use lagsight_platform::https::{install, Https};
     use lagsight_platform::service::{self, Installed};
 
     pub fn service() -> Service {
@@ -68,10 +69,32 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::Service;
+    use lagsight_core::update;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     static STARTS: AtomicBool = AtomicBool::new(false);
     static LISTENS: AtomicBool = AtomicBool::new(false);
+
+    /// Knows of no newer version.
+    pub struct Https;
+
+    impl update::Web for Https {
+        fn get(
+            &self,
+            _: update::Request,
+            _: &mut dyn FnMut(usize, Option<usize>),
+        ) -> Result<update::Reply, String> {
+            Err("only Windows can ask".into())
+        }
+
+        fn sha256(&self, _: &[u8]) -> Option<String> {
+            None
+        }
+    }
+
+    pub fn install(_: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 
     pub fn is_on(_: &str) -> bool {
         STARTS.load(Ordering::Relaxed)
@@ -110,6 +133,13 @@ pub fn open(page: Page) {
     });
     if let Err(error) = shown {
         log!("{page:?} could not be opened: {error}");
+    }
+}
+
+/// Shows a page in the browser of the user.
+pub fn browse(address: &str) {
+    if let Err(error) = show(address) {
+        log!("{address} could not be opened: {error}");
     }
 }
 

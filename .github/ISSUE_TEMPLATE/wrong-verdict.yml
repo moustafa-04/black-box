@@ -1,0 +1,78 @@
+name: Wrong diagnosis · تشخيص خاطئ
+description: Lagsight blamed the wrong place, saw a problem that wasn't there, or missed a real one. · أخطأ البرنامج مكان المشكلة، أو رأى مشكلة غير موجودة، أو فاتته مشكلة حقيقية.
+title: 'Wrong diagnosis: '
+labels: [wrong diagnosis]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. These reports are what makes Lagsight more accurate. English or Arabic, both are fine.
+
+        شكرًا لك. هذه البلاغات هي ما يجعل البرنامج أدق. اكتب بالعربية أو بالإنجليزية كما تحب.
+  - type: input
+    id: version
+    attributes:
+      label: Version · الإصدار
+      description: It is at the bottom of the settings. · تجده في آخر الإعدادات.
+      placeholder: 0.12.0
+    validations:
+      required: true
+  - type: dropdown
+    id: what
+    attributes:
+      label: What went wrong? · ما الخطأ؟
+      options:
+        - It blamed the wrong place · حدّد المكان الخطأ
+        - It reported a problem that wasn't there · ذكر مشكلة غير موجودة
+        - It missed a real problem · فاتته مشكلة حقيقية
+        - The suggested fix made no sense · الحل المقترح لا يناسب المشكلة
+    validations:
+      required: true
+  - type: textarea
+    id: said
+    attributes:
+      label: What did Lagsight say? · ماذا قال البرنامج؟
+      description: The sentence in the window or in the event list, and when. A screenshot is fine too. · الجملة التي ظهرت في النافذة أو في قائمة الأحداث، ومتى. وتكفي صورة للشاشة.
+    validations:
+      required: true
+  - type: textarea
+    id: truth
+    attributes:
+      label: What was it really, and how do you know? · ما السبب الحقيقي، وكيف عرفته؟
+      description: For example, the provider confirmed an outage, or another cable solved it. If you only suspect it, say so. · مثلًا أكّد المزوّد العطل، أو زالت المشكلة بعد تبديل الكبل. وإن كنت تخمّن فقط فاذكر ذلك.
+    validations:
+      required: true
+  - type: dropdown
+    id: line
+    attributes:
+      label: How does the internet reach your home? · كيف يصل الإنترنت إلى بيتك؟
+      options:
+        - Fiber · ألياف
+        - DSL
+        - TV cable · كيبل التلفاز
+        - Network cable from the provider · كبل شبكة من المزوّد
+        - 4G or 5G · ‏4G أو 5G
+        - Satellite · قمر صناعي
+        - Antenna on the roof · هوائي على السطح
+        - Something else, or I don't know · غير ذلك، أو لا أعرف
+    validations:
+      required: true
+  - type: dropdown
+    id: wifi
+    attributes:
+      label: Between the PC and the router · بين الجهاز والراوتر
+      options:
+        - Cable · كبل
+        - Wi-Fi · واي فاي
+        - There is no router · لا يوجد راوتر
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Diagnostic information, if you like · معلومات الفحص، إن أردت
+      description: |
+        Settings → Copy diagnostic information, then paste it here. It helps most within a few hours of the problem. **Everybody can read this page**, and the text holds the addresses and names of the devices on your route, the address of the game server and your latest events. Read it first and remove what you don't want to share.
+
+        الإعدادات ← نسخ معلومات الفحص، ثم الصقها هنا. تفيد أكثر إذا نسختها خلال ساعات من المشكلة. **هذه الصفحة يراها الجميع**، والنص فيه عناوين أجهزة المسار وأسماؤها وعنوان خادم اللعبة وآخر الأحداث. اقرأه أولًا واحذف ما لا تريد نشره.
+      render: text

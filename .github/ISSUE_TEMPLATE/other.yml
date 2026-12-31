@@ -1,0 +1,15 @@
+name: Something else · شيء آخر
+description: The app doesn't work as it should, a game isn't recognized, or you have an idea. · البرنامج لا يعمل كما ينبغي، أو لا يتعرّف على لعبة، أو لديك فكرة.
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version · الإصدار
+      description: It is at the bottom of the settings. · تجده في آخر الإعدادات.
+  - type: textarea
+    id: what
+    attributes:
+      label: What is it about? · ما الموضوع؟
+      description: If something doesn't work, say what you did, what you expected and what happened. · إن كان شيء لا يعمل، فاذكر ما فعلته وما توقعته وما حدث.
+    validations:
+      required: true

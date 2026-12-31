@@ -6,6 +6,7 @@ pub mod autostart;
 mod counters;
 pub mod desktop;
 mod dns;
+pub mod https;
 mod icmp;
 mod link;
 mod power;

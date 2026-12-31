@@ -28,6 +28,7 @@ pub mod store;
 pub mod stream;
 pub mod text;
 pub mod timeline;
+pub mod update;
 pub mod waits;
 pub mod web;
 pub mod window;

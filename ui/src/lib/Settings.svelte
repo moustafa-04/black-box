@@ -1,7 +1,15 @@
 <script lang="ts">
   import { t } from './language';
   import Kind from './Kind.svelte';
-  import { api, type About, type Language, type Overlay, type Service, type Status } from './api';
+  import {
+    api,
+    type About,
+    type Found,
+    type Language,
+    type Overlay,
+    type Service,
+    type Status,
+  } from './api';
 
   interface Props {
     about: About;
@@ -55,6 +63,9 @@
   let listening = $state(false);
   let refused = $state(false);
   let service = $state<Service | null>(null);
+  let looking = $state(false);
+  let found = $state<Found | null>(null);
+  const update = $derived(status?.update);
 
   /** Something else takes the stage now. */
   function leave(work: () => void) {
@@ -70,6 +81,18 @@
       copied = 'failed';
     }
     setTimeout(() => (copied = ''), 3000);
+  }
+
+  async function look() {
+    looking = true;
+    found = await api.lookForUpdates().catch(() => 'no_answer' as const);
+    looking = false;
+    onchange();
+  }
+
+  function takeUpdate() {
+    api.update();
+    setTimeout(onchange, 100);
   }
 
   async function takeKey(e: KeyboardEvent) {
@@ -92,6 +115,7 @@
       return;
     }
     listening = refused = false;
+    found = null;
     // Nobody could fix the small window in its place any more.
     if (play?.moving) api.moveOverlay(false).then(onchange);
   }
@@ -321,6 +345,17 @@
       </small>
     </span>
   </button>
+  <button type="button" class="row" onclick={() => leave(() => api.openSite('report'))}>
+    <span>
+      {t('الإبلاغ عن تشخيص خاطئ', 'Report a wrong diagnosis')}
+      <small>
+        {t(
+          'يفتح نموذجًا على GitHub في المتصفح. ما تكتبه فيه يراه الجميع.',
+          'Opens a form on GitHub in your browser. What you write there is public.',
+        )}
+      </small>
+    </span>
+  </button>
   <button type="button" class="row" onclick={() => leave(onquit)}>
     <span>
       {t('إنهاء البرنامج', 'Quit')}
@@ -329,7 +364,63 @@
       </small>
     </span>
   </button>
-  <p>{t('الإصدار', 'Version')} <bdi>{about.version}</bdi></p>
+
+  <h2>{t('الإصدار', 'Version')} <bdi>{about.version}</bdi></h2>
+  <label class="switch row">
+    <span>
+      {t('إخباري بالإصدارات الجديدة', 'Tell me about new versions')}
+      <small>
+        {t(
+          'يسأل GitHub مرة في اليوم، ولا يرسل شيئًا عنك. لا يُنزَّل شيء إلا إذا ضغطت «تحديث».',
+          'Checks GitHub once a day and sends nothing about you. Nothing is downloaded until you click Update.',
+        )}
+      </small>
+    </span>
+    <input
+      type="checkbox"
+      role="switch"
+      checked={update?.wanted ?? true}
+      disabled={!update}
+      onchange={(e) => api.wantUpdates(e.currentTarget.checked).then(onchange)}
+    />
+  </label>
+  {#if update?.version}
+    <button
+      type="button"
+      class="row"
+      disabled={!!status?.game || status?.mode === 'match'}
+      onclick={() => leave(takeUpdate)}
+    >
+      <span>
+        {t('التحديث إلى', 'Update to')} <bdi>{update.version}</bdi>
+        <small>
+          {status?.game || status?.mode === 'match'
+            ? t('متاح بعد انتهاء اللعب.', 'Available after you finish playing.')
+            : t('يُثبَّت ثم يُفتح البرنامج وحده.', 'Installs it and reopens the app.')}
+        </small>
+      </span>
+    </button>
+  {:else}
+    <button type="button" class="row" onclick={look} disabled={looking}>
+      <span>
+        {t('البحث عن إصدار جديد', 'Check for a new version')}
+        <small aria-live="polite">
+          {#if looking}
+            {t('جارٍ البحث…', 'Checking…')}
+          {:else if found === 'nothing'}
+            {t('لديك أحدث إصدار.', 'You have the latest version.')}
+          {:else if found === 'no_answer'}
+            {t('لا يرد GitHub الآن. حاول لاحقًا.', "GitHub isn't responding. Try again later.")}
+          {:else}
+            {t(
+              'يبحث الآن بدل انتظار الفحص اليومي.',
+              'Checks now instead of waiting for the daily check.',
+            )}
+          {/if}
+        </small>
+      </span>
+    </button>
+  {/if}
 </div>
 
 <style>

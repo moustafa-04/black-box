@@ -5,6 +5,7 @@ mod commands;
 mod play;
 mod system;
 mod tray;
+mod update;
 mod window;
 
 use lagsight_core::language::{self, Language};
@@ -33,6 +34,7 @@ struct App {
     close_explained: AtomicBool,
     bounds: Mutex<Option<window::Bounds>>,
     play: play::Play,
+    updates: update::Updates,
 }
 
 impl App {
@@ -190,6 +192,7 @@ fn main() {
                 close_explained: AtomicBool::new(false),
                 bounds: Mutex::default(),
                 play: play::Play::default(),
+                updates: update::Updates::default(),
             });
             app.state::<App>().find_language(new_here);
             app.state::<App>().find_line();
@@ -204,6 +207,7 @@ fn main() {
                 log!("no icon beside the clock: {error}");
             }
             App::recall(app.handle().clone());
+            update::follow(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -231,6 +235,11 @@ fn main() {
             commands::set_tour,
             commands::end_simulation,
             commands::open_page,
+            commands::open_site,
+            commands::look_for_updates,
+            commands::want_updates,
+            commands::hide_update,
+            commands::update,
             commands::debug_report,
             commands::ready,
             commands::close_window,

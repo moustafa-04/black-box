@@ -552,5 +552,35 @@ export const waitForWeb = () =>
       Start-Sleep 1
     }`);
 
+const HOSTS = "$env:SystemRoot\\System32\\drivers\\etc\\hosts";
+
+/**
+ * From now on this machine takes itself for github.com, and trusts itself with that. Returns where
+ * the certificate is.
+ */
+export function pretendToBeGithub(password) {
+  const file = join(process.env.PUBLIC, 'github.pfx');
+  powershell(`
+    $mine = New-SelfSignedCertificate -DnsName github.com -CertStoreLocation Cert:\\LocalMachine\\My
+    $secret = ConvertTo-SecureString '${password}' -AsPlainText -Force
+    Export-PfxCertificate -Cert $mine -FilePath '${file}' -Password $secret \`
+      -CryptoAlgorithmOption AES256_SHA256 | Out-Null
+    Import-PfxCertificate -FilePath '${file}' -Password $secret \`
+      -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null
+    Add-Content "${HOSTS}" "\`r\`n127.0.0.1 github.com"
+    Clear-DnsClientCache`);
+  return file;
+}
+
+export const leaveGithubAlone = () =>
+  powershell(`
+    $others = Get-Content "${HOSTS}" | Where-Object { $_ -notmatch 'github' }
+    Set-Content "${HOSTS}" $others
+    Clear-DnsClientCache`);
+
+/** The numbers of the programs with this name. */
+export const idOf = (name) =>
+  powershell(`(Get-Process ${name} -ErrorAction SilentlyContinue).Id -join ' '`);
+
 /** The whole desktop, to see the real window with its title bar. */
 export const photograph = (file) => powershell(PHOTO(file));

@@ -160,6 +160,7 @@ export interface Status {
     /** The small window over the game can be dragged to another place. */
     moving: boolean;
   };
+  update: Update;
   /** Set while everything above is only pretended. */
   simulation: { scenario: string; pretends: string; tour: boolean } | null;
 }
@@ -316,6 +317,21 @@ export interface Choice {
   name: string;
 }
 
+/** A newer version, and what becomes of it. */
+export interface Update {
+  /** The user wants to be told. */
+  wanted: boolean;
+  version: string | null;
+  /** The user does not want to hear of this one again. */
+  hidden: boolean;
+  step:
+    | { state: 'idle' | 'installing' }
+    | { state: 'loading'; percent: number }
+    | { state: 'failed'; why: 'no_answer' | 'damaged' | 'refused' };
+}
+
+export type Found = 'newer' | 'nothing' | 'no_answer';
+
 export interface About {
   language: Language;
   version: string;
@@ -354,6 +370,13 @@ export const api = {
   simulate: (scenario: string) => invoke<void>('simulate', { scenario }),
   setTour: (on: boolean) => invoke<void>('set_tour', { on }),
   endSimulation: () => invoke<void>('end_simulation'),
+  /** What is new, or the form for a wrong verdict. */
+  openSite: (site: 'news' | 'report') => invoke<void>('open_site', { site }),
+  lookForUpdates: () => invoke<Found>('look_for_updates'),
+  wantUpdates: (on: boolean) => invoke<void>('want_updates', { on }),
+  hideUpdate: () => invoke<void>('hide_update'),
+  /** The app ends if it works, and comes back as the new version. */
+  update: () => invoke<void>('update'),
   openPage: (page: Page) => invoke<void>('open_page', { page }),
   debugReport: () => invoke<string>('debug_report'),
   ready: () => invoke<void>('ready'),

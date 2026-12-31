@@ -58,6 +58,7 @@ did not, and works out which link failed. When the evidence is weak, it says so 
 
 ![A download on the PC fills the line, and Lagsight lists three steps: pause it in steam.exe, limit its speed, and turn on QoS in the router](docs/pictures/advice.png)
 
+![The list of events, where every fault opens to show what was measured and what to try first](docs/pictures/events.png)
 <sub>The pictures come from the simulation built into the app, not from anybody's real connection.</sub>
 
 ## Install
@@ -73,10 +74,13 @@ is built and tested in public by GitHub Actions. You can check that your downloa
 file with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify Lagsight_0.11.0_x64-setup.exe --owner moustafa-04
+gh attestation verify Lagsight_0.12.0_x64-setup.exe --owner moustafa-04
 ```
 
-To update, install the new version over the old one. Your history stays.
+**Updates.** Lagsight tells you when there is a new version, and one click installs it. It downloads
+nothing before you click, checks that the file is the published one, and keeps your history. You can
+turn this off in the settings. Versions before 0.12.0 can't do this yet: install the new one over
+them once.
 
 ## Connections
 
@@ -122,7 +126,8 @@ small window is an ordinary Windows window that lets every click through.
 the measurements themselves: pings to the devices on your route, to `1.1.1.1` and `8.8.8.8` and,
 during a match, towards the game server, as well as lookups of four well-known names. After the
 start, on every new network and when all pings fail, it also opens a test page of Cloudflare and one
-of Microsoft, to see whether the web works or a login page stands in the way.
+of Microsoft, to see whether the web works or a login page stands in the way. Once a day it asks
+GitHub for the number of the newest version, unless you turn that off.
 
 > [!IMPORTANT]
 > We know of no ban because of Lagsight. But Blizzard's agreement forbids, in general words, any
@@ -157,8 +162,8 @@ lines, faults that come and go, and devices that answer when they like.
 
 ## Contributing
 
-Reports of wrong verdicts are the most useful thing you can send: open an
-[issue](../../issues) and say what Lagsight claimed and what it really was. To work on the code,
+Reports of wrong verdicts are the most useful thing you can send: fill in
+[this form](../../issues/new?template=wrong-verdict.yml), or open it from the settings. To work on the code,
 start with [the guide for developers](docs/DEVELOPMENT.md). It is written in Rust, with Tauri 2 for
 the window and Svelte 5 for the page inside it.
 

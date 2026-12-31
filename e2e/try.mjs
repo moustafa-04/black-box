@@ -1,6 +1,7 @@
 // Installs the finished app on a real Windows and uses it the way a person would.
 //   node e2e/try.mjs <installer.exe> <folder for pictures> [installer of an older version]
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   copyFileSync,
@@ -1023,6 +1024,62 @@ await step('it is removed in the settings', async () => {
   await save('service-removed.png');
   assert(leftNothing(), 'something was left behind');
   await button(/^إغلاق$/).click();
+});
+
+// ---- a newer version ---------------------------------------------------------------------------
+
+await step('it is the newest version so far', async () => {
+  await button('الإعدادات').click();
+  await button('البحث عن إصدار جديد').click();
+  await page.getByText('لديك أحدث إصدار').waitFor({ timeout: 20_000 });
+  await save('newest.png');
+  await page.keyboard.press('Escape');
+});
+
+await step('it updates itself, but only to what was published', async () => {
+  const certificate = windows.pretendToBeGithub('Only-Here-1');
+  const script = join(import.meta.dirname, 'github.mjs');
+  const github = spawn(process.execPath, [script, certificate, 'Only-Here-1', installer], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  try {
+    github.stdout.on('data', (text) => process.stdout.write(text));
+    await once(github.stdout, 'data');
+    await button('الإعدادات').click();
+    await button('البحث عن إصدار جديد').click();
+    await button(/^التحديث إلى/).waitFor({ timeout: 20_000 });
+    await page.keyboard.press('Escape');
+    const offer = page.locator('section[aria-labelledby=update]');
+    await offer.waitFor({ timeout: 3_000 });
+    await save('update.png');
+
+    await button('تحديث الآن').click();
+    await offer.getByText('لا يطابق الملف المنشور').waitFor({ timeout: 30_000 });
+    await save('update-damaged.png');
+    assert(!existsSync(join(data, 'updates')), 'the wrong file was kept');
+
+    const before = windows.idOf('lagsight');
+    const [{ known }] = stored('SELECT count(*) known FROM samples');
+    const began = Date.now();
+    await button('حاول من جديد').click();
+    let now;
+    await until('the new version runs', 90, () => {
+      now = windows.idOf('lagsight');
+      return now !== '' && now !== before;
+    });
+    console.log(`${before} became ${now} after ${((Date.now() - began) / 1_000).toFixed(1)} s`);
+    windows.photograph(join(pictures, 'updated.png'));
+    await browser.close().catch(() => {});
+    await connect();
+    await waitForHeadline('ممتاز', 20);
+    assert.equal(windows.owner('lagsight'), 'tester');
+    const [{ kept }] = stored('SELECT count(*) kept FROM samples');
+    assert(kept >= known, `${kept} of ${known} measurements are left`);
+    await save('updated-page.png');
+  } finally {
+    github.kill();
+    windows.leaveGithubAlone();
+  }
 });
 
 // ---- the end -----------------------------------------------------------------------------------
