@@ -11,24 +11,39 @@ const TIMEOUT: Duration = Duration::from_millis(2_500);
 /// Looking up a name on a dead line can take much longer than this.
 const LIMIT: Duration = Duration::from_secs(4);
 
-/// Asks two well-known pages for an answer only they can give. The login page that some providers
-/// put in front of everything when a subscription ends does not pass for the internet.
-pub fn works() -> bool {
-    any(vec![cloudflare, microsoft], LIMIT)
+/// What came back from the web, from the worst to the best.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Answer {
+    Nothing,
+    /// Somebody else answers in place of the page: the login page of a hotel or a café, or the one
+    /// that some providers put in front of everything when a subscription ends.
+    SignIn,
+    Works,
 }
 
-fn cloudflare() -> bool {
+/// Asks two well-known pages for an answer only they can give.
+pub fn ask() -> Answer {
+    best(vec![cloudflare, microsoft], LIMIT)
+}
+
+fn cloudflare() -> Answer {
     let address = SocketAddr::from(([1, 1, 1, 1], 80));
-    answers(address, "1.1.1.1", "/", "cloudflare")
+    fetch(address, "1.1.1.1", "/", |page| {
+        page.header("server") == Some("cloudflare")
+    })
 }
 
-fn microsoft() -> bool {
+fn microsoft() -> Answer {
     static LOOKING: AtomicBool = AtomicBool::new(false);
     let host = "www.msftconnecttest.com";
     alone(&LOOKING, || (host, 80).to_socket_addrs().ok())
         .flatten()
         .and_then(|mut found| found.find(SocketAddr::is_ipv4))
-        .is_some_and(|a| answers(a, host, "/connecttest.txt", "microsoft connect test"))
+        .map_or(Answer::Nothing, |a| {
+            fetch(a, host, "/connecttest.txt", |page| {
+                page.status == 200 && page.body.trim() == "microsoft connect test"
+            })
+        })
 }
 
 /// Does this unless it is still being done from before. Nothing can stop a lookup that hangs, so on a
@@ -43,27 +58,65 @@ fn alone<T>(busy: &AtomicBool, what: impl FnOnce() -> T) -> Option<T> {
 }
 
 /// Runs all checks at the same time, until one succeeds, all have failed or the time is up.
-fn any(checks: Vec<fn() -> bool>, limit: Duration) -> bool {
+fn best(checks: Vec<fn() -> Answer>, limit: Duration) -> Answer {
     let end = Instant::now() + limit;
-    let (answer, wait) = channel();
+    let (sender, wait) = channel();
     for check in checks {
-        let answer = answer.clone();
+        let sender = sender.clone();
         // If no thread can start, the check has not succeeded.
         let _ = Builder::new().name("web check".into()).spawn(move || {
-            let _ = answer.send(check());
+            let _ = sender.send(check());
         });
     }
-    drop(answer);
-    std::iter::from_fn(|| {
+    drop(sender);
+    let mut best = Answer::Nothing;
+    while best != Answer::Works {
         let left = end.saturating_duration_since(Instant::now());
-        wait.recv_timeout(left).ok()
-    })
-    .any(|worked| worked)
+        match wait.recv_timeout(left) {
+            Ok(answer) => best = best.max(answer),
+            Err(_) => break,
+        }
+    }
+    best
 }
 
-/// Whether the start of the answer contains `proof`, ignoring case.
-fn answers(address: SocketAddr, host: &str, path: &str, proof: &str) -> bool {
-    let fetch = || -> std::io::Result<String> {
+/// The beginning of an answer, in small letters.
+struct Page<'a> {
+    status: u16,
+    head: &'a str,
+    body: &'a str,
+}
+
+impl<'a> Page<'a> {
+    fn read(answer: &'a str) -> Option<Page<'a>> {
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((answer, ""));
+        let (first, head) = head.split_once("\r\n").unwrap_or((head, ""));
+        let mut words = first.split_ascii_whitespace();
+        words.next().filter(|word| word.starts_with("http/"))?;
+        let status = words.next()?.parse().ok()?;
+        Some(Page { status, head, body })
+    }
+
+    fn header(&self, name: &str) -> Option<&'a str> {
+        let mut headers = self.head.lines().filter_map(|line| line.split_once(':'));
+        headers.find(|h| h.0 == name).map(|h| h.1.trim())
+    }
+
+    /// A page that wants something from the user. A proxy that only refuses is something else.
+    fn asks_to_sign_in(&self) -> bool {
+        match self.status {
+            // This is what 511 was made for, though hardly anybody uses it.
+            511 => true,
+            301 | 302 | 303 | 307 | 308 => self.header("location").is_some(),
+            200 => self.body.contains("<html") || self.body.contains("<!doctype html"),
+            _ => false,
+        }
+    }
+}
+
+/// Whether the page there is the real one.
+fn fetch(address: SocketAddr, host: &str, path: &str, is_real: fn(&Page) -> bool) -> Answer {
+    let answer = || -> std::io::Result<String> {
         let mut stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
@@ -75,7 +128,12 @@ fn answers(address: SocketAddr, host: &str, path: &str, proof: &str) -> bool {
         let _ = stream.take(4_096).read_to_end(&mut answer);
         Ok(String::from_utf8_lossy(&answer).to_ascii_lowercase())
     };
-    fetch().is_ok_and(|answer| answer.contains(proof))
+    let answer = answer().unwrap_or_default();
+    match Page::read(&answer) {
+        Some(page) if is_real(&page) => Answer::Works,
+        Some(page) if page.asks_to_sign_in() => Answer::SignIn,
+        _ => Answer::Nothing,
+    }
 }
 
 #[cfg(test)]
@@ -95,29 +153,59 @@ mod tests {
         address
     }
 
-    #[test]
-    fn the_real_page_counts() {
-        let page = serve("HTTP/1.1 301 Moved Permanently\r\nServer: cloudflare\r\n\r\n");
-        assert!(answers(page, "1.1.1.1", "/", "cloudflare"));
+    fn at_cloudflare(answer: &'static str) -> Answer {
+        fetch(serve(answer), "1.1.1.1", "/", |page| {
+            page.header("server") == Some("cloudflare")
+        })
     }
 
     #[test]
-    fn a_login_page_in_its_place_does_not() {
-        let page = serve("HTTP/1.1 302 Found\r\nLocation: http://hotspot.local/login\r\n\r\n");
-        assert!(!answers(page, "1.1.1.1", "/", "cloudflare"));
+    fn the_real_page_counts() {
+        let page = "HTTP/1.1 301 Moved Permanently\r\nLocation: https://1.1.1.1/\r\nServer: cloudflare\r\n\r\n";
+        assert_eq!(at_cloudflare(page), Answer::Works);
+    }
+
+    #[test]
+    fn a_login_page_in_its_place_is_told_apart() {
+        for page in [
+            "HTTP/1.1 302 Found\r\nLocation: http://hotspot.local/login\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!DOCTYPE html><title>Welcome</title>",
+            "HTTP/1.0 511 Network Authentication Required\r\n\r\n",
+            // Its text may well mention the name.
+            "HTTP/1.1 200 OK\r\n\r\n<html>Protected by Cloudflare</html>",
+        ] {
+            assert_eq!(at_cloudflare(page), Answer::SignIn, "{page}");
+        }
+    }
+
+    #[test]
+    fn whoever_only_refuses_is_no_login_page() {
+        for page in [
+            "HTTP/1.1 403 Forbidden\r\n\r\n<html>cloudflare</html>",
+            "HTTP/1.1 502 Bad Gateway\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\nok",
+            "SSH-2.0-dropbear\r\n",
+            "",
+        ] {
+            assert_eq!(at_cloudflare(page), Answer::Nothing, "{page}");
+        }
     }
 
     #[test]
     fn one_success_is_enough_and_a_check_that_hangs_holds_nobody_up() {
         let hangs = || {
             std::thread::sleep(Duration::from_secs(5));
-            true
+            Answer::Works
         };
+        let (nothing, sign_in, works) = (|| Answer::Nothing, || Answer::SignIn, || Answer::Works);
         let limit = Duration::from_millis(200);
         let began = Instant::now();
-        assert!(any(vec![|| false, hangs, || true], limit));
-        assert!(!any(vec![|| false, hangs], limit));
-        assert!(!any(vec![|| false, || false], Duration::from_secs(60)));
+        assert_eq!(best(vec![nothing, hangs, works], limit), Answer::Works);
+        assert_eq!(best(vec![sign_in, works], limit), Answer::Works);
+        assert_eq!(best(vec![nothing, hangs], limit), Answer::Nothing);
+        assert_eq!(best(vec![sign_in, hangs], limit), Answer::SignIn);
+        let long = Duration::from_secs(60);
+        assert_eq!(best(vec![nothing, sign_in, nothing], long), Answer::SignIn);
         assert!(began.elapsed() < Duration::from_secs(2));
     }
 
@@ -134,6 +222,6 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
-        assert!(!answers(address, "1.1.1.1", "/", "cloudflare"));
+        assert_eq!(fetch(address, "1.1.1.1", "/", |_| true), Answer::Nothing);
     }
 }

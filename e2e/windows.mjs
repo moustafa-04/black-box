@@ -511,6 +511,11 @@ export const pointAtIcon = () =>
       Start-Sleep -Milliseconds 100
     }`);
 
+/** The address of the router that this machine goes through. */
+export const gateway = () =>
+  powershell(`(Get-NetRoute -DestinationPrefix '0.0.0.0/0' |
+    Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1).NextHop`);
+
 export const adapters = () =>
   powershell(`Get-NetAdapter -IncludeHidden | Where-Object Status -ne 'Not Present' |
     Format-Table -AutoSize Name, InterfaceDescription, HardwareInterface, Status | Out-String -Width 200`);

@@ -158,7 +158,7 @@ pub fn read(store: &Store, from: i64, to: i64, wanted: i64, now: i64) -> Result<
         from,
         to,
         step_ms: step,
-        usual_ms: usual.values().min().copied().map(to_ms),
+        usual_ms: usual_now(store, &usual)?.map(to_ms),
         rows: rows(middle, names_failed),
         // Two steps are about as many points on the screen.
         spans: spans(&faults, middle, 2 * step),
@@ -172,6 +172,13 @@ pub fn read(store: &Store, from: i64, to: i64, wanted: i64, now: i64) -> Result<
         games: games.collect(),
         matches: matches.collect(),
     })
+}
+
+/// What is usual on the network of now. On another one it may be something quite different.
+fn usual_now(store: &Store, usual: &HashMap<TargetId, u32>) -> Result<Option<u32>> {
+    let here = store.targets()?;
+    let here = here.iter().filter_map(|t| usual.get(&t.id));
+    Ok(here.min().or(usual.values().min()).copied())
 }
 
 fn floor(time: i64, step: i64) -> i64 {

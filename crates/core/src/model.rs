@@ -170,6 +170,33 @@ pub struct LinkInfo {
     pub medium: Medium,
     pub gateway: Option<Ipv4Addr>,
     pub speed_mbps: Option<u32>,
+    /// `None` while Windows does not know it yet.
+    #[serde(skip)]
+    pub network: Option<NetworkMark>,
+}
+
+/// Tells one network from another. Addresses cannot: half of all homes have a router at
+/// 192.168.1.1. It is made from what is unique about the router, but does not give that away.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NetworkMark(u64);
+
+impl NetworkMark {
+    /// FNV-1a, which stays the same in every version of the app.
+    pub fn of(what: &[u8]) -> NetworkMark {
+        let mix = |hash: u64, byte: &u8| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3);
+        NetworkMark(what.iter().fold(0xcbf2_9ce4_8422_2325, mix))
+    }
+
+    pub fn in_words(self) -> String {
+        format!("{:016x}", self.0)
+    }
+}
+
+impl std::fmt::Debug for NetworkMark {
+    /// Enough to follow in the log when it changes.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.in_words()[..4])
+    }
 }
 
 /// Why there are no measurements for a period. Never counted as an outage.

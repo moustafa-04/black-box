@@ -108,6 +108,17 @@ pub fn legs(snapshot: &Snapshot, listening: Listening) -> Vec<Leg> {
                 leg.says = says.to_owned();
             }
         }
+        // The way to the login page itself is measured like any other.
+        (State::SignIn, _) => {
+            let beyond = |link: &&mut (Vec<Segment>, Leg)| {
+                matches!(link.1.role, Role::Internet | Role::Game)
+            };
+            for (_, leg) in links.iter_mut().filter(beyond) {
+                leg.condition = Condition::Unknown;
+                leg.says = text::unjudged(State::SignIn).to_owned();
+                leg.value = None;
+            }
+        }
         (State::Healthy | State::Problem | State::Settling, _) => {}
         (state, _) => {
             for (_, leg) in &mut links {
@@ -464,6 +475,14 @@ mod tests {
         let blocked = legs(&after(targets(false, true), &[Fault::PingsBlocked], 30.0));
         assert_eq!(conditions(&blocked), [Unknown; 4]);
         assert!(blocked.iter().all(|l| l.says == "محجوب"));
+    }
+
+    #[test]
+    fn a_login_page_leaves_the_way_to_it_alone() {
+        let stopped = legs(&after(targets(false, true), &[Fault::SignIn], 30.0));
+        assert_eq!(conditions(&stopped), [Good, Good, Unknown, Unknown]);
+        assert!(stopped[..2].iter().all(|l| l.value.is_some()));
+        assert!(stopped[2..].iter().all(|l| l.says == "ينتظر الدخول"));
     }
 
     #[test]

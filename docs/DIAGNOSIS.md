@@ -98,6 +98,31 @@ blocked and the line is fine. Where pings used to work, they have to work twice,
 can slip through a loose cable. Where no server outside has ever answered a ping, the app waits for
 this second opinion before it speaks of an outage.
 
+## A page to sign in on
+
+Hotels and cafés put a page of their own in front of everything until somebody signs in, and some
+providers do the same when a subscription ends. Pings then fail, or get through although no page
+opens. The answer of the two web pages gives it away (`crates/core/src/web.rs`): the real ones are
+known exactly, and a redirect or another page in their place is a login page. A server that only
+refuses is not. The app looks once after the start and on every new network, and every 5 seconds
+while such a page is there. If pings get through, it takes two such answers in a row. Nothing is
+recorded as an outage, and the devices up to the provider are judged as always.
+
+## Another network
+
+What is usual at home says nothing about the office. So every network has its own devices, route,
+confirmation, kind of line and usual reply times (`enter_network` in `crates/core/src/store.rs`). A
+network is told by the hardware address of its router, because half of all homes have a router at
+`192.168.1.1`. Windows knows that address anyway, and only a short hash of it is stored. The same
+router by cable or by Wi-Fi is the same network. Without a router, as behind a VPN, the name of the
+adapter takes its place. While Windows does not know the router yet, the app waits for 10 seconds
+and then goes by its address.
+
+When the network changes, running incidents end, the windows are emptied, and nothing is claimed
+before something answers. A known network is as it was. On a new one the route is searched again,
+even if the user confirmed the one at home. What was measured before 0.10.0 belongs to the first
+network whose router has the stored address.
+
 ## What the game's own packets add
 
 Pings say how the line is. The packets of the game say what the match feels of it. The optional
@@ -204,6 +229,8 @@ The tests run the real engine against a simulated network in virtual time. They 
 | A hop that is silent while later hops are healthy ignores pings | `a_silent_hop_with_healthy_later_hops_is_ignoring_ping`, `a_hop_that_is_silent_from_the_start_is_never_said_to_skip_pings`, `a_hop_that_only_neglects_pings_is_not_a_fault_either`, `a_fault_next_to_a_silent_hop_is_reported_without_guessing_the_side` |
 | A game server that does not answer pings is not lag | `a_game_server_that_never_answers_pings_is_not_lag` |
 | Blocked pings are not an outage | `blocked_pings_are_not_called_an_outage`, `pings_that_get_blocked_later_are_told_apart_from_an_outage`, `a_loose_cable_is_not_mistaken_for_blocked_pings`, `a_line_that_is_dead_from_the_start_is_an_outage` |
+| A login page is not an outage | `a_login_page_is_not_an_outage`, `a_login_page_that_lets_pings_through_is_found_too`, `a_real_outage_behind_a_login_page_is_still_one`, the tests in `web.rs` |
+| Every network has a memory of its own | `every_network_has_a_route_and_habits_of_its_own`, `every_network_keeps_its_own_devices_and_settings`, `an_update_away_from_home_leaves_the_records_of_home_alone` |
 | A fault that moves is blamed on its new place, and recorded as two | all of `moving.rs` |
 | An outage is recorded as long as it was, whatever came before and after it | all of `outages.rs` |
 | The numbers are those of the fault | `a_fault_is_said_to_be_as_large_as_it_is`, `a_long_evening_is_as_bad_as_it_was_on_average` |
@@ -296,7 +323,10 @@ know.
   minutes for usual. A line that is slow at that time does not look slow until it has been faster.
 - What kind of line it is. The user can say it, and it decides what a fault is called. Without that,
   the app speaks of the line to the provider.
-- What lies on the way inside a VPN. The app says when the PC uses one.
+- What lies on the way inside a VPN. The app says when the PC uses one. Two servers of the same VPN
+  are one network to it, because the adapter is the same.
+- That a phone is the same hotspot as last time, if it changes its hardware address. Then it counts
+  as a new network.
 - An intermediate router that only passes traffic through, like a switch, does not show up on the
   route. A fault there looks exactly like a fault in the cable.
 - Other devices at home can fill the line. That looks similar to a weak cable, but it usually makes

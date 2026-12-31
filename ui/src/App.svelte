@@ -36,7 +36,7 @@
 
   /** Changes only when another route is found, not with every new measurement. */
   const routeKey = $derived(status?.route?.hops.map((h) => h.address).join());
-  const setup = $derived(status !== null && (editing || !(status.route_confirmed || postponed)));
+  const setup = $derived(status !== null && (editing || !(status.settled || postponed)));
   const found = $derived(status?.route?.hops.some((h) => h.address !== null) ?? false);
   const outage = $derived(
     status?.state === 'disconnected' ||
@@ -319,7 +319,7 @@
             'لم تؤكد المسار بعد، فالأسماء والأدوار تخمين.',
             "You haven't confirmed the route yet, so the names and roles are guesses.",
           )}
-          <button type="button" onclick={() => (postponed = false)}>
+          <button type="button" onclick={() => (editing = true)}>
             {t('تأكيد المسار', 'Confirm the route')}
           </button>
         </p>

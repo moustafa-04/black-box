@@ -275,8 +275,9 @@ struct Pending {
     buffer: Box<Buffer>,
     token: u64,
     sent: Instant,
-    /// Who must answer, and how.
-    from: Ipv4Addr,
+    /// Who must answer, and how. The packet runs out of time on whatever device is at that distance,
+    /// and many providers have several there that take turns.
+    from: Option<Ipv4Addr>,
     status: u32,
     events: Events,
 }
@@ -292,7 +293,7 @@ fn start(icmp: &Icmp, request: &ProbeRequest, events: &Events) {
         buffer: Buffer::new(),
         token: request.token,
         sent: Instant::now(),
-        from: request.address,
+        from: request.via_ttl.is_none().then_some(request.address),
         status,
         events: events.clone(),
     });
@@ -342,7 +343,7 @@ unsafe extern "system" fn finished(context: *mut c_void, _: *mut IO_STATUS_BLOCK
         None => error,
     };
     let outcome = match answer {
-        Some(a) if a.status == pending.status && a.from == pending.from => Outcome::Reply {
+        Some(a) if is_meant(&a, pending.status, pending.from) => Outcome::Reply {
             rtt_us: a.rtt_us(now - pending.sent),
         },
         _ => Outcome::Lost(match status {
@@ -358,4 +359,33 @@ unsafe extern "system" fn finished(context: *mut c_void, _: *mut IO_STATUS_BLOCK
         }),
     };
     pending.events.probe(pending.token, outcome);
+}
+
+fn is_meant(answer: &Answer, status: u32, from: Option<Ipv4Addr>) -> bool {
+    answer.status == status && from.is_none_or(|from| from == answer.from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_that_take_turns_count_as_one() {
+        let on_the_way = |last| Answer {
+            from: Ipv4Addr::new(10, 0, 0, last),
+            status: IP_TTL_EXPIRED_TRANSIT,
+            reported_ms: 9,
+        };
+        assert!(is_meant(&on_the_way(1), IP_TTL_EXPIRED_TRANSIT, None));
+        assert!(is_meant(&on_the_way(2), IP_TTL_EXPIRED_TRANSIT, None));
+        // A device that is asked itself has to answer itself.
+        let asked = Some(Ipv4Addr::new(10, 0, 0, 1));
+        assert!(!is_meant(&on_the_way(1), IP_SUCCESS, asked));
+        let reply = |last| Answer {
+            status: IP_SUCCESS,
+            ..on_the_way(last)
+        };
+        assert!(is_meant(&reply(1), IP_SUCCESS, asked));
+        assert!(!is_meant(&reply(2), IP_SUCCESS, asked));
+    }
 }

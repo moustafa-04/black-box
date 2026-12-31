@@ -90,6 +90,14 @@ pub fn headline(snapshot: &Snapshot) -> Headline {
                 .chain(snapshot.server.as_ref().map(still_heard))
                 .collect(),
         ),
+        (State::SignIn, _) => (
+            tr!("الشبكة تطلب تسجيل الدخول", "This network wants you to sign in").to_owned(),
+            Tone::Doubt,
+            vec![
+                tr!("افتح المتصفح وأكمل ما تطلبه الصفحة، كما في الفنادق والمقاهي. وفي البيت قد يعني هذا أن اشتراكك انتهى.", "Open your browser and complete the page that appears, as in hotels and cafés. At home it may mean that your subscription has expired.").to_owned(),
+                tr!("خطك نفسه يعمل، لذلك لا يُسجَّل هذا انقطاعًا.", "The line itself works, so this isn't recorded as an outage.").to_owned(),
+            ],
+        ),
         (State::Problem, Some(finding)) => (problem(finding), Tone::Bad, explain(finding)),
         (State::Uncertain, Some(finding)) => (tr!("غير مؤكد", "Uncertain").to_owned(), Tone::Doubt, doubt(finding)),
         (State::Settling, Some(finding)) => {
@@ -718,6 +726,7 @@ pub fn unlinked(state: LinkState) -> &'static str {
 pub fn unjudged(state: State) -> &'static str {
     match state {
         State::PingBlocked => tr!("محجوب", "Blocked"),
+        State::SignIn => tr!("ينتظر الدخول", "Sign-in needed"),
         State::Waking => tr!("لا بيانات", "No data"),
         _ => tr!("نقيس الآن", "Measuring now"),
     }
@@ -769,6 +778,9 @@ pub fn this_pc() -> &'static str {
 }
 pub fn blocked() -> &'static str {
     tr!("القياس محجوب", "Monitoring is blocked")
+}
+pub fn sign_in() -> &'static str {
+    tr!("سجّل الدخول", "Sign in")
 }
 pub fn unclear() -> &'static str {
     tr!("غير مؤكد", "Uncertain")
@@ -887,6 +899,7 @@ pub fn scenario(scenario: Scenario) -> &'static str {
         Scenario::Unplugged => tr!("كبل الجهاز مفصول", "PC unplugged"),
         Scenario::NamesFail => tr!("تعطّل الـDNS", "DNS failure"),
         Scenario::PingsBlocked => tr!("طلبات ping محجوبة", "Pings blocked"),
+        Scenario::SignIn => tr!("صفحة تسجيل دخول", "Sign-in page"),
         Scenario::SilentDevice => tr!("جهاز لا يرد على ping", "Device ignores pings"),
         Scenario::UnclearPlace => tr!("عطل ومكانه غير واضح", "Fault with an unclear location"),
         Scenario::WeakEvidence => tr!("دليل ضعيف", "Weak evidence"),
@@ -937,6 +950,7 @@ pub fn pretends(scenario: Scenario) -> String {
         Scenario::Unplugged => tr!("كبل الشبكة مفصول من جهازك.", "The network cable is unplugged from your PC."),
         Scenario::NamesFail => tr!("الخط سليم، لكن خادم الأسماء لا يرد.", "The line is fine, but the DNS server isn't responding."),
         Scenario::PingsBlocked => tr!("طلبات ping محجوبة، وكل ما عداها يعمل.", "Pings are blocked, but everything else works."),
+        Scenario::SignIn => tr!("لا تمر أي صفحة قبل تسجيل الدخول، كما في الفنادق.", "Nothing gets through before you sign in, as in hotels."),
         Scenario::SilentDevice => tr!("جهاز المزوّد يمرّر الحزم ولا يرد على ping.", "The provider gateway forwards packets but doesn't answer pings."),
         Scenario::UnclearPlace => {
             return trf!("يضيع نحو {lost} من الحزم بعد الراوتر، وجهاز المزوّد لا يرد على ping.", "About {lost} of packets are lost beyond the router, and the provider gateway doesn't answer pings.");

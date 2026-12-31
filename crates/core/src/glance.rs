@@ -84,6 +84,7 @@ fn judge(snapshot: &Snapshot) -> Glance {
             _ => now,
         },
         (State::PingBlocked, _) => about(text::blocked().to_owned(), None),
+        (State::SignIn, _) => about(text::sign_in().to_owned(), None),
         (state, _) => about(text::unjudged(state).to_owned(), None),
     }
 }

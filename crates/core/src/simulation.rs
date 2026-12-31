@@ -31,6 +31,7 @@ pub enum Scenario {
     Unplugged,
     NamesFail,
     PingsBlocked,
+    SignIn,
     SilentDevice,
     UnclearPlace,
     WeakEvidence,
@@ -39,7 +40,7 @@ pub enum Scenario {
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 21] = [
+    pub const ALL: [Scenario; 22] = [
         Scenario::Fine,
         Scenario::RouterLoss,
         Scenario::CableWeak,
@@ -56,6 +57,7 @@ impl Scenario {
         Scenario::Unplugged,
         Scenario::NamesFail,
         Scenario::PingsBlocked,
+        Scenario::SignIn,
         Scenario::SilentDevice,
         Scenario::UnclearPlace,
         Scenario::WeakEvidence,
@@ -86,6 +88,7 @@ impl Scenario {
             Scenario::Unplugged => vec![Fault::Unplugged],
             Scenario::NamesFail => vec![Fault::DnsDown],
             Scenario::PingsBlocked => vec![Fault::PingsBlocked],
+            Scenario::SignIn => vec![Fault::SignIn],
             Scenario::SilentDevice => vec![Fault::IgnoresPing(Role::Provider)],
             Scenario::UnclearPlace => {
                 vec![Fault::IgnoresPing(Role::Provider), Fault::Loss(cable, 0.4)]
@@ -396,6 +399,7 @@ mod tests {
             Scenario::Unplugged => ("جهازك غير متصل بالشبكة", 4.0),
             Scenario::NamesFail => ("المواقع لا تُفتح، والمشكلة من الـDNS", 15.0),
             Scenario::PingsBlocked => ("القياس محجوب، والإنترنت يعمل", 11.0),
+            Scenario::SignIn => ("الشبكة تطلب تسجيل الدخول", 11.0),
             Scenario::UnclearPlace => ("توجد مشكلة، ومكانها غير مؤكد", 9.0),
             Scenario::WeakEvidence => ("غير مؤكد", 20.0),
         }

@@ -36,6 +36,9 @@ did not, and works out which link failed. When the evidence is weak, it says so 
   never called a fault.
 - **Knows your kind of connection.** Fiber, DSL, TV cable, 4G and 5G, satellite, radio or a plain
   network cable: it learns what is normal for your line and tells you what to check first.
+- **Comes along with your laptop.** Home, office, a friend's Wi-Fi: every network keeps its own
+  route and its own idea of normal. In a hotel it tells you to sign in, instead of calling it an
+  outage.
 - **Explains lag in a match.** Press <kbd>F8</kbd> when you feel it. Lagsight keeps the 30 seconds
   before and after, and looks for the cause.
 - **Sums up what you played.** Afterwards you get one conclusion, such as “5 lag moments, 4 of
@@ -70,7 +73,7 @@ is built and tested in public by GitHub Actions. You can check that your downloa
 file with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify Lagsight_0.9.1_x64-setup.exe --owner moustafa-04
+gh attestation verify Lagsight_0.10.0_x64-setup.exe --owner moustafa-04
 ```
 
 To update, install the new version over the old one. Your history stays.
@@ -117,8 +120,9 @@ small window is an ordinary Windows window that lets every click through.
 
 **Your measurements stay on your PC.** There is no account and no telemetry. What does go out are
 the measurements themselves: pings to the devices on your route, to `1.1.1.1` and `8.8.8.8` and,
-during a match, towards the game server, as well as lookups of four well-known names. Only when all
-pings fail does it open a test page of Cloudflare and one of Microsoft.
+during a match, towards the game server, as well as lookups of four well-known names. After the
+start, on every new network and when all pings fail, it also opens a test page of Cloudflare and one
+of Microsoft, to see whether the web works or a login page stands in the way.
 
 > [!IMPORTANT]
 > We know of no ban because of Lagsight. But Blizzard's agreement forbids, in general words, any

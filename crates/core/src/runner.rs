@@ -12,6 +12,7 @@ use crate::schedule::Mode;
 use crate::store::{Store, DAY_MS, DNS_TARGET};
 use crate::stream::Packet;
 use crate::text::{self, Headline};
+use crate::web::Answer;
 use crate::window::Shows;
 use crate::{day, log, logfile};
 use serde::Serialize;
@@ -32,6 +33,9 @@ const TRACE_AGAIN_MS: i64 = 30_000;
 /// How often the log says what the game is connected to.
 const CONNECTIONS_EVERY_MS: i64 = 600_000;
 const ROUTE_CONFIRMED: &str = "route_confirmed";
+/// Windows learns who the router is with the first packet to it. One that has kept quiet about it for
+/// so long is told apart by its address alone.
+const NAMELESS_AFTER_MS: i64 = 10_000;
 
 /// Everything that needs the operating system.
 pub trait Platform: Send + Sync + 'static {
@@ -48,8 +52,9 @@ pub trait Platform: Send + Sync + 'static {
     /// Begins or ends to listen to the optional service that times the game's packets. How that
     /// goes, and what it reports, comes back through `Events`.
     fn listen(&self, _on: bool) {}
-    fn web_works(&self) -> bool {
-        crate::web::works()
+    /// What two well-known pages answer. May block for seconds.
+    fn ask_web(&self) -> Answer {
+        crate::web::ask()
     }
 }
 
@@ -153,8 +158,8 @@ enum Event {
         token: u64,
         rtt_us: Option<u32>,
     },
-    Web(bool),
-    Route(Route),
+    Web(Answer),
+    Route(u32, Route),
     /// How a game server can be measured, if at all.
     Approached(Ipv4Addr, Option<(Target, Shows)>),
     Listening(Listening),
@@ -193,6 +198,8 @@ pub struct Status {
     pub route: Option<Route>,
     pub tracing: bool,
     pub route_confirmed: bool,
+    /// The user has confirmed a route before, on this network or another one.
+    pub settled: bool,
     /// What the user says about the connection.
     pub line: Line,
     pub game: Option<Game>,
@@ -380,6 +387,13 @@ struct Runner<P> {
     targets: Vec<Target>,
     route: Option<Route>,
     route_confirmed: bool,
+    settled: bool,
+    /// Goes up with every other network. A search that began before belongs to the last one.
+    network: u32,
+    /// The gateway of the network that it is on, and since when it is another one that Windows
+    /// cannot name yet.
+    entered: Option<LinkInfo>,
+    nameless_since: Option<i64>,
     tracing: bool,
     /// A public server has answered since the start, and the search for the route knows about it.
     heard: bool,
@@ -418,7 +432,14 @@ impl<P: Platform> Runner<P> {
             // The pretended day goes on without a break.
             Storage::Memory(_) => None,
         };
-        let confirmed = readable(store.setting(ROUTE_CONFIRMED)).flatten();
+        let mut store = store;
+        // Known at once in most cases, since other programs have used the network before.
+        let entered = (link.state == LinkState::Up && link.network.is_some()).then_some(link);
+        if let Some(link) = entered {
+            readable(store.enter_network(link.network, link.gateway));
+        }
+        let confirmed = readable(store.local_setting(ROUTE_CONFIRMED)).flatten();
+        let settled = readable(store.is_set_anywhere(ROUTE_CONFIRMED)).unwrap_or(false);
         let known = readable(store.targets()).unwrap_or_default();
         let mut runner = Runner {
             engine: Engine::new(
@@ -437,6 +458,10 @@ impl<P: Platform> Runner<P> {
             targets: Vec::new(),
             route: None,
             route_confirmed: confirmed.is_some(),
+            settled,
+            network: 0,
+            entered,
+            nameless_since: None,
             tracing: false,
             heard: false,
             next_trace: confirmed.is_none().then_some(now.mono),
@@ -519,9 +544,9 @@ impl<P: Platform> Runner<P> {
         let effects = match event {
             Event::Probe { token, outcome } => self.engine.on_probe(now, token, outcome),
             Event::Dns { token, rtt_us } => self.engine.on_dns(now, token, rtt_us),
-            Event::Web(worked) => {
-                log!("pings fail everywhere, web works: {worked}");
-                self.engine.on_web(now, worked);
+            Event::Web(answer) => {
+                log!("the web: {answer:?}");
+                self.engine.on_web(now, answer);
                 Vec::new()
             }
             Event::Suspend(done) => {
@@ -537,8 +562,8 @@ impl<P: Platform> Runner<P> {
                 log!("the PC woke up");
                 Vec::new()
             }
-            Event::Route(route) => {
-                self.found_route(now, route);
+            Event::Route(network, route) => {
+                self.found_route(now, network, route);
                 Vec::new()
             }
             Event::Approached(server, found) => {
@@ -557,8 +582,9 @@ impl<P: Platform> Runner<P> {
             Event::SaveRoute(targets) => {
                 self.measure(now, targets);
                 self.route_confirmed = true;
+                self.settled = true;
                 self.next_trace = None;
-                let saved = self.store.set_setting(ROUTE_CONFIRMED, "1");
+                let saved = self.store.set_local_setting(ROUTE_CONFIRMED, "1");
                 self.note_storage(saved);
                 Vec::new()
             }
@@ -611,6 +637,7 @@ impl<P: Platform> Runner<P> {
             route: self.route.clone(),
             tracing: self.tracing,
             route_confirmed: self.route_confirmed,
+            settled: self.settled,
             line: line::chosen(),
             game: self.game.clone(),
             listening: self.listening,
@@ -627,7 +654,7 @@ impl<P: Platform> Runner<P> {
                     Event::Dns { token, rtt_us }
                 }),
                 Effect::CheckWeb => {
-                    self.background("web", |platform| Event::Web(platform.web_works()));
+                    self.background("web", |platform| Event::Web(platform.ask_web()));
                 }
                 Effect::Approach(server) => {
                     let known: Vec<Ipv4Addr> = self.targets.iter().map(|t| t.address).collect();
@@ -778,7 +805,8 @@ impl<P: Platform> Runner<P> {
         if self.is_real {
             line::set_mobile(link.medium == Medium::Mobile);
         }
-        // Another network has another route. What the user has confirmed stays.
+        self.follow_network(now, link);
+        // Plugged in instead of over Wi-Fi, say. What the user has confirmed stays.
         let moved = self
             .traced_from
             .is_some_and(|before| before.gateway != link.gateway || before.medium != link.medium);
@@ -800,6 +828,60 @@ impl<P: Platform> Runner<P> {
         }
     }
 
+    /// Notices when the PC is on another network than before.
+    fn follow_network(&mut self, now: Now, link: LinkInfo) {
+        // What only pretends stays where it is, and so does everything while the PC is offline.
+        if self.day.is_some() || link.state != LinkState::Up {
+            self.nameless_since = None;
+            return;
+        }
+        if link.network.is_none() {
+            let same = |e: LinkInfo| e.gateway == link.gateway && e.medium == link.medium;
+            if self.entered.is_some_and(same) {
+                self.nameless_since = None;
+                return;
+            }
+            if now.mono - *self.nameless_since.get_or_insert(now.mono) < NAMELESS_AFTER_MS {
+                return;
+            }
+        } else if self.entered.is_some_and(|e| e.network == link.network) {
+            self.entered = Some(link);
+            self.nameless_since = None;
+            return;
+        }
+        self.nameless_since = None;
+        self.entered = Some(link);
+        match self.store.enter_network(link.network, link.gateway) {
+            Ok(true) => self.begin_anew(now, link),
+            Ok(false) => {}
+            Err(error) => self.note_storage(Err(error)),
+        }
+    }
+
+    /// Another network has other devices, another route and other habits.
+    fn begin_anew(&mut self, now: Now, link: LinkInfo) {
+        let confirmed = readable(self.store.local_setting(ROUTE_CONFIRMED)).flatten();
+        let known = readable(self.store.targets()).unwrap_or_default();
+        log!("another network: {link:?}, {} known devices", known.len());
+        if self.is_real {
+            let chosen = readable(self.store.local_setting(line::SETTING)).flatten();
+            line::set(chosen.map_or(Line::Unknown, |text| line::parse(&text)));
+        }
+        self.network += 1;
+        self.route_confirmed = confirmed.is_some();
+        self.route = None;
+        self.tracing = false;
+        self.heard = false;
+        self.next_trace = (!self.route_confirmed).then_some(now.mono);
+        let effects = self.engine.change_network(now, known.clone());
+        self.carry_out(effects);
+        if known.is_empty() {
+            self.measure(now, route::router_only(link.gateway));
+        } else {
+            self.use_targets(now, known);
+        }
+    }
+
     fn trace(&mut self) {
         if self.tracing {
             return;
@@ -808,13 +890,17 @@ impl<P: Platform> Runner<P> {
         let link = self.platform.link();
         self.traced_from = Some(link);
         let gateway = link.gateway;
+        let network = self.network;
         self.background("route", move |platform| {
-            Event::Route(route::trace(&pings(platform), gateway))
+            Event::Route(network, route::trace(&pings(platform), gateway))
         });
     }
 
-    fn found_route(&mut self, now: Now, route: Route) {
+    fn found_route(&mut self, now: Now, network: u32, route: Route) {
         log!("route: {route:?}");
+        if network != self.network {
+            return;
+        }
         self.tracing = false;
         if !self.route_confirmed {
             let targets = route::suggest(&route);

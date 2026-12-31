@@ -106,7 +106,8 @@ export interface Status {
     | 'uncertain'
     | 'problem'
     | 'disconnected'
-    | 'ping_blocked';
+    | 'ping_blocked'
+    | 'sign_in';
   headline: {
     title: string;
     details: string[];
@@ -137,6 +138,8 @@ export interface Status {
   route: { hops: Hop[]; complete: boolean } | null;
   tracing: boolean;
   route_confirmed: boolean;
+  /** A route was confirmed before, on this network or another one. */
+  settled: boolean;
   /** What the user says about it. */
   line: Line;
   storage_error: string | null;

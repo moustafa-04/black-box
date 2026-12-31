@@ -727,7 +727,8 @@ fn the_database_of_an_older_version_goes_on_being_used() {
     old.execute_batch(include_str!("version_0_2_0.sql"))
         .unwrap();
     old.execute_batch(&format!(
-        "INSERT INTO samples VALUES ({T0}, 5, 40000, NULL, 0);
+        "INSERT INTO targets VALUES (2, 'router', 'Router', '192.168.0.1', 1, 1, 0, 1);
+         INSERT INTO samples VALUES ({T0}, 5, 40000, NULL, 0);
          INSERT INTO incidents VALUES
              (1, {T0}, {T0}, '\"loss\"', '[\"provider\"]', '\"high\"', 0.99, 12.0, 0.0, NULL);"
     ))
@@ -736,6 +737,14 @@ fn the_database_of_an_older_version_goes_on_being_used() {
 
     let mut store = Store::open(&folder.database()).unwrap();
     assert_eq!(store.last_seen().unwrap(), Some(T0));
+    // The network that this is from is still to be recognised.
+    let targets = store.targets().unwrap();
+    assert!(!targets.is_empty());
+    let router = targets.iter().find(|t| t.role == Role::Router);
+    let router = router.map(|t| t.address);
+    let home = NetworkMark::of(b"home");
+    assert!(!store.enter_network(Some(home), router).unwrap());
+    assert_eq!(store.targets().unwrap(), targets);
     let [incident] = &store.incidents(10).unwrap()[..] else {
         panic!("the old incident is gone");
     };
@@ -1026,4 +1035,82 @@ fn what_is_counted_by_the_storage_is_what_it_holds() {
     assert_eq!(share(T0, T0 + 10), 0.9);
     let silences = store.silences(T0, T0 + 9, 200, 200).unwrap();
     assert_eq!(silences, [T0 + 5, T0 + 6, T0 + 8]);
+}
+
+#[test]
+fn every_network_keeps_its_own_devices_and_settings() {
+    let mut store = Store::in_memory().unwrap();
+    let (home, cafe) = (NetworkMark::of(b"home"), NetworkMark::of(b"cafe"));
+    let router = Some(sim::ROUTER);
+    let route = sim::targets(false, false);
+    // What was measured before networks were told apart was at home: the router has that address.
+    let before = store.set_targets(&route).unwrap();
+    store.set_setting("line", "fiber").unwrap();
+    assert!(!store.enter_network(Some(home), router).unwrap());
+    assert_eq!(store.targets().unwrap(), before);
+    assert_eq!(store.local_setting("line").unwrap().unwrap(), "fiber");
+
+    // Another router at the same address is another network.
+    assert!(store.enter_network(Some(cafe), router).unwrap());
+    assert!(store.targets().unwrap().is_empty());
+    assert_eq!(store.local_setting("line").unwrap(), None);
+    assert!(store.is_set_anywhere("line").unwrap());
+    assert!(!store.is_set_anywhere("lin").unwrap());
+    let there = store.set_targets(&route).unwrap();
+    assert!(there.iter().all(|t| before.iter().all(|b| b.id != t.id)));
+    store.set_local_setting("line", "mobile").unwrap();
+
+    assert!(store.enter_network(Some(home), router).unwrap());
+    assert_eq!(store.targets().unwrap(), before);
+    assert_eq!(store.local_setting("line").unwrap().unwrap(), "fiber");
+    assert!(!store.enter_network(Some(home), router).unwrap());
+    assert!(store.enter_network(Some(cafe), router).unwrap());
+    assert_eq!(store.targets().unwrap(), there);
+    assert_eq!(store.known_targets().unwrap().len(), 2 * route.len());
+}
+
+#[test]
+fn an_update_away_from_home_leaves_the_records_of_home_alone() {
+    let mut store = Store::in_memory().unwrap();
+    let before = store.set_targets(&sim::targets(false, false)).unwrap();
+    // Behind a VPN there is no router, and at a friend's it has another address.
+    let vpn = NetworkMark::of(b"vpn");
+    let friend = NetworkMark::of(b"friend");
+    assert!(store.enter_network(Some(vpn), None).unwrap());
+    assert!(store
+        .enter_network(Some(friend), Some([10, 9, 8, 7].into()))
+        .unwrap());
+    assert!(store.targets().unwrap().is_empty());
+    let home = NetworkMark::of(b"home");
+    assert!(store.enter_network(Some(home), Some(sim::ROUTER)).unwrap());
+    assert_eq!(store.targets().unwrap(), before);
+}
+
+#[test]
+fn a_router_may_say_later_who_it_is() {
+    let mut store = Store::in_memory().unwrap();
+    store
+        .enter_network(Some(NetworkMark::of(b"home")), Some(sim::ROUTER))
+        .unwrap();
+    let gateway = Some([10, 0, 0, 1].into());
+    assert!(store.enter_network(None, gateway).unwrap());
+    let route = store.set_targets(&sim::targets(false, false)).unwrap();
+    let named = NetworkMark::of(b"named");
+    assert!(!store.enter_network(Some(named), gateway).unwrap());
+    assert_eq!(store.targets().unwrap(), route);
+}
+
+#[test]
+fn a_router_that_does_not_answer_yet_is_no_new_one() {
+    let mut store = Store::in_memory().unwrap();
+    let home = NetworkMark::of(b"home");
+    let router = Some(sim::ROUTER);
+    store.enter_network(Some(home), router).unwrap();
+    let route = store.set_targets(&sim::targets(false, false)).unwrap();
+    assert!(!store.enter_network(None, router).unwrap());
+    assert_eq!(store.targets().unwrap(), route);
+    assert!(!store.enter_network(Some(home), router).unwrap());
+    assert!(store
+        .enter_network(None, Some([10, 0, 0, 1].into()))
+        .unwrap());
 }

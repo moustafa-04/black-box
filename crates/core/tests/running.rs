@@ -2,7 +2,7 @@
 
 use lagsight_core::diagnosis::Segment;
 use lagsight_core::engine::State;
-use lagsight_core::model::{GapReason, Role};
+use lagsight_core::model::{GapReason, NetworkMark, Role};
 use lagsight_core::runner::{Listening, Monitor, Status, Storage};
 use lagsight_core::schedule::Mode;
 use lagsight_core::sim::{Activity, Fault, Pretend, GAME, PROVIDER, ROUTER};
@@ -131,6 +131,61 @@ fn the_route_is_found_soon_after_an_outage_that_was_there_at_the_start() {
     let status = wait_for(&monitor, 15, |s| s.route.as_ref().unwrap().complete);
     let mut stations = status.snapshot.stations.iter();
     assert!(stations.any(|s| s.target.address == PROVIDER));
+}
+
+#[test]
+fn every_network_has_a_route_and_habits_of_its_own() {
+    let folder = Folder::new("networks");
+    let mark = |name: &str| Some(NetworkMark::of(name.as_bytes()));
+    let mut network = None;
+    let monitor = Monitor::start(Storage::Folder(folder.0.clone()), |events| {
+        let pretend = Pretend::new(1, events);
+        pretend.network().mark = mark("home");
+        network = Some(pretend.clone());
+        pretend
+    });
+    let network = network.unwrap();
+    let ids = |s: &Status| -> Vec<_> { s.snapshot.stations.iter().map(|s| s.target.id).collect() };
+    let whole = |s: &Status| s.route.as_ref().is_some_and(|r| r.complete);
+
+    // At home the user confirms the route and gives the router a name.
+    let status = wait_for(&monitor, 15, whole);
+    assert!(!status.settled);
+    let stations = status.snapshot.stations.into_iter();
+    let mut route: Vec<_> = stations.map(|s| s.target).collect();
+    route[0].name = "mine".to_owned();
+    monitor.save_route(route);
+    let home = wait_for(&monitor, 5, |s| s.route_confirmed);
+    std::thread::sleep(Duration::from_secs(3));
+
+    // Then the PC goes to a place where the router has the same address, and all is slower.
+    network.network().mark = mark("cafe");
+    let slower = Fault::Delay(Segment::RouterProvider, 150.0);
+    network.network().faults.push(slower);
+    let there = wait_for(&monitor, 15, |s| !s.route_confirmed && whole(s));
+    assert!(there.settled, "it would ask everything again");
+    assert_ne!(there.snapshot.stations[0].target.name, "mine");
+    assert!(ids(&there).iter().all(|id| !ids(&home).contains(id)));
+    let end = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < end {
+        let status = monitor.status().unwrap();
+        assert!(status.snapshot.finding.is_none(), "{status:#?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(monitor.status().unwrap().snapshot.state, State::Healthy);
+
+    // Back at home everything is as it was. While Windows does not know the router again yet,
+    // nothing changes.
+    network.network().faults.clear();
+    network.network().mark = None;
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(ids(&monitor.status().unwrap()), ids(&there));
+    network.network().mark = mark("home");
+    let back = wait_for(&monitor, 5, |s| s.route_confirmed);
+    assert_eq!(ids(&back), ids(&home));
+    assert_eq!(back.snapshot.stations[0].target.name, "mine");
+    let incidents = monitor.query(|store| store.incidents(10).unwrap());
+    assert_eq!(incidents, Some(Vec::new()));
 }
 
 #[test]

@@ -274,7 +274,10 @@ fn devices(store: &Store, at: i64) -> Result<Vec<Device>> {
         .collect();
     let outside = targets.iter().filter(|t| t.role == Role::Internet);
     let outside = outside.filter_map(|t| usual.get(&t.id).copied());
-    let router = targets.iter().find(|t| t.role == Role::Router);
+    // Every network has its own router. The one that was there then counts.
+    let there = |t: &&Target| samples.iter().any(|s| s.target == t.id);
+    let routers = || targets.iter().filter(|t| t.role == Role::Router);
+    let router = routers().find(there).or_else(|| routers().next());
     let router = router.and_then(|t| usual.get(&t.id).copied());
     let margin = baseline::late_margin_us(outside, router);
 

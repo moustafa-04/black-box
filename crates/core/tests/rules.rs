@@ -6,6 +6,7 @@ use lagsight_core::incident::Incident;
 use lagsight_core::model::Role;
 use lagsight_core::schedule::Mode;
 use lagsight_core::sim::{targets, Fault, World, SERVER_A, SERVER_B};
+use lagsight_core::web::Answer;
 
 /// Two healthy minutes, then `fault` for `seconds`.
 fn after(fault: Fault, seconds: f64) -> World {
@@ -402,6 +403,7 @@ fn a_loose_cable_is_not_mistaken_for_blocked_pings() {
             Fault::Cut(Segment::RouterProvider),
             8.0 + 0.05 * f64::from(step),
         );
+        world.web_checks.clear();
         world.net.faults.clear();
         world.run(0.15);
         world.net.faults.push(Fault::Cut(Segment::RouterProvider));
@@ -410,7 +412,7 @@ fn a_loose_cable_is_not_mistaken_for_blocked_pings() {
             let state = world.engine.snapshot().state;
             assert_ne!(state, State::PingBlocked, "step {step}");
         }
-        slipped_through += u32::from(world.web_checks.contains(&true));
+        slipped_through += u32::from(world.web_checks.contains(&Answer::Works));
         world.net.faults.clear();
         world.run(30.0);
         let incident = only_incident(&world);
@@ -564,4 +566,52 @@ fn a_two_second_dropout_is_caught_in_match_mode() {
     assert_eq!(incident.segments, vec![Segment::RouterProvider]);
     let length = incident.end.unwrap() - incident.start;
     assert!((1_500..=2_100).contains(&length), "{length} ms");
+}
+
+#[test]
+fn a_login_page_is_not_an_outage() {
+    // In a hotel it is there from the start. At home it comes when a subscription ends.
+    for before in [0.0, 120.0] {
+        let mut world = World::new(29, targets(false, false));
+        world.run(before);
+        world.net.faults.push(Fault::SignIn);
+        world.run(20.0);
+        for _ in 0..240 {
+            world.run(0.25);
+            let snapshot = world.engine.snapshot();
+            assert_eq!(snapshot.state, State::SignIn, "after {before}");
+            assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+        }
+        world.net.faults.clear();
+        world.run(15.0);
+        assert_eq!(world.engine.snapshot().state, State::Healthy);
+        world.run(60.0);
+        assert!(world.incidents.is_empty(), "{:#?}", world.incidents);
+    }
+}
+
+#[test]
+fn a_login_page_that_lets_pings_through_is_found_too() {
+    let mut world = World::new(29, targets(false, false));
+    world.net.faults.push(Fault::SignInForPages);
+    world.run(15.0);
+    assert_eq!(world.engine.snapshot().state, State::SignIn);
+    world.net.faults.clear();
+    world.run(8.0);
+    assert_eq!(world.engine.snapshot().state, State::Healthy);
+    // Where nothing is wrong, nobody goes on asking.
+    let asked = world.web_checks.len();
+    world.run(600.0);
+    assert_eq!(world.web_checks.len(), asked);
+    assert!(world.incidents.is_empty());
+}
+
+#[test]
+fn a_real_outage_behind_a_login_page_is_still_one() {
+    let mut world = after(Fault::SignIn, 30.0);
+    world.net.faults.push(Fault::Cut(Segment::RouterProvider));
+    world.run(40.0);
+    let snapshot = world.engine.snapshot();
+    assert_eq!(snapshot.state, State::Problem, "{snapshot:#?}");
+    assert_eq!(only_incident(&world).kind, FaultKind::Outage);
 }

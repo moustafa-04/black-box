@@ -115,6 +115,7 @@ fn a_pulled_cable_does_not_hide_what_comes_after_it() {
         medium: Medium::Ethernet,
         gateway: None,
         speed_mbps: None,
+        network: None,
     };
     let mut world = healthy(3, Mode::Match);
     world.net.faults = vec![Fault::Cut(Segment::PcRouter)];

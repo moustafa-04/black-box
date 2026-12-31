@@ -14,6 +14,7 @@ use crate::runner::{Events, Listening, Platform, Report};
 use crate::schedule::LARGE_PAYLOAD;
 use crate::store::Store;
 use crate::stream::{Packet, Second};
+use crate::web::Answer;
 use crate::window::Shows;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -83,6 +84,10 @@ pub enum Fault {
     DnsDown,
     /// Pings are blocked on this network, everything else works.
     PingsBlocked,
+    /// A login page stands in front of everything.
+    SignIn,
+    /// The same, but it lets pings through.
+    SignInForPages,
     /// The cable is out of the PC, and Windows knows it.
     Unplugged,
 }
@@ -117,6 +122,8 @@ impl Rng {
 #[derive(Debug, Clone)]
 pub struct Network {
     pub medium: Medium,
+    /// Another one stands for another network, with a router at the same address.
+    pub mark: Option<NetworkMark>,
     rng: Rng,
     pub faults: Vec<Fault>,
     /// Packets that `Fault::Hiccups` has counted.
@@ -166,6 +173,7 @@ impl Network {
     pub fn new(seed: u64) -> Self {
         Network {
             medium: Medium::Ethernet,
+            mark: None,
             rng: Rng::new(seed),
             faults: Vec::new(),
             passed: 0,
@@ -235,6 +243,7 @@ impl Network {
                 Fault::ServerSkips(a, p) => lost |= a == address && self.rng.unit() < p,
                 Fault::RefusesLarge(a) => lost |= large && a == address,
                 Fault::PingsBlocked | Fault::Unplugged => lost = true,
+                Fault::SignIn => lost |= matches!(role, Role::Internet | Role::Game),
                 _ => {}
             }
         }
@@ -264,7 +273,7 @@ impl Network {
                 }
                 Fault::ServerStalls(every, lasts) => lost |= incoming && at % every < lasts,
                 Fault::GameHangs(every, lasts) => lost |= at % every < lasts,
-                Fault::Unplugged => lost = true,
+                Fault::Unplugged | Fault::SignIn => lost = true,
                 _ => {}
             }
         }
@@ -286,7 +295,7 @@ impl Network {
 
     /// A page takes two round trips. What gets lost is sent again a few times before Windows gives
     /// up, so it takes a really bad line to stop it.
-    pub fn web_works(&mut self) -> bool {
+    pub fn ask_web(&mut self) -> Answer {
         let mut passes = 1.0;
         for fault in &self.faults {
             if let Fault::Loss(s, p) | Fault::LossUp(s, p) | Fault::LossDown(s, p) = fault {
@@ -296,7 +305,15 @@ impl Network {
             }
         }
         let mut arrives = |tries| passes == 1.0 || (0..tries).any(|_| self.rng.unit() < passes);
-        arrives(3) && arrives(4) && !self.line_is_cut()
+        match arrives(3) && arrives(4) && !self.line_is_cut() {
+            true if self.faults.contains(&Fault::SignIn)
+                || self.faults.contains(&Fault::SignInForPages) =>
+            {
+                Answer::SignIn
+            }
+            true => Answer::Works,
+            false => Answer::Nothing,
+        }
     }
 
     /// What Windows says about the connection.
@@ -312,6 +329,7 @@ impl Network {
             medium: self.medium,
             gateway: Some(ROUTER),
             speed_mbps: Some(1_000),
+            network: self.mark,
         }
     }
 }
@@ -389,7 +407,7 @@ impl Talk {
 enum Arrival {
     Probe { token: u64, rtt_us: u32 },
     Dns { token: u64, rtt_us: u32 },
-    Web { worked: bool },
+    Web { answer: Answer },
 }
 
 /// Runs an engine against the pretend network in virtual time.
@@ -403,7 +421,7 @@ pub struct World {
     pub sent: Vec<(i64, ProbeRequest)>,
     pub lookups: Vec<i64>,
     /// What each check of the web found.
-    pub web_checks: Vec<bool>,
+    pub web_checks: Vec<Answer>,
     pub samples: Vec<Sample>,
     pub gaps: Vec<Gap>,
     pub incidents: BTreeMap<u64, Incident>,
@@ -545,8 +563,8 @@ impl World {
                     Arrival::Dns { token, rtt_us } => {
                         self.engine.on_dns(self.now, token, Some(rtt_us))
                     }
-                    Arrival::Web { worked } => {
-                        self.engine.on_web(self.now, worked);
+                    Arrival::Web { answer } => {
+                        self.engine.on_web(self.now, answer);
                         Vec::new()
                     }
                 };
@@ -616,11 +634,11 @@ impl World {
                     }
                 }
                 Effect::CheckWeb => {
-                    let worked = self.net.web_works();
-                    self.web_checks.push(worked);
-                    let wait = if worked { 60 } else { 1_500 };
+                    let answer = self.net.ask_web();
+                    self.web_checks.push(answer);
+                    let wait = if answer == Answer::Nothing { 1_500 } else { 60 };
                     self.arrivals
-                        .push(Reverse((self.now.mono + wait, Arrival::Web { worked })));
+                        .push(Reverse((self.now.mono + wait, Arrival::Web { answer })));
                 }
                 Effect::Store(Record::Sample(sample)) => self.samples.push(sample),
                 Effect::Store(Record::Gap(gap)) => self.gaps.push(gap),
@@ -896,8 +914,8 @@ impl Platform for Pretend {
         Some(desk.count())
     }
 
-    fn web_works(&self) -> bool {
-        self.network().web_works()
+    fn ask_web(&self) -> Answer {
+        self.network().ask_web()
     }
 
     fn listen(&self, on: bool) {

@@ -14,6 +14,7 @@ use crate::stream::Second;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Params, Row, Transaction};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -38,7 +39,7 @@ const MAX_PENDING: usize = 50_000;
 /// Name resolution is stored like a target, under this id.
 pub const DNS_TARGET: TargetId = 1;
 
-const SCHEMA: [&str; 2] = [
+const SCHEMA: [&str; 3] = [
     "
     CREATE TABLE targets (
         id           INTEGER PRIMARY KEY,
@@ -157,7 +158,43 @@ const SCHEMA: [&str; 2] = [
         send_gap_ms    INTEGER NOT NULL
     );
 ",
+    "
+    -- Every network that this PC was on. Each has devices, a route and a usual latency of its own.
+    -- What was measured before is from the first one, whose mark is still to be learned.
+    CREATE TABLE networks (
+        id   INTEGER PRIMARY KEY,
+        mark TEXT UNIQUE
+    );
+    INSERT INTO networks VALUES (1, NULL);
+    ALTER TABLE targets ADD COLUMN network INTEGER NOT NULL DEFAULT 1;
+",
 ];
+
+/// The network that this PC is on, or was on last.
+const NETWORK: &str = "network";
+const FIRST_NETWORK: i64 = 1;
+/// Marks a network whose router does not say who it is.
+const NAMELESS: &str = "at ";
+
+/// Whether a network from before they were told apart can be the one behind this gateway. Only the
+/// address of its router tells.
+fn may_be_behind(tx: &Transaction, network: i64, gateway: Option<&str>) -> Result<bool> {
+    let mut devices =
+        tx.prepare("SELECT role, address FROM targets WHERE network = ?1 AND active = 1")?;
+    let devices: Vec<(String, String)> = devices
+        .query_map([network], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    let router = devices.iter().find(|d| d.0 == Role::Router.as_str());
+    Ok(devices.is_empty() || router.map(|d| d.1.as_str()) == gateway)
+}
+
+/// The first network has the settings from before there were others.
+fn local(key: &str, network: i64) -> String {
+    match network {
+        FIRST_NETWORK => key.to_owned(),
+        other => format!("{key}@{other}"),
+    }
+}
 
 /// The tables with raw data, which all have a time in ts.
 const RAW: [&str; 3] = ["samples", "loads", "traffic"];
@@ -431,22 +468,27 @@ impl Store {
     /// Replaces the measured targets and returns them with their ids. A device that was measured
     /// before gets its old id back, and with it its history.
     pub fn set_targets(&mut self, targets: &[Target]) -> Result<Vec<Target>> {
+        let network = self.network()?;
         let tx = self.conn.transaction()?;
-        tx.execute("UPDATE targets SET active = 0", [])?;
+        tx.execute(
+            "UPDATE targets SET active = 0 WHERE network = ?1",
+            [network],
+        )?;
         let mut saved = Vec::new();
         for (position, target) in targets.iter().filter(|t| t.role != Role::Dns).enumerate() {
             let address = target.address.to_string();
             let known: Option<TargetId> = tx
                 .query_row(
-                    "SELECT id FROM targets WHERE role = ?1 AND address = ?2 AND active = 0",
-                    params![target.role.as_str(), address],
+                    "SELECT id FROM targets
+                     WHERE role = ?1 AND address = ?2 AND active = 0 AND network = ?3",
+                    params![target.role.as_str(), address, network],
                     |r| r.get(0),
                 )
                 .optional()?;
             tx.execute(
                 "INSERT OR REPLACE INTO targets
-                 (id, role, name, address, via_ttl, answers_ping, position, active)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+                 (id, role, name, address, via_ttl, answers_ping, position, active, network)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)",
                 params![
                     known,
                     target.role.as_str(),
@@ -455,6 +497,7 @@ impl Store {
                     target.via_ttl,
                     target.answers_ping,
                     position as i64,
+                    network,
                 ],
             )?;
             saved.push(Target {
@@ -469,11 +512,12 @@ impl Store {
     /// Remembers a game server, or what stands in for it, without measuring it from now on. Returns
     /// it with its id.
     pub fn remember_target(&self, target: &Target) -> Result<Target> {
+        let network = self.network()?;
         let address = target.address.to_string();
         let known = |conn: &Connection| {
             conn.query_row(
-                "SELECT id FROM targets WHERE role = ?1 AND address = ?2",
-                params![target.role.as_str(), address],
+                "SELECT id FROM targets WHERE role = ?1 AND address = ?2 AND network = ?3",
+                params![target.role.as_str(), address, network],
                 |r| r.get(0),
             )
             .optional()
@@ -482,14 +526,16 @@ impl Store {
             Some(id) => id,
             None => {
                 self.conn.execute(
-                    "INSERT INTO targets (role, name, address, via_ttl, answers_ping, position, active)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0, 0)",
+                    "INSERT INTO targets
+                     (role, name, address, via_ttl, answers_ping, position, active, network)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, ?6)",
                     params![
                         target.role.as_str(),
                         target.name,
                         address,
                         target.via_ttl,
                         target.answers_ping,
+                        network,
                     ],
                 )?;
                 self.conn.last_insert_rowid()
@@ -507,6 +553,72 @@ impl Store {
             [key, value],
         )?;
         Ok(())
+    }
+
+    /// Like a setting, but every network has its own.
+    pub fn set_local_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.set_setting(&local(key, self.network()?), value)
+    }
+
+    /// The PC is on this network now. What is measured, the route and the local settings are its own
+    /// from here on. Returns whether it is another network than before.
+    pub fn enter_network(
+        &mut self,
+        mark: Option<NetworkMark>,
+        gateway: Option<Ipv4Addr>,
+    ) -> Result<bool> {
+        let before = self.network()?;
+        let gateway = gateway.map(|g| g.to_string());
+        let nameless = format!("{NAMELESS}{}", gateway.as_deref().unwrap_or("nothing"));
+        let unnamed = mark.is_none();
+        let mark = mark.map_or_else(|| nameless.clone(), NetworkMark::in_words);
+        // A router that does not answer right after the start is still the one of before.
+        let router = self.targets()?.into_iter().find(|t| t.role == Role::Router);
+        let router = router.map(|t| t.address.to_string());
+        if unnamed && router.is_some() && router == gateway {
+            return Ok(false);
+        }
+        let tx = self.conn.transaction()?;
+        let find = |mark: &str| {
+            let sql = "SELECT id FROM networks WHERE mark = ?1";
+            tx.query_row(sql, [mark], |r| r.get::<_, i64>(0)).optional()
+        };
+        let known = match find(&mark)? {
+            Some(id) => Some(id),
+            None => {
+                // It did not say who it is when it was entered.
+                let mut same = find(&nameless)?.filter(|id| *id == before);
+                if same.is_none() {
+                    let unmarked: Option<i64> = tx
+                        .query_row("SELECT id FROM networks WHERE mark IS NULL", [], |r| {
+                            r.get(0)
+                        })
+                        .optional()?;
+                    same = match unmarked {
+                        Some(id) if may_be_behind(&tx, id, gateway.as_deref())? => Some(id),
+                        _ => None,
+                    };
+                }
+                if let Some(id) = same {
+                    let sql = "UPDATE networks SET mark = ?1 WHERE id = ?2";
+                    tx.execute(sql, params![mark, id])?;
+                }
+                same
+            }
+        };
+        let id = match known {
+            Some(id) => id,
+            None => {
+                tx.execute("INSERT INTO networks (mark) VALUES (?1)", [&mark])?;
+                tx.last_insert_rowid()
+            }
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            params![NETWORK, id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(id != before)
     }
 
     /// The game has been started or closed.
@@ -547,12 +659,32 @@ impl Store {
             .optional()
     }
 
-    /// Those that are measured now.
-    pub fn targets(&self) -> Result<Vec<Target>> {
-        self.targets_where("active = 1")
+    pub fn network(&self) -> Result<i64> {
+        let stored = self.setting(NETWORK)?;
+        Ok(stored
+            .and_then(|id| id.parse().ok())
+            .unwrap_or(FIRST_NETWORK))
     }
 
-    /// Everything that was ever measured.
+    pub fn local_setting(&self, key: &str) -> Result<Option<String>> {
+        self.setting(&local(key, self.network()?))
+    }
+
+    /// Whether any network has a value for this.
+    pub fn is_set_anywhere(&self, key: &str) -> Result<bool> {
+        self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM settings WHERE key = ?1 OR key GLOB ?1 || '@*')",
+            [key],
+            |r| r.get(0),
+        )
+    }
+
+    /// Those that are measured now.
+    pub fn targets(&self) -> Result<Vec<Target>> {
+        self.targets_where(&format!("active = 1 AND network = {}", self.network()?))
+    }
+
+    /// Everything that was ever measured, on any network.
     pub fn known_targets(&self) -> Result<Vec<Target>> {
         self.targets_where("role <> 'dns'")
     }

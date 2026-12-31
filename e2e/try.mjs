@@ -228,13 +228,13 @@ function stored(sql) {
 }
 
 /** Devices that always answer, because nothing outside this machine answers pings here. */
-function useLocalRoute() {
+function useLocalRoute(router = '127.0.0.1') {
   const db = new DatabaseSync(join(data, 'lagsight.db'));
   db.exec('UPDATE targets SET active = 0 WHERE id > 1');
   const insert = db.prepare(
     'INSERT INTO targets (role, name, address, answers_ping, position, active) VALUES (?, ?, ?, 1, ?, 1)',
   );
-  insert.run('router', 'الراوتر', '127.0.0.1', 1);
+  insert.run('router', 'الراوتر', router, 1);
   insert.run('provider', 'MikroTik', '127.0.0.2', 2);
   insert.run('internet', 'Cloudflare', '127.0.0.3', 3);
   insert.run('internet', 'Google', '127.0.0.4', 4);
@@ -289,7 +289,8 @@ if (older) {
     windows.start(program, NAME);
     await sleep(3_000);
     await kill();
-    useLocalRoute();
+    // The new version recognises the network of before by its router.
+    useLocalRoute(windows.gateway());
     windows.start(program, NAME);
     await until('it has stored something', 30, () => {
       [{ known }] = stored('SELECT count(*) known FROM samples');
@@ -325,6 +326,34 @@ if (older) {
     await part('timeline').scrollIntoViewIfNeeded();
     await calm();
     await save('upgraded.png');
+    await kill();
+  });
+
+  await step('another network has a route of its own', async () => {
+    const change = (sql) => {
+      const db = new DatabaseSync(join(data, 'lagsight.db'));
+      db.exec(sql);
+      db.close();
+    };
+    const [{ mark }] = stored('SELECT mark FROM networks WHERE id = 1');
+    assert.match(mark, /^[0-9a-f]{16}$/, 'Windows did not say who the router is');
+    assert.equal(stored('SELECT * FROM networks').length, 1);
+    // As if all that had been measured somewhere else.
+    change("UPDATE networks SET mark = 'elsewhere' WHERE id = 1");
+    await start();
+    const { route_confirmed, settled } = await status();
+    assert.deepEqual({ route_confirmed, settled }, { route_confirmed: false, settled: true });
+    await button('Confirm the route').waitFor({ timeout: 5_000 });
+    assert.equal(await button('Not now').count(), 0, 'it asks everything again');
+    await save('another-network.png');
+    await kill();
+    assert.equal(stored('SELECT * FROM networks').length, 2);
+    // And back again.
+    change(`UPDATE networks SET mark = 'there' WHERE id = 2;
+      UPDATE networks SET mark = '${mark}' WHERE id = 1`);
+    await start();
+    await waitForHeadline('Excellent', 20);
+    assert.equal((await status()).route_confirmed, true);
     await kill();
     // From here on it is new on this machine.
     for (const end of ['', '-wal', '-shm'])
@@ -671,6 +700,7 @@ await step('the simulation leaves the real log alone', async () => {
     ['خط مقطوع', `الإنترنت مقطوع، والمشكلة ${line}`, 'cut-line'],
     ['بطء عند المزوّد', 'المشكلة من المزوّد', 'slow-provider'],
     ['تعطّل الـDNS', 'المواقع لا تُفتح، والمشكلة من الـDNS', 'names-fail'],
+    ['صفحة تسجيل دخول', 'الشبكة تطلب تسجيل الدخول', 'sign-in'],
     ['سكون الجهاز', 'لا توجد بيانات بعد', 'sleep'],
     ['الإنترنت سليم', 'ممتاز', 'fine-again'],
   ]) {

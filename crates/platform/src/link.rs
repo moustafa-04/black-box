@@ -1,14 +1,14 @@
 //! The network connection that carries the internet traffic.
 
-use lagsight_core::model::{LinkInfo, LinkState, Medium};
+use lagsight_core::model::{LinkInfo, LinkState, Medium, NetworkMark};
 use lagsight_core::route::CLOUDFLARE;
 use std::net::Ipv4Addr;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::NO_ERROR;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    FreeMibTable, GetBestRoute2, GetIfEntry2, GetIfTable2, IF_TYPE_ETHERNET_CSMACD,
+    FreeMibTable, GetBestRoute2, GetIfEntry2, GetIfTable2, GetIpNetEntry2, IF_TYPE_ETHERNET_CSMACD,
     IF_TYPE_IEEE80211, IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IF_TYPE_WWANPP,
-    IF_TYPE_WWANPP2, MIB_IF_ROW2, MIB_IPFORWARD_ROW2,
+    IF_TYPE_WWANPP2, MIB_IF_ROW2, MIB_IPFORWARD_ROW2, MIB_IPNET_ROW2,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, MediaConnectStateConnected};
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_INET};
@@ -37,6 +37,31 @@ fn adapter_of(route: &MIB_IPFORWARD_ROW2) -> Option<MIB_IF_ROW2> {
     };
     // SAFETY: the row names its interface.
     (unsafe { GetIfEntry2(&mut adapter) } == NO_ERROR).then_some(adapter)
+}
+
+/// The hardware address of the gateway, which no other router has. Windows remembers it from the last
+/// packet, so nothing is sent for this.
+fn router_of(route: &MIB_IPFORWARD_ROW2) -> Option<Vec<u8>> {
+    let mut neighbour = MIB_IPNET_ROW2 {
+        Address: route.NextHop,
+        InterfaceLuid: route.InterfaceLuid,
+        ..MIB_IPNET_ROW2::default()
+    };
+    // SAFETY: the row names its interface and its address.
+    if unsafe { GetIpNetEntry2(&mut neighbour) } != NO_ERROR {
+        return None;
+    }
+    let length = neighbour.PhysicalAddressLength as usize;
+    let address = neighbour.PhysicalAddress.get(..length)?;
+    // While the router does not answer, there are only zeros, or nothing.
+    address.iter().any(|b| *b != 0).then(|| address.to_vec())
+}
+
+/// Behind a VPN or a dialed connection there is no router to be seen, but each has a name.
+fn tunnel(adapter: &MIB_IF_ROW2) -> NetworkMark {
+    let name = [&adapter.Alias[..], &adapter.Description[..]].concat();
+    let bytes: Vec<u8> = name.iter().flat_map(|c| c.to_le_bytes()).collect();
+    NetworkMark::of(&bytes)
 }
 
 /// What has gone through the adapter that leads to the internet since Windows started it.
@@ -82,13 +107,19 @@ pub fn current() -> LinkInfo {
         Some(IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL) => Medium::Tunnel,
         _ => Medium::Unknown,
     };
+    let has_gateway = !gateway.is_unspecified();
+    let network = match has_gateway {
+        true => router_of(&route).map(|address| NetworkMark::of(&address)),
+        false => adapter.as_ref().map(tunnel),
+    };
     let speed_mbps = adapter.and_then(|a| u32::try_from(a.TransmitLinkSpeed / 1_000_000).ok());
     LinkInfo {
         state: LinkState::Up,
         medium,
         // A dial-up or VPN connection leads straight out, without a gateway.
-        gateway: (!gateway.is_unspecified()).then_some(gateway),
+        gateway: has_gateway.then_some(gateway),
         speed_mbps: speed_mbps.filter(|speed| *speed > 0),
+        network,
     }
 }
 

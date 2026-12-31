@@ -14,6 +14,7 @@ use crate::route::CLOUDFLARE;
 use crate::schedule::{self, Mode};
 use crate::stream::{Direction, Packet, Second, ServerView, Stream};
 use crate::waits::Waits;
+use crate::web::Answer;
 use crate::window::{Entry, Figures, Kind, Shows, Window, ANSWERS_IN_ONE};
 use serde::Serialize;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -34,6 +35,8 @@ const DNS_RETRY_MS: i64 = 3_000;
 const WEB_EVERY_MS: i64 = 5_000;
 /// Once it is clear that the web works, there is no hurry to ask again.
 const WEB_AGAIN_MS: i64 = 30_000;
+/// On a new network, and after the start, somebody may have to sign in first.
+const SIGN_IN_FIRST_MS: i64 = 4_000;
 
 const SILENT_AFTER: u32 = 20;
 const FIGURES_MS: i64 = 60_000;
@@ -110,6 +113,8 @@ pub enum State {
     Disconnected,
     /// Pings are filtered here, but the internet works.
     PingBlocked,
+    /// The network lets nothing through before somebody signs in on a page of it.
+    SignIn,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -324,6 +329,24 @@ struct Web {
     worked_at: Option<i64>,
 }
 
+/// Whether somebody has to sign in before this network lets anything through.
+#[derive(Debug, Default)]
+struct SignIn {
+    /// The next look, if one is planned.
+    due: Option<i64>,
+    /// So many times in a row a login page came in place of the real one.
+    seen: u32,
+}
+
+impl SignIn {
+    fn check_at(due: i64) -> SignIn {
+        SignIn {
+            due: Some(due),
+            seen: 0,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Engine {
     mode: Mode,
@@ -341,6 +364,7 @@ pub struct Engine {
     next_minute: i64,
     dns: Dns,
     web: Web,
+    sign_in: SignIn,
     /// The first ping that got lost because pings are blocked, while they are.
     blocked_since: Option<i64>,
     link: LinkInfo,
@@ -394,6 +418,7 @@ impl Engine {
             next_minute: now.mono + 60_000,
             dns: Dns::default(),
             web: Web::default(),
+            sign_in: SignIn::check_at(now.mono + SIGN_IN_FIRST_MS),
             blocked_since: None,
             link: LinkInfo::default(),
             link_down_since: None,
@@ -438,6 +463,27 @@ impl Engine {
         self.floor = now.mono;
         self.reschedule(now);
         self.close_incidents(now)
+    }
+
+    /// The PC is on another network, with other devices and another way to everything.
+    pub fn change_network(&mut self, now: Now, targets: Vec<Target>) -> Vec<Effect> {
+        let mut effects = self.close_incidents(now);
+        self.explain_waits(now, true, &mut effects);
+        self.explain_moments(now, true, &mut effects);
+        self.stations.clear();
+        self.past_faults.clear();
+        self.sign_in = SignIn::check_at(now.mono + SIGN_IN_FIRST_MS);
+        effects.extend(self.set_targets(now, targets));
+        // It needs a moment, as after sleep. Until something answers, nothing is claimed.
+        match self.phase {
+            Phase::Asleep { .. } => {}
+            Phase::Waking { gap, .. } => self.wake(now, gap),
+            Phase::Live => self.wake(now, None),
+        }
+        if let Some(server) = self.stream.server().filter(|_| self.playing) {
+            effects.push(Effect::Approach(server));
+        }
+        effects
     }
 
     /// Measures the server that the game talks to, or a device close to it. `shows` tells what can
@@ -564,7 +610,15 @@ impl Engine {
         out
     }
 
-    pub fn on_web(&mut self, now: Now, worked: bool) {
+    pub fn on_web(&mut self, now: Now, answer: Answer) {
+        let worked = answer == Answer::Works;
+        self.sign_in = match answer {
+            Answer::SignIn => SignIn {
+                due: Some(now.mono + WEB_EVERY_MS),
+                seen: self.sign_in.seen + 1,
+            },
+            _ => SignIn::default(),
+        };
         self.web.confirmed = self.web.answer.is_some_and(|(_, before)| before == worked);
         if !self.web.confirmed {
             self.web.answer = Some((now.mono, worked));
@@ -1200,6 +1254,13 @@ impl Engine {
                     && matches!(self.web.answer, Some((at, true)) if at > f.first_bad && horizon > at)
             }
         };
+        if self.sign_in.due.is_some_and(|due| now.mono >= due) {
+            self.sign_in.due = None;
+            out.push(Effect::CheckWeb);
+        }
+        // One odd answer proves little while everything gets through.
+        let sign_in = !disconnected && self.sign_in.seen >= if silence.is_some() { 1 } else { 2 };
+        let blocked = blocked || sign_in;
         let silent_since = silence.map(|f| f.first_bad);
         match (blocked, self.blocked_since) {
             (true, None) => self.blocked_since = silent_since,
@@ -1230,7 +1291,7 @@ impl Engine {
 
         // Without a working line, failed lookups are only a symptom.
         let line_down = active.as_ref().is_some_and(Finding::is_sure);
-        if line_down || undecided {
+        if line_down || undecided || sign_in {
             self.dns.failures = 0;
             self.dns.excused_until = now.mono;
         }
@@ -1260,6 +1321,8 @@ impl Engine {
         }
         self.state = if disconnected {
             State::Disconnected
+        } else if sign_in {
+            State::SignIn
         } else if blocked {
             State::PingBlocked
         } else if certain || names.is_some() || restless.is_some() {
@@ -1389,7 +1452,7 @@ impl Engine {
     fn explain(&self, at: Now, horizon: i64) -> moment::Explanation {
         // Lost pings mean nothing where pings are blocked.
         let witnesses = match self.state {
-            State::PingBlocked => diagnosis::Witnesses::default(),
+            State::PingBlocked | State::SignIn => diagnosis::Witnesses::default(),
             _ => self.witnesses(),
         };
         let evidence = moment::Evidence {

@@ -95,7 +95,7 @@ impl App {
 
     /// What the user has said about the connection.
     fn find_line(&self) {
-        let stored = self.real.query(|store| store.setting(line::SETTING));
+        let stored = self.real.query(|store| store.local_setting(line::SETTING));
         let stored = stored.and_then(Result::ok).flatten();
         line::set(stored.map_or(Line::Unknown, |text| line::parse(&text)));
         log!("line: {:?}", line::current());
@@ -104,7 +104,7 @@ impl App {
     fn choose_line(&self, line: Line) {
         line::set(line);
         self.real.query(move |store| {
-            if let Err(error) = store.set_setting(line::SETTING, &line::in_words(line)) {
+            if let Err(error) = store.set_local_setting(line::SETTING, &line::in_words(line)) {
                 log!("the kind of line could not be saved: {error}");
             }
         });
