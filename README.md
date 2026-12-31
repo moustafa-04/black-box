@@ -9,7 +9,7 @@
 Lagsight watches your internet connection around the clock and tells you, in one plain sentence,
 which part is at fault: your PC, your router, the line, your provider or the game server.
 
-[![CI](https://github.com/moustafa-04/black-box/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![CI](https://github.com/moustafa-04/lagsight/actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4.svg)
 
@@ -70,7 +70,7 @@ is built and tested in public by GitHub Actions. You can check that your downloa
 file with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify Lagsight_0.9.0_x64-setup.exe --repo moustafa-04/black-box
+gh attestation verify Lagsight_0.9.0_x64-setup.exe --owner moustafa-04
 ```
 
 To update, install the new version over the old one. Your history stays.
