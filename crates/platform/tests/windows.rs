@@ -49,9 +49,12 @@ fn target(role: Role, address: Ipv4Addr) -> Target {
 
 /// Starts the real monitor on a route that was confirmed earlier.
 fn start(folder: &Folder, targets: &[Target]) -> Monitor {
+    // It belongs to the network that this PC is on. On another one it would not count.
+    let link = with_platform(|windows| windows.link());
     let mut store = Store::open(&folder.0.join("lagsight.db")).unwrap();
+    store.enter_network(link.network, link.gateway).unwrap();
     store.set_targets(targets).unwrap();
-    store.set_setting("route_confirmed", "1").unwrap();
+    store.set_local_setting("route_confirmed", "1").unwrap();
     drop(store);
     let monitor = Monitor::start(Storage::Folder(folder.0.clone()), Windows::new);
     monitor.set_mode(Mode::Match);
@@ -115,6 +118,14 @@ fn stored_pings(monitor: &Monitor) -> Vec<u32> {
         rtts[rtts.len() - 1]
     );
     rtts
+}
+
+#[test]
+fn windows_knows_which_network_this_is() {
+    let [one, other] = with_platform(|windows| [windows.link(), windows.link()]);
+    assert_eq!(one.state, LinkState::Up);
+    assert!(one.network.is_some(), "{one:?}");
+    assert_eq!(one.network, other.network);
 }
 
 #[test]
